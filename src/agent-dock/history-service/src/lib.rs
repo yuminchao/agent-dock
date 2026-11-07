@@ -7,3 +7,4 @@ pub use store::History;
 
 mod search;
 pub use model::{SearchHit, SearchRequest};
+pub mod server;
