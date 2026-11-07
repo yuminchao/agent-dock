@@ -136,6 +136,7 @@ VERIFY_ARE_EQUAL(size_t{1}, reopened.Workspaces().size());
 - [ ] 实现桥接并让新增终端走上游创建流程。agent 使用任务 3 登记的客户端；普通终端通过用户选定的上游 profile 创建。`.cmd`、WSL 和工作目录引用沿用已测试的启动构造，不向输入区发送伪造命令。
 - [ ] 在 `TerminalPage.xaml` 添加左右列和左列上下区，将 `TabContent` 放到右列。隐藏可见 TabRow 时同时处理其标题栏重挂载路径、快捷键选择、关闭、空内容与设置页入口；保留 Tab 对象及连接，不仅设置 Visibility 就视作完成。为原标签菜单、重排、跨窗口移动提供等效入口，保持分屏／焦点／调整窗格大小及新窗口操作；通过侧栏调用上游动作，避免重写命令行为。
 - [ ] 原生设置 UI 和 JSON 编辑入口继续可达；普通终端配置选择器展示所有可用 profiles，包括 SSH 和自定义命令，尊重原有配置优先级。恢复原生布局时复用 Dock 元数据身份映射，不重复创建 Tab 或丢弃窗格布局；保留命令行启动与窗口定位语义。
+- [ ] 固定上游已存在命名窗口工作区：核对 TerminalPage 的 _PopulateWorkspaceFlyout、_SaveWorkspaceIfNeeded、_OpenWorkspaceWindow 与 ApplicationState 的 PersistedWorkspaces/openWorkspace。保留原生保存／重开入口；Dock 的项目 workspace 使用独立命名空间和 ID，不替换上游窗口工作区或覆盖其存储。
 - [ ] 接入分组展开、新建、重命名、结束与归档。恢复只调用后续 CLI 适配器已证明支持的原生恢复参数；本阶段不支持的恢复显示原因。退出窗口与移除项目复用明确的运行会话确认，取消时不结束进程。
 - [ ] 手动用两个项目各开一个 agent 和普通 PowerShell，运行持续输出命令并切换；验证输入焦点、滚动位置、内容归属、退出和重启。执行工作台全测试并记录结果，提交标题“完成原生终端侧栏与会话生命周期”。
 
