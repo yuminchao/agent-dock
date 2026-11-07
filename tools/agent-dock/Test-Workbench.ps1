@@ -31,7 +31,7 @@ try {
     $sdkPackages = @(Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*Windows Software Development Kit*' -and $_.DisplayVersion -match '^10\.[01]\.26100\.(\d+)$' -and [int]$Matches[1] -ge 8249 })
     if (!$sdkPackages) { throw '无法从安装记录确认 SDK 26100 补丁 >=8249；请核实 SDK 安装器版本，不能仅凭 Include/10.0.26100.0 判定通过' }
     $developerMode = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue
-    if (!$developerMode -or $developerMode.AllowDevelopmentWithoutDevLicense -ne 1) { throw '未启用开发者模式；本脚本不会修改系统设置' }
+    if (!$developerMode -or $developerMode.AllowDevelopmentWithoutDevLicense -ne 1) { Write-Warning '部署条件未满足：未启用开发者模式；继续检查编译环境及运行构建/测试，本脚本不会修改系统设置。需要部署的测试若失败将正常报错。' }
     Write-Host "VS: $($instances.installationVersion); SDK: $($sdkVersions.Name -join ', ')"
     if ($PreflightOnly) { Write-Host '已检查的登记项通过；未验证 WinUI/.NET targeting pack、MSVC/SDK 实际工具完整性，未执行构建、测试或部署'; return }
     if (Test-Path .gitmodules) {

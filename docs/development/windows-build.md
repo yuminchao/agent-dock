@@ -35,3 +35,5 @@ pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
 
 安装空间由 Installer 根据实际选择计算；当前 C 约 230 GiB、E 约 854 GiB 可用，不能据此保证安装成功。安装器会请求管理员权限，--norestart 禁止自动重启，但依赖仍可能要求随后人工重启。SDK 补丁从卸载注册表的 DisplayVersion 核实，Include 的 10.0.26100.0 目录并不包含补丁号；记录不足时预检保守失败。CLI 版本证据见本地 ledger 的 cli-preflight.md，仅是预检。
 预检仅核实当前实现列出的登记项；WinUI/.NET targeting pack 与 MSVC/SDK 工具文件的完整性尚需 Installer 和实际编译验证，不能将登记项通过视为完整环境就绪。原生失败偏好在 OpenConsole 模块脚本作用域设置，并在 finally 中恢复；跨模块契约运行未修改的真实包装器副本，受控依赖不会替代原生验收。
+
+开发者模式属于本地开发包部署条件，不是纯编译前置。关闭时包装器输出部署条件未满足警告，纯预检和编译仍可继续；脚本不会写注册表或切换系统模式。默认 TAEF 若实际依赖部署而失败，仍按真实非零退出传播，不跳过或降级为通过。完整原生部署和兼容验收门槛保持不变。
