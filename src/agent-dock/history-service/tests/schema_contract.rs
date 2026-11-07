@@ -110,3 +110,43 @@ fn event_storage_retains_digest_without_duplicate_full_text() {
     assert!(columns.iter().any(|name| name == "payload_hash"));
     assert!(!columns.iter().any(|name| name == "payload"));
 }
+
+#[test]
+fn lifecycle_defaults_and_composite_foreign_keys_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目一", "c1", "codex", "s1", "会话一", "n1")
+        .unwrap();
+    h.register("w2", "项目二", "c2", "codex", "s2", "会话二", "n2")
+        .unwrap();
+    let c = Connection::open(path).unwrap();
+    c.pragma_update(None, "foreign_keys", "ON").unwrap();
+    for table in [
+        "history_workspaces",
+        "history_clients",
+        "history_sessions",
+        "history_messages",
+        "history_events",
+    ] {
+        for (column, default) in [("isvalid", "1"), ("ctime", "0"), ("mtime", "0")] {
+            let metadata:(String,i64,String)=c.query_row(&format!("SELECT type,\"notnull\",dflt_value FROM pragma_table_info('{table}') WHERE name=?1"),[column],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).unwrap();
+            assert_eq!(metadata, ("INTEGER".into(), 1, default.into()));
+        }
+    }
+    assert!(c.execute("INSERT INTO history_sessions(id,client_id,workspace_id,name,ctime,mtime) VALUES('forged','c1','w2','伪造',1,1)",[]).is_err());
+    assert!(c.execute("INSERT INTO history_messages(workspace_id,client_id,session_id,pane_id,native_session_id,message_id,role,text,occurred_at_ms,ctime,mtime) VALUES('w2','c2','s1','p','n1','m','assistant','文本',1,1,1)",[]).is_err());
+    let event = "INSERT INTO history_events(session_id,pane_id,native_session_id,event_id,message_id,revision,operation,payload_hash,isvalid,ctime,mtime) VALUES('s1',?1,'n1','e','m',1,'delta',?2,?3,1,1)";
+    c.execute("INSERT INTO history_messages(workspace_id,client_id,session_id,pane_id,native_session_id,message_id,role,text,occurred_at_ms,ctime,mtime) VALUES('w1','c1','s1','p','n1','m','assistant','文本',1,1,1)",[]).unwrap();
+    let digest = "a".repeat(64);
+    assert!(
+        c.execute(event, rusqlite::params!["other-pane", digest, 1])
+            .is_err()
+    );
+    assert!(c.execute(event, rusqlite::params!["p", digest, 2]).is_err());
+    c.execute(event, rusqlite::params!["p", digest, 1]).unwrap();
+    assert!(
+        c.execute("UPDATE history_events SET isvalid=2", [])
+            .is_err()
+    );
+}

@@ -146,10 +146,13 @@ impl History {
                 Err(HistoryError::InvalidEvent)
             };
         }
-        let existing: Option<(i64,String,bool,String,String)> = tx.query_row("SELECT revision,text,is_final,role,content_blocks FROM history_messages WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND message_id=?4 AND isvalid=1",params![e.session_id,e.pane_id,e.native_session_id,e.message_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let existing: Option<(i64,String,bool,String,String,bool)> = tx.query_row("SELECT revision,text,is_final,role,content_blocks,isvalid FROM history_messages WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND message_id=?4",params![e.session_id,e.pane_id,e.native_session_id,e.message_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
         let mut text = e.text.clone();
         let mut blocks = e.content_blocks.clone();
-        if let Some((revision, old_text, final_message, role, old_blocks)) = existing {
+        if let Some((revision, old_text, final_message, role, old_blocks, valid)) = existing {
+            if !valid {
+                return Err(HistoryError::InvalidEvent);
+            }
             if role != e.role {
                 return Err(HistoryError::InvalidEvent);
             }

@@ -154,3 +154,42 @@ fn updates_preserve_creation_time_and_hidden_ancestors_are_excluded() {
     assert!(h.messages("s1").unwrap().is_empty());
     assert!(h.ingest(&e).is_err());
 }
+
+#[test]
+fn invalidated_final_message_rejects_new_events_without_mutation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let mut e = event();
+    e.operation = "snapshot".into();
+    e.revision = 10;
+    e.is_final = true;
+    h.ingest(&e).unwrap();
+    let c = rusqlite::Connection::open(path).unwrap();
+    c.execute("UPDATE history_messages SET isvalid=0", [])
+        .unwrap();
+    let read = || {
+        c.query_row("SELECT text,revision,is_final,mtime,(SELECT count(*) FROM history_events) FROM history_messages",[],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,bool>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?))).unwrap()
+    };
+    let before = read();
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Duplicate);
+    e.event_id = "low".into();
+    e.operation = "delta".into();
+    e.revision = 1;
+    assert!(matches!(
+        h.ingest(&e),
+        Err(agent_dock_history::HistoryError::InvalidEvent)
+    ));
+    assert_eq!(read(), before);
+    e.event_id = "higher".into();
+    e.operation = "snapshot".into();
+    e.revision = 11;
+    assert!(matches!(
+        h.ingest(&e),
+        Err(agent_dock_history::HistoryError::InvalidEvent)
+    ));
+    assert_eq!(read(), before);
+    assert!(h.messages("s1").unwrap().is_empty());
+}
