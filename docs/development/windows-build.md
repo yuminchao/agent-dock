@@ -1,0 +1,36 @@
+# Windows 原生构建基线
+
+固定上游：`microsoft/terminal` 的 `cbc857bdf7749981890c5b561ee44ea31948bfb1`。本次仅完成验证入口与依赖准备，尚无可启动开发包。原生测试通过数 0，兼容实测通过数 0。
+
+## 环境与缺口
+
+Windows 11 build 26200；PowerShell 7.6.4；C 盘约 230 GiB、E 盘约 854 GiB。默认目录与注册表未检测到 VS/MSVC/Windows SDK，winget 与 Rust 未检测到；Rust 不属于固定 README 的必要条件，不作为预检门槛。SDK、VS 版本仍为空，不能当作通过。开发者模式未改变。Git 版本可运行 `git --version` 复核。
+
+## 依赖准备（本轮未执行）
+
+固定 README 要求 VS 2026 18.6+、Windows 11 SDK 10.0.26100.8249+、C++ 桌面开发、WinUI 应用开发、.NET Framework 4.7.2 Targeting Pack。从 [VS 官方下载](https://visualstudio.microsoft.com/downloads/) 获取 Community 2026 bootstrapper `vs_Community.exe`，在其所在目录执行下列命令。安装会改变机器环境，应由操作者执行；无需导入仓库包含 ARM/F# 等广泛组件的整份 .vsconfig。
+
+```powershell
+.\vs_Community.exe --wait --passive --norestart --add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Workload.Universal --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.WindowsAppSdkSupport.Cpp --add Microsoft.VisualStudio.ComponentGroup.UWP.VC --add Microsoft.VisualStudio.ComponentGroup.MSIX.Packaging --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add Microsoft.Net.Component.4.7.2.TargetingPack
+```
+
+组件 ID 依据 [VS 2026 官方组件目录](https://learn.microsoft.com/en-us/visualstudio/install/workload-component-id-vs-community?view=vs-2026)。不使用 includeOptional/includeRecommended。安装后在 Installer 核实 18.6+；SDK 组件 ID 不保证补丁版本，从 [SDK 官方下载](https://developer.microsoft.com/windows/downloads/windows-sdk/) 获取 26100 系列 8249 或更高补丁，检查注册表 KitsRoot10 下 Include 的实际版本与 bin 工具。通过 Windows 设置的“开发者模式”开启本地包部署；不得在当前轮自动启用或重启。PowerShell 需要 7.4+（本包装器利用原生命令异常传播），上游仅要求 7+。
+
+## 执行
+
+```powershell
+pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1 -PreflightOnly
+pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
+```
+
+固定版本没有 .gitmodules，脚本仅在实际存在时执行 `git submodule update --init --recursive`。脚本导入 tools/OpenConsole.psm1，调用 Set-MsBuildDevEnvironment、Invoke-OpenConsoleBuild（Debug/x64）、Invoke-OpenConsoleTests（默认单元测试）。模块会下载本地 VSSetup 模块及 NuGet 依赖，需要网络。遇网络问题可使用用户提供的代理 192.168.3.50:7890，注意不要将凭证写入日志。
+
+上游构建函数连续运行两次 NuGet 和 MSBuild，测试函数循环执行 TAEF，仅检查最终 LASTEXITCODE 会遗漏早期失败。包装器使用 ErrorActionPreference=Stop 和 PSNativeCommandUseErrorActionPreference=true，使内部每次非零原生退出立即中止，同时显式检查阶段退出码。未找到命令也抛错。默认 tests.xml 包含 12 套 unit；feature/uia/winconpty 不属于默认单元测试，不宣称已覆盖。
+
+## 启动与验收
+
+构建通过后用 Visual Studio 打开 OpenConsole.slnx，设置 CascadiaPackage 为启动项目，将 Application process 与 Background task process 设为 Native Only，再 F5 部署调试。不要直接启动裸 WindowsTerminal.exe。参考固定上游 doc/building.md；其中 2022 硬编码部署路径不适用于当前机器，不照搬。
+
+部署后逐项执行 windows-terminal-compatibility.md，记录测试总数、通过数、失败数、阻碍数、中文输入、复制粘贴、滚动和正常退出日志。SSH 需要可用主机。当前没有编译/部署，不得推进依赖可构建基线的 Task 2/UI 改造。
+
+安装空间由 Installer 根据实际选择计算；当前 C 约 230 GiB、E 约 854 GiB 可用，不能据此保证安装成功。安装器会请求管理员权限，--norestart 禁止自动重启，但依赖仍可能要求随后人工重启。SDK 补丁从卸载注册表的 DisplayVersion 核实，Include 的 10.0.26100.0 目录并不包含补丁号；记录不足时预检保守失败。CLI 版本证据见本地 ledger 的 cli-preflight.md，仅是预检。

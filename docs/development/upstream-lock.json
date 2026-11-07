@@ -1,0 +1,17 @@
+{
+  "repository": "https://github.com/microsoft/terminal.git",
+  "upstreamCommit": "cbc857bdf7749981890c5b561ee44ea31948bfb1",
+  "configuration": "Debug",
+  "platform": "x64",
+  "osBuild": 26200,
+  "powershell": "7.6.4",
+  "visualStudio": null,
+  "msvc": null,
+  "windowsSdk": null,
+  "submodules": "固定提交无 .gitmodules，不执行空恢复",
+  "buildCommand": "pwsh -File tools/agent-dock/Test-Workbench.ps1",
+  "nativeBuildStatus": "blocked_missing_toolchain",
+  "nativeTestsPassed": 0,
+  "compatibilityTestsPassed": 0,
+  "git": "2.50.0.windows.2"
+}
