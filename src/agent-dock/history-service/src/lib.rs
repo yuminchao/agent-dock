@@ -4,3 +4,6 @@ mod schema;
 mod store;
 pub use model::{HistoryError, HistoryEvent, IngestResult, Message};
 pub use store::History;
+
+mod search;
+pub use model::{SearchHit, SearchRequest};

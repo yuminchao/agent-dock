@@ -14,7 +14,7 @@ fn schema_requires_five_history_tables_with_lifecycle_columns() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(tables.len(), 5, "迁移必须创建五张历史表");
+    assert_eq!(tables.len(), 6, "迁移必须创建六张历史表");
     for table in tables {
         let columns: Vec<(String, i64)> = connection
             .prepare(&format!("PRAGMA table_info({table})"))
@@ -45,7 +45,7 @@ fn constraints_reject_invalid_json_roles_and_cross_project_identity() {
     assert_eq!(
         c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     for table in [
         "history_clients",

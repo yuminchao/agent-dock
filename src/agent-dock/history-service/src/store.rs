@@ -3,7 +3,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::path::Path;
 pub struct History {
-    connection: Connection,
+    pub(crate) connection: Connection,
 }
 
 fn now() -> i64 {
@@ -110,6 +110,27 @@ impl History {
     /// Raises:
     ///     HistoryError: 身份冲突、非法事件或数据库错误。
     pub fn ingest(&mut self, event: &HistoryEvent) -> Result<IngestResult, HistoryError> {
+        self.ingest_inner(event, None)
+    }
+    /// 使用捕获代数原子核验并写入事件。
+    /// Args:
+    ///     event: 结构化事件；expected_generation: 排队时取得的非负代数。
+    /// Returns:
+    ///     旧代数返回 Stale，不持久化正文。
+    /// Raises:
+    ///     HistoryError: 输入或存储错误。
+    pub fn ingest_captured(
+        &mut self,
+        event: &HistoryEvent,
+        expected_generation: i64,
+    ) -> Result<IngestResult, HistoryError> {
+        self.ingest_inner(event, Some(expected_generation))
+    }
+    fn ingest_inner(
+        &mut self,
+        event: &HistoryEvent,
+        generation: Option<i64>,
+    ) -> Result<IngestResult, HistoryError> {
         let e = event;
         if ![
             &e.event_id,
@@ -136,6 +157,18 @@ impl History {
         let identity: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM history_sessions s JOIN history_clients c ON c.id=s.client_id AND c.workspace_id=s.workspace_id JOIN history_workspaces w ON w.id=s.workspace_id WHERE s.id=?1 AND s.client_id=?2 AND s.workspace_id=?3 AND s.native_session_id=?4 AND s.isvalid=1 AND c.isvalid=1 AND w.isvalid=1)",params![e.session_id,e.client_id,e.workspace_id,e.native_session_id],|r|r.get(0))?;
         if !identity {
             return Err(HistoryError::IdentityMismatch);
+        }
+        let current: i64 = tx.query_row(
+            "SELECT capture_generation FROM history_sessions WHERE id=?1",
+            [&e.session_id],
+            |r| r.get(0),
+        )?;
+        if generation.is_some_and(|g| g < 0 || g != current) {
+            return Ok(IngestResult::Stale);
+        }
+        let deleted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM history_tombstones WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND message_id=?4)",params![e.session_id,e.pane_id,e.native_session_id,e.message_id],|r|r.get(0))?;
+        if deleted {
+            return Ok(IngestResult::Stale);
         }
         let previous: Option<String> = tx.query_row("SELECT payload_hash FROM history_events WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND event_id=?4 AND isvalid=1",params![e.session_id,e.pane_id,e.native_session_id,e.event_id],|r|r.get(0)).optional()?;
         if let Some(previous) = previous {

@@ -265,6 +265,7 @@ fn version_one_upgrade_preserves_messages_events_and_foreign_keys() {
         )
         .unwrap();
     let legacy = schema
+        .replace("\"history_messages\"", "history_messages_legacy")
         .replace("history_messages (", "history_messages_legacy (")
         .replace(
             "'user','assistant','tool','system'",
@@ -293,7 +294,7 @@ fn version_one_upgrade_preserves_messages_events_and_foreign_keys() {
     assert_eq!(
         c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        2
+        3
     );
     assert_eq!(
         c.query_row(

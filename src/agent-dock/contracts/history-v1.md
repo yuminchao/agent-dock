@@ -1,0 +1,21 @@
+# 历史存储协议 v1
+
+本协议仅规定本地存储库；IPC、UI 和采集队列调度留给后续任务。
+
+## 捕获与删除
+
+服务必须在排队时调用 capture_generation(session_id)，并且只通过 ingest_captured(event, expected_generation) 写入。代数在同一写事务内核验；旧代数或已清除的消息身份返回 Stale，不能当作已保存。同步 ingest 仅兼容现有调用与测试，不可作为后续服务入口。删除事务物理移除消息和关联事件，推进会话 capture_generation，保留无正文墓碑；同一消息在新代数重放仍被拒绝，新消息正常记录。后续服务另须取消排队及在途捕获，不补导源文件。
+
+## 搜索与上下文
+
+SearchRequest 指定项目、客户端、会话、角色、时间闭区间、查询、offset 和 limit；limit 为 1—100，查询最多256字符，空查询列出过滤消息。workspace_id=None 仅供本地用户明确选择所有项目，不能赋予 agent 跨项目权限。文本和 content_blocks JSON 文本均支持字面子串搜索；百分号、下划线和反斜杠不充当通配符。每页在快照事务中按 occurred_at_ms DESC,id DESC 排序。
+
+SearchHit 返回稳定 message_row_id、项目／agent／会话名称快照、实际命中字段 snippet 和时间。snippet 必须作为纯文本展示，不能解释为 HTML。context 使用数据库行号定位，仅返回同来源会话、窗格、原生会话消息，前后各最多50条；目标已清除返回空。消息行号使用 AUTOINCREMENT，删除后不复用。并发写入间各页不是同一个长期快照。
+
+interrupt_handle 可跨线程调用 interrupt；读取取消映射为 HistoryError::Cancelled，锁冲突映射 Busy。参数错误为 InvalidSearch。
+
+## 数据迁移及边界
+
+schema v3 兼容 v1/v2，保留消息行号、ctime/mtime、事件、索引及外键。新增 tombstone 公共字段均为非空 INTEGER，isvalid 默认1且限0/1，ctime/mtime 默认0但实际插入显式UTC毫秒；更新只推进mtime。capture_generation 为非负 INTEGER 默认0。SQLite sqlite_sequence 是系统表。
+
+清除状态可由 capture_generation>0 表达。删除历史不删除长期记忆，不调用记忆接口；后续界面必须说明长期记忆独立。未承诺取证级擦除文件或备份。存储调用为同步，后续界面须放入工作线程；本任务不声称 UI 非阻塞已验收。
