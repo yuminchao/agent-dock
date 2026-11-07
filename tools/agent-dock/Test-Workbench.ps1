@@ -33,12 +33,20 @@ try {
     $developerMode = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue
     if (!$developerMode -or $developerMode.AllowDevelopmentWithoutDevLicense -ne 1) { throw '未启用开发者模式；本脚本不会修改系统设置' }
     Write-Host "VS: $($instances.installationVersion); SDK: $($sdkVersions.Name -join ', ')"
-    if ($PreflightOnly) { Write-Host '预检通过；未执行构建、测试或部署'; return }
+    if ($PreflightOnly) { Write-Host '已检查的登记项通过；未验证 WinUI/.NET targeting pack、MSVC/SDK 实际工具完整性，未执行构建、测试或部署'; return }
     if (Test-Path .gitmodules) {
         git submodule update --init --recursive
         if ($LASTEXITCODE -ne 0) { throw '子模块恢复失败' }
     }
-    Import-Module ./tools/OpenConsole.psm1 -Force
+    $upstreamModule = Import-Module ./tools/OpenConsole.psm1 -Force -PassThru
+    # 在原生命令实际所属模块设置偏好；脚本调用方的偏好不会可靠跨模块继承。
+    $savedPreferences = & $upstreamModule {
+        $saved = @($script:ErrorActionPreference, $script:PSNativeCommandUseErrorActionPreference)
+        $script:ErrorActionPreference = 'Stop'
+        $script:PSNativeCommandUseErrorActionPreference = $true
+        return ,$saved
+    }
+    try {
     $global:LASTEXITCODE = 0
     Set-MsBuildDevEnvironment
     if ($LASTEXITCODE -ne 0) { throw '开发环境初始化失败' }
@@ -51,4 +59,11 @@ try {
     Invoke-OpenConsoleTests -Platform x64 -Configuration Debug
     if ($LASTEXITCODE -ne 0) { throw '单元测试失败' }
     Write-Host '原生构建及默认单元测试通过；部署、交互与兼容验收仍需单独执行'
+    } finally {
+        & $upstreamModule {
+            param($Saved)
+            $script:ErrorActionPreference = $Saved[0]
+            $script:PSNativeCommandUseErrorActionPreference = $Saved[1]
+        } $savedPreferences
+    }
 } finally { Pop-Location }

@@ -1,18 +1,58 @@
 #Requires -Version 7.4
+<#
+.SYNOPSIS
+在隔离进程中用受控依赖验证真实包装器的模块失败传播。
+.DESCRIPTION
+Args: 无。
+Returns: 全部契约通过返回零。
+Raises: 包装器误报成功、后续命令执行或错误原因不匹配时抛错。
+#>
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
-$tokens = $null
-$errors = $null
-[System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'Test-Workbench.ps1'), [ref]$tokens, [ref]$errors) | Out-Null
-if ($errors.Count) { throw "$errors" }
-$reachedSuccess = $false
-try {
-    # 合成连续原生命令，首个失败不得被随后成功覆盖；无 VS 依赖。
-    & $env:ComSpec /d /c 'exit 23'
+$fixture = Join-Path ([IO.Path]::GetTempPath()) ('workbench-contract-' + [guid]::NewGuid())
+New-Item "$fixture/tools/agent-dock" -ItemType Directory -Force | Out-Null
+Copy-Item "$PSScriptRoot/Test-Workbench.ps1" "$fixture/tools/agent-dock/"
+@'
+function Set-MsBuildDevEnvironment {}
+function Invoke-OpenConsoleBuild {
+    if ($env:WORKBENCH_CASE -eq 'build') { & $env:ComSpec /d /c 'exit 23' }
+    Add-Content $env:WORKBENCH_TRACE 'build-later'
     & $env:ComSpec /d /c 'exit 0'
-    $reachedSuccess = $true
-} catch [System.Management.Automation.NativeCommandExitException] {
-    if ($_.Exception.ExitCode -ne 23) { throw }
 }
-if ($reachedSuccess) { throw '早期原生失败被覆盖' }
-Write-Host 'PASS: 语法解析；早期非零 23 中止，后续成功未执行（2 项）'
+function Invoke-OpenConsoleTests {
+    if ($env:WORKBENCH_CASE -eq 'test') { & $env:ComSpec /d /c 'exit 23' }
+    if ($env:WORKBENCH_CASE -eq 'missing') { & 'workbench-command-that-does-not-exist.exe' }
+    Add-Content $env:WORKBENCH_TRACE 'test-later'
+    & $env:ComSpec /d /c 'exit 0'
+}
+Export-ModuleMember -Function *
+'@ | Set-Content "$fixture/tools/OpenConsole.psm1"
+@'
+param($Wrapper)
+$ErrorActionPreference = 'Stop'
+function git { $global:LASTEXITCODE=0; 'fixture-sha' }
+function Get-FakeVS { $global:LASTEXITCODE=0; '[{"installationVersion":"18.6.0"}]' }
+function Join-Path { param($Path,$ChildPath) if($ChildPath -like '*vswhere.exe'){return 'Get-FakeVS'} Microsoft.PowerShell.Management\Join-Path $Path $ChildPath }
+function Test-Path { param($Path) if($Path -eq 'Get-FakeVS'){return $true} Microsoft.PowerShell.Management\Test-Path $Path }
+function Get-ItemProperty { param($Path,$ErrorAction) if($Path -like '*Installed Roots'){[pscustomobject]@{KitsRoot10='fixture-sdk'}} elseif($Path -like '*Uninstall*'){[pscustomobject]@{DisplayName='Windows Software Development Kit';DisplayVersion='10.1.26100.8249'}} else{[pscustomobject]@{AllowDevelopmentWithoutDevLicense=1}} }
+function Get-ChildItem { param($Path,[switch]$Directory) [pscustomobject]@{Name='10.0.26100.0'} }
+function Get-Command { param($Name,$ErrorAction) if($Name -ne 'msbuild.exe'){Microsoft.PowerShell.Core\Get-Command $Name} }
+try { & $Wrapper } catch { Write-Output $_.Exception.Message; exit 1 }
+'@ | Set-Content "$fixture/runner.ps1"
+try {
+    foreach ($case in 'build','test','missing') {
+        $env:WORKBENCH_CASE=$case
+        $env:WORKBENCH_TRACE="$fixture/$case.trace"
+        $output = & (Get-Process -Id $PID).Path -NoProfile -File "$fixture/runner.ps1" "$fixture/tools/agent-dock/Test-Workbench.ps1" 2>&1
+        $code=$LASTEXITCODE
+        $trace=if(Test-Path $env:WORKBENCH_TRACE){Get-Content $env:WORKBENCH_TRACE}else{@()}
+        if($code -eq 0 -or $trace -contains 'test-later' -or ($case -eq 'build' -and $trace -contains 'build-later')) { throw "FAIL $case exit=$code trace=$trace output=$output" }
+        if($case -ne 'build' -and $trace -notcontains 'build-later'){throw "未到达测试阶段: $output"}
+        if ($case -in 'build','test' -and ($output -join "`n") -notmatch '23') { throw "不是预期的原生23失败: $output" }
+        if ($case -eq 'missing' -and ($output -join "`n") -notmatch 'workbench-command-that-does-not-exist') { throw "不是预期的命令缺失: $output" }
+        Write-Host "PASS $case exit=$code trace=[$trace]"
+    }
+} finally {
+    Remove-Item Env:WORKBENCH_CASE,Env:WORKBENCH_TRACE -ErrorAction SilentlyContinue
+    # 路径由测试固定于临时目录，清理仅限本次夹具。
+    Remove-Item -LiteralPath $fixture -Recurse -Force
+}

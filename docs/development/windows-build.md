@@ -34,3 +34,4 @@ pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
 部署后逐项执行 windows-terminal-compatibility.md，记录测试总数、通过数、失败数、阻碍数、中文输入、复制粘贴、滚动和正常退出日志。SSH 需要可用主机。当前没有编译/部署，不得推进依赖可构建基线的 Task 2/UI 改造。
 
 安装空间由 Installer 根据实际选择计算；当前 C 约 230 GiB、E 约 854 GiB 可用，不能据此保证安装成功。安装器会请求管理员权限，--norestart 禁止自动重启，但依赖仍可能要求随后人工重启。SDK 补丁从卸载注册表的 DisplayVersion 核实，Include 的 10.0.26100.0 目录并不包含补丁号；记录不足时预检保守失败。CLI 版本证据见本地 ledger 的 cli-preflight.md，仅是预检。
+预检仅核实当前实现列出的登记项；WinUI/.NET targeting pack 与 MSVC/SDK 工具文件的完整性尚需 Installer 和实际编译验证，不能将登记项通过视为完整环境就绪。原生失败偏好在 OpenConsole 模块脚本作用域设置，并在 finally 中恢复；跨模块契约运行未修改的真实包装器副本，受控依赖不会替代原生验收。
