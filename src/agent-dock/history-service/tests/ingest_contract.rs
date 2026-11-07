@@ -1,0 +1,156 @@
+use agent_dock_history::{History, HistoryEvent, IngestResult};
+
+fn event() -> HistoryEvent {
+    HistoryEvent {
+        event_id: "e1".into(),
+        workspace_id: "w1".into(),
+        client_id: "c1".into(),
+        session_id: "s1".into(),
+        pane_id: "p1".into(),
+        native_session_id: "native1".into(),
+        message_id: "m1".into(),
+        role: "assistant".into(),
+        revision: 1,
+        operation: "delta".into(),
+        text: "你好".into(),
+        content_blocks: serde_json::json!([]),
+        occurred_at_ms: 1000,
+        is_final: false,
+        quoted_or_pasted: false,
+    }
+}
+
+#[test]
+fn duplicate_stream_event_does_not_append_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut history = History::open(&dir.path().join("history.db")).unwrap();
+    history
+        .register("w1", "项目一", "c1", "codex", "s1", "会话一", "native1")
+        .unwrap();
+    let event = event();
+    assert_eq!(history.ingest(&event).unwrap(), IngestResult::Applied);
+    assert_eq!(history.ingest(&event).unwrap(), IngestResult::Duplicate);
+    let messages = history.messages("s1").unwrap();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].text, "你好");
+}
+
+#[test]
+fn revisions_replay_final_and_identity_are_enforced() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let mut e = event();
+    e.operation = "snapshot".into();
+    e.revision = 0;
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Applied);
+    e.event_id = "gap".into();
+    e.operation = "delta".into();
+    e.revision = 2;
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Gap);
+    e.event_id = "next".into();
+    e.revision = 1;
+    e.text = "世界".into();
+    e.is_final = true;
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Applied);
+    assert_eq!(h.messages("s1").unwrap()[0].text, "你好世界");
+    drop(h);
+    let mut h = History::open(&path).unwrap();
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Duplicate);
+    e.text = "冲突".into();
+    assert!(h.ingest(&e).is_err());
+    e.event_id = "after".into();
+    e.revision = 2;
+    assert!(h.ingest(&e).is_err());
+    e.operation = "snapshot".into();
+    e.text = "更正".into();
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Applied);
+    e.event_id = "old".into();
+    e.revision = 1;
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Stale);
+    e.event_id = "forged".into();
+    e.workspace_id = "w2".into();
+    assert!(h.ingest(&e).is_err());
+    assert!(
+        h.register("w2", "其他", "c1", "codex", "s1", "会话", "native1")
+            .is_err()
+    );
+}
+
+#[test]
+fn panes_are_distinct_and_bad_payloads_are_not_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(&dir.path().join("history.db")).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let mut e = event();
+    h.ingest(&e).unwrap();
+    e.pane_id = "p2".into();
+    h.ingest(&e).unwrap();
+    assert_eq!(h.messages("s1").unwrap().len(), 2);
+    e.event_id = "bad".into();
+    e.content_blocks = serde_json::json!({"bad":true});
+    assert!(h.ingest(&e).is_err());
+    assert_eq!(h.messages("s1").unwrap().len(), 2);
+}
+
+#[test]
+fn directory_cannot_be_opened_as_database() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(History::open(dir.path()).is_err());
+}
+
+#[test]
+fn event_failure_rolls_back_message_and_busy_is_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let c = rusqlite::Connection::open(&path).unwrap();
+    c.execute_batch("CREATE TRIGGER reject_event BEFORE INSERT ON history_events BEGIN SELECT RAISE(ABORT,'故障注入'); END;").unwrap();
+    assert!(h.ingest(&event()).is_err());
+    assert!(h.messages("s1").unwrap().is_empty());
+    c.execute_batch("DROP TRIGGER reject_event; BEGIN IMMEDIATE;")
+        .unwrap();
+    assert!(matches!(
+        h.ingest(&event()),
+        Err(agent_dock_history::HistoryError::Busy)
+    ));
+    c.execute_batch("ROLLBACK;").unwrap();
+    assert_eq!(h.ingest(&event()).unwrap(), IngestResult::Applied);
+}
+
+#[test]
+fn updates_preserve_creation_time_and_hidden_ancestors_are_excluded() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    h.ingest(&event()).unwrap();
+    let c = rusqlite::Connection::open(path).unwrap();
+    let before: (i64, i64) = c
+        .query_row("SELECT ctime,mtime FROM history_messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert!(before.0 > 1000);
+    let mut e = event();
+    e.event_id = "e2".into();
+    e.revision = 2;
+    h.ingest(&e).unwrap();
+    let after: (i64, i64) = c
+        .query_row("SELECT ctime,mtime FROM history_messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(before.0, after.0);
+    assert!(after.1 > before.1);
+    c.execute("UPDATE history_workspaces SET isvalid=0", [])
+        .unwrap();
+    assert!(h.messages("s1").unwrap().is_empty());
+    assert!(h.ingest(&e).is_err());
+}

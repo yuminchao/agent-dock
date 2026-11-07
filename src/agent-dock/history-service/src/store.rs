@@ -1,0 +1,217 @@
+use crate::{HistoryError, HistoryEvent, IngestResult, Message};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+pub struct History {
+    connection: Connection,
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("系统时间早于纪元")
+        .as_millis() as i64
+}
+fn nonempty(value: &str) -> bool {
+    !value.trim().is_empty()
+}
+impl History {
+    /// 打开并迁移历史数据库。
+    /// Args:
+    ///     path: 独立数据库路径。
+    /// Returns:
+    ///     历史句柄。
+    /// Raises:
+    ///     HistoryError: 打开或迁移失败。
+    pub fn open(path: &Path) -> Result<Self, HistoryError> {
+        let mut connection = Connection::open(path)?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
+        connection.busy_timeout(std::time::Duration::from_millis(3000))?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        connection.pragma_update(None, "synchronous", "FULL")?;
+        crate::schema::migrate(&mut connection)?;
+        Ok(Self { connection })
+    }
+    /// 登记项目、客户端和会话，禁止重新绑定已存在身份。
+    /// Args:
+    ///     workspace_id, workspace_name: 项目身份与名称快照。
+    ///     client_id, agent_kind: 客户端身份与类型。
+    ///     session_id, session_name, native_session_id: 会话身份、名称与来源身份；来源未就绪可为空。
+    /// Returns:
+    ///     原子登记结果。
+    /// Raises:
+    ///     HistoryError: 身份冲突、非法输入或存储错误。
+    #[allow(clippy::too_many_arguments)]
+    pub fn register(
+        &mut self,
+        workspace_id: &str,
+        workspace_name: &str,
+        client_id: &str,
+        agent_kind: &str,
+        session_id: &str,
+        session_name: &str,
+        native_session_id: &str,
+    ) -> Result<(), HistoryError> {
+        if ![
+            workspace_id,
+            workspace_name,
+            client_id,
+            agent_kind,
+            session_id,
+            session_name,
+        ]
+        .into_iter()
+        .all(nonempty)
+        {
+            return Err(HistoryError::InvalidEvent);
+        }
+        let tx = self.connection.transaction()?;
+        let client: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT workspace_id,agent_kind,isvalid FROM history_clients WHERE id=?1",
+                [client_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        if client.is_some_and(|c| c != (workspace_id.into(), agent_kind.into(), 1)) {
+            return Err(HistoryError::IdentityMismatch);
+        }
+        let session: Option<(String,String,Option<String>,i64)> = tx.query_row("SELECT workspace_id,client_id,native_session_id,isvalid FROM history_sessions WHERE id=?1", [session_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        if session.as_ref().is_some_and(|s| {
+            s.0 != workspace_id
+                || s.1 != client_id
+                || s.3 != 1
+                || s.2.as_ref().is_some_and(|n| n != native_session_id)
+        }) {
+            return Err(HistoryError::IdentityMismatch);
+        }
+        let timestamp = now();
+        let valid_workspace: Option<i64> = tx
+            .query_row(
+                "SELECT isvalid FROM history_workspaces WHERE id=?1",
+                [workspace_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if valid_workspace == Some(0) {
+            return Err(HistoryError::IdentityMismatch);
+        }
+        tx.execute("INSERT INTO history_workspaces(id,name,ctime,mtime) VALUES(?1,?2,?3,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,mtime=max(history_workspaces.mtime+1,excluded.mtime)", params![workspace_id,workspace_name,timestamp])?;
+        tx.execute("INSERT INTO history_clients(id,workspace_id,agent_kind,ctime,mtime) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(id) DO NOTHING", params![client_id,workspace_id,agent_kind,timestamp])?;
+        tx.execute("INSERT INTO history_sessions(id,workspace_id,client_id,name,native_session_id,ctime,mtime) VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,native_session_id=coalesce(history_sessions.native_session_id,excluded.native_session_id),mtime=max(history_sessions.mtime+1,excluded.mtime)", params![session_id,workspace_id,client_id,session_name,if native_session_id.is_empty(){None}else{Some(native_session_id)},timestamp])?;
+        tx.commit()?;
+        Ok(())
+    }
+    /// 事务内精确去重并按修订号归并可信结构化消息。
+    /// Args:
+    ///     event: 已由适配器识别的结构化事件，不能传入终端屏幕推断结果。
+    /// Returns:
+    ///     应用、重复、旧版本或缺口状态；失败不声明已保存。
+    /// Raises:
+    ///     HistoryError: 身份冲突、非法事件或数据库错误。
+    pub fn ingest(&mut self, event: &HistoryEvent) -> Result<IngestResult, HistoryError> {
+        let e = event;
+        if ![
+            &e.event_id,
+            &e.workspace_id,
+            &e.client_id,
+            &e.session_id,
+            &e.pane_id,
+            &e.native_session_id,
+            &e.message_id,
+            &e.role,
+        ]
+        .into_iter()
+        .all(|s| nonempty(s))
+            || e.text.is_empty()
+            || e.revision < 0
+            || !e.content_blocks.is_array()
+            || !matches!(e.role.as_str(), "user" | "assistant" | "tool")
+            || !matches!(e.operation.as_str(), "delta" | "snapshot")
+        {
+            return Err(HistoryError::InvalidEvent);
+        }
+        let payload = serde_json::to_vec(e).map_err(|_| HistoryError::InvalidEvent)?;
+        let payload_hash = format!("{:x}", Sha256::digest(payload));
+        let tx = self.connection.transaction()?;
+        let identity: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM history_sessions s JOIN history_clients c ON c.id=s.client_id AND c.workspace_id=s.workspace_id JOIN history_workspaces w ON w.id=s.workspace_id WHERE s.id=?1 AND s.client_id=?2 AND s.workspace_id=?3 AND s.native_session_id=?4 AND s.isvalid=1 AND c.isvalid=1 AND w.isvalid=1)",params![e.session_id,e.client_id,e.workspace_id,e.native_session_id],|r|r.get(0))?;
+        if !identity {
+            return Err(HistoryError::IdentityMismatch);
+        }
+        let previous: Option<String> = tx.query_row("SELECT payload_hash FROM history_events WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND event_id=?4 AND isvalid=1",params![e.session_id,e.pane_id,e.native_session_id,e.event_id],|r|r.get(0)).optional()?;
+        if let Some(previous) = previous {
+            return if previous == payload_hash {
+                Ok(IngestResult::Duplicate)
+            } else {
+                Err(HistoryError::InvalidEvent)
+            };
+        }
+        let existing: Option<(i64,String,bool,String,String)> = tx.query_row("SELECT revision,text,is_final,role,content_blocks FROM history_messages WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND message_id=?4 AND isvalid=1",params![e.session_id,e.pane_id,e.native_session_id,e.message_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional()?;
+        let mut text = e.text.clone();
+        let mut blocks = e.content_blocks.clone();
+        if let Some((revision, old_text, final_message, role, old_blocks)) = existing {
+            if role != e.role {
+                return Err(HistoryError::InvalidEvent);
+            }
+            if e.revision <= revision {
+                return Ok(IngestResult::Stale);
+            }
+            if final_message && (e.operation == "delta" || !e.is_final) {
+                return Err(HistoryError::InvalidEvent);
+            }
+            if e.operation == "delta" {
+                if revision.checked_add(1) != Some(e.revision) {
+                    return Ok(IngestResult::Gap);
+                }
+                text = old_text + &e.text;
+                let mut old: Vec<serde_json::Value> =
+                    serde_json::from_str(&old_blocks).map_err(|_| HistoryError::InvalidEvent)?;
+                old.extend(e.content_blocks.as_array().unwrap().iter().cloned());
+                blocks = serde_json::Value::Array(old);
+            }
+        } else if e.operation == "delta" && e.revision != 1 {
+            return Ok(IngestResult::Gap);
+        }
+        let timestamp = now();
+        tx.execute("INSERT INTO history_messages(workspace_id,client_id,session_id,pane_id,native_session_id,message_id,role,text,content_blocks,revision,is_final,occurred_at_ms,ctime,mtime) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?13) ON CONFLICT(session_id,pane_id,native_session_id,message_id) DO UPDATE SET text=excluded.text,content_blocks=excluded.content_blocks,revision=excluded.revision,is_final=excluded.is_final,mtime=max(history_messages.mtime+1,excluded.mtime)",params![e.workspace_id,e.client_id,e.session_id,e.pane_id,e.native_session_id,e.message_id,e.role,text,blocks.to_string(),e.revision,e.is_final,e.occurred_at_ms,timestamp])?;
+        tx.execute("INSERT INTO history_events(session_id,pane_id,native_session_id,event_id,message_id,revision,operation,payload_hash,ctime,mtime) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?9)",params![e.session_id,e.pane_id,e.native_session_id,e.event_id,e.message_id,e.revision,e.operation,payload_hash,timestamp])?;
+        tx.commit()?;
+        Ok(IngestResult::Applied)
+    }
+    /// 按来源时间与稳定行号读取会话有效消息。
+    /// Args:
+    ///     session_id: 应用会话身份。
+    /// Returns:
+    ///     有效消息列表。
+    /// Raises:
+    ///     HistoryError: 读取或反序列化失败。
+    pub fn messages(&self, session_id: &str) -> Result<Vec<Message>, HistoryError> {
+        let mut stmt = self.connection.prepare("SELECT m.id,m.workspace_id,m.client_id,m.session_id,m.pane_id,m.native_session_id,m.message_id,m.role,m.text,m.content_blocks,m.revision,m.occurred_at_ms,m.is_final FROM history_messages m JOIN history_sessions s ON s.id=m.session_id JOIN history_clients c ON c.id=m.client_id JOIN history_workspaces w ON w.id=m.workspace_id WHERE m.session_id=?1 AND m.isvalid=1 AND s.isvalid=1 AND c.isvalid=1 AND w.isvalid=1 ORDER BY m.occurred_at_ms,m.id")?;
+        let rows = stmt.query_map([session_id], |r| {
+            let blocks: String = r.get(9)?;
+            let blocks = serde_json::from_str(&blocks).map_err(|error| {
+                rusqlite::Error::FromSqlConversionFailure(
+                    9,
+                    rusqlite::types::Type::Text,
+                    Box::new(error),
+                )
+            })?;
+            Ok(Message {
+                id: r.get(0)?,
+                workspace_id: r.get(1)?,
+                client_id: r.get(2)?,
+                session_id: r.get(3)?,
+                pane_id: r.get(4)?,
+                native_session_id: r.get(5)?,
+                message_id: r.get(6)?,
+                role: r.get(7)?,
+                text: r.get(8)?,
+                content_blocks: blocks,
+                revision: r.get(10)?,
+                occurred_at_ms: r.get(11)?,
+                is_final: r.get(12)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+    }
+}
