@@ -123,10 +123,9 @@ impl History {
         ]
         .into_iter()
         .all(|s| nonempty(s))
-            || e.text.is_empty()
             || e.revision < 0
             || !e.content_blocks.is_array()
-            || !matches!(e.role.as_str(), "user" | "assistant" | "tool")
+            || !matches!(e.role.as_str(), "user" | "assistant" | "tool" | "system")
             || !matches!(e.operation.as_str(), "delta" | "snapshot")
         {
             return Err(HistoryError::InvalidEvent);
@@ -147,6 +146,10 @@ impl History {
             };
         }
         let existing: Option<(i64,String,bool,String,String,bool)> = tx.query_row("SELECT revision,text,is_final,role,content_blocks,isvalid FROM history_messages WHERE session_id=?1 AND pane_id=?2 AND native_session_id=?3 AND message_id=?4",params![e.session_id,e.pane_id,e.native_session_id,e.message_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?;
+        let empty = e.text.is_empty() && e.content_blocks.as_array().unwrap().is_empty();
+        if empty && (existing.is_none() || e.operation == "snapshot" || !e.is_final) {
+            return Err(HistoryError::InvalidEvent);
+        }
         let mut text = e.text.clone();
         let mut blocks = e.content_blocks.clone();
         if let Some((revision, old_text, final_message, role, old_blocks, valid)) = existing {

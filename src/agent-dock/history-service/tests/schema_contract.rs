@@ -45,7 +45,7 @@ fn constraints_reject_invalid_json_roles_and_cross_project_identity() {
     assert_eq!(
         c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        1
+        2
     );
     for table in [
         "history_clients",

@@ -193,3 +193,123 @@ fn invalidated_final_message_rejects_new_events_without_mutation() {
     assert_eq!(read(), before);
     assert!(h.messages("s1").unwrap().is_empty());
 }
+
+#[test]
+fn structured_blocks_system_and_empty_final_are_supported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let mut tool = event();
+    tool.role = "tool".into();
+    tool.text = String::new();
+    tool.content_blocks = serde_json::json!([{"type":"image","uri":"local:asset"}]);
+    assert_eq!(h.ingest(&tool).unwrap(), IngestResult::Applied);
+    assert_eq!(
+        h.messages("s1").unwrap()[0].content_blocks,
+        tool.content_blocks
+    );
+    let mut system = event();
+    system.message_id = "system".into();
+    system.event_id = "system-event".into();
+    system.role = "system".into();
+    assert_eq!(h.ingest(&system).unwrap(), IngestResult::Applied);
+    let mut assistant = event();
+    assistant.message_id = "assistant".into();
+    assistant.event_id = "assistant-event".into();
+    h.ingest(&assistant).unwrap();
+    assistant.event_id = "final".into();
+    assistant.revision = 2;
+    assistant.text.clear();
+    assistant.is_final = true;
+    assert_eq!(h.ingest(&assistant).unwrap(), IngestResult::Applied);
+    let messages = h.messages("s1").unwrap();
+    let message = messages
+        .iter()
+        .find(|m| m.message_id == "assistant")
+        .unwrap();
+    assert_eq!(message.text, "你好");
+    assert!(message.is_final);
+    assert_eq!(message.revision, 2);
+    let mut empty = event();
+    empty.message_id = "empty".into();
+    empty.event_id = "empty".into();
+    empty.text.clear();
+    empty.is_final = true;
+    assert!(h.ingest(&empty).is_err());
+    empty.operation = "snapshot".into();
+    assert!(h.ingest(&empty).is_err());
+    let mut bad = event();
+    bad.role = "shell".into();
+    assert!(h.ingest(&bad).is_err());
+}
+
+#[test]
+fn version_one_upgrade_preserves_messages_events_and_foreign_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let mut h = History::open(&path).unwrap();
+    h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+        .unwrap();
+    let mut e = event();
+    e.is_final = true;
+    h.ingest(&e).unwrap();
+    drop(h);
+    let c = rusqlite::Connection::open(&path).unwrap();
+    let schema: String = c
+        .query_row(
+            "SELECT sql FROM sqlite_master WHERE name='history_messages'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let legacy = schema
+        .replace("history_messages (", "history_messages_legacy (")
+        .replace(
+            "'user','assistant','tool','system'",
+            "'user','assistant','tool'",
+        )
+        .replace(
+            "CHECK(length(text)>0 OR json_array_length(content_blocks)>0)",
+            "CHECK(length(text)>0)",
+        );
+    c.execute_batch(&format!("PRAGMA foreign_keys=OFF; BEGIN; {legacy}; INSERT INTO history_messages_legacy SELECT * FROM history_messages; DROP TABLE history_messages; ALTER TABLE history_messages_legacy RENAME TO history_messages; PRAGMA user_version=1; COMMIT;")).unwrap();
+    let before: (i64, i64) = c
+        .query_row("SELECT ctime,mtime FROM history_messages", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    drop(c);
+    let mut h = History::open(&path).unwrap();
+    assert_eq!(h.ingest(&e).unwrap(), IngestResult::Duplicate);
+    assert_eq!(h.messages("s1").unwrap()[0].text, "你好");
+    let mut system = event();
+    system.event_id = "system".into();
+    system.message_id = "system".into();
+    system.role = "system".into();
+    h.ingest(&system).unwrap();
+    let c = rusqlite::Connection::open(path).unwrap();
+    assert_eq!(
+        c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    assert_eq!(
+        c.query_row(
+            "SELECT ctime,mtime FROM history_messages WHERE message_id='m1'",
+            [],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+        )
+        .unwrap(),
+        before
+    );
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+            .get::<_, i64>(
+            0
+        ))
+        .unwrap(),
+        0
+    );
+}
