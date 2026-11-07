@@ -64,6 +64,9 @@ fn every_managed_table_has_required_metadata() {
 - [ ] 执行 `cargo test --manifest-path src/agent-dock/memory-service/Cargo.toml --test vendor_compat`，确认原始迁移不满足约束。
 - [ ] 明确并记录字段规范：`isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1))`；`ctime/mtime INTEGER NOT NULL DEFAULT 0`，单位 UTC 毫秒，插入时必须提供真实时间，更新时显式更新 mtime，ctime 保持。历史迁移无法还原时使用迁移时间。修改所有第三方建表和新建／重建表路径，并更新写入路径；不加会递归更新自身的触发器。保留原有 at/rev 语义，不用毫秒替换上游已有秒值。
 - [ ] 测试 fresh、重复 migrate、旧 schema 迁移、回滚与原库测试。验证 bot 键 `workspace:<id>` 能作为第二层映射，验证项目规则／lesson／ADR 内容不会被原库个人记忆策略错误拒绝；不兼容时写出具体失败并停止依赖集成，重新评估复用范围。
+- [ ] 已有静态核查发现直接复用风险，兼容测试必须包含无真实凭据的 `system prompt 配置错误`、`api_key 从环境读取`，以及用户编写的编码规范；原策略按子串可能误拒。复用边界优先限定为版本／来源／事实记录，项目策略和摘要渲染由服务实现，不伪造 User 作者绕过校验。先跑测试验证，再决定是否采用此封装，保留确定性密钥检查与来源校验。
+- [ ] `files.mtime` 在上游代表磁盘修改时间，兼容迁移将其映射为 observed_mtime，保留原有观察语义，另建用户要求的管理 mtime；核对原始10张表及重建表、INSERT SELECT、迁移元数据和所有写入路径，不用默认0冒充真实时间。目录只用 workspace ID，不把数据库键中的冒号用于Windows目录。
+- [ ] ADR 文件名采用 ASCII 序号与 slug，中文用于标题和正文，适配库的命名限制；中文主题不直接作为磁盘文件名。核实20篇笔记限制，只将其作为已发现的上游行为，不擅自把项目历史截断到20篇。
 - [ ] 执行库自身测试和服务测试；记录 Windows x64 构建结果、上游接口及必要修改，提交标题“封装并验证文件记忆开源内核”。
 
 ## Task 2：双层文件事务、手动保护和遗忘
