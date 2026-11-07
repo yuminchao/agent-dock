@@ -42,7 +42,7 @@ pub struct HistoryEvent {
     pub native_session_id: String,
     pub message_id: String,
     pub role: String, // user、assistant、tool、system
-    pub revision: u64,
+    pub revision: i64, // SQLite INTEGER；输入必须为非负数。
     pub operation: String, // snapshot 或 delta
     pub text: String,
     pub content_blocks: serde_json::Value,
@@ -102,6 +102,7 @@ fn duplicate_stream_event_does_not_append_twice() {
 - [ ] 采用参数化 `LIKE ? ESCAPE '\'`，转义查询中的反斜杠、百分号和下划线，支持中文子串；ORDER BY occurred_at_ms DESC,id DESC，limit 为 1—100，query 最大 256 字符；查询用只读快照事务保证一页一致性。按作用域先缩小范围，无查询词时列出过滤后的消息，不拼接用户 SQL。
 - [ ] context 只返回同一来源会话／窗格／原生会话相邻消息，before/after 各不超过 50，不跨项目串联。流式快照更新可以改变显示正文，搜索命中定位统一使用数据库消息 ID。
 - [ ] 删除指定会话历史时事务内清除消息和关联去重事件，保留该会话“已清除历史”的状态说明；取消在途采集并推进会话采集 generation，防止旧重试立即写回。删除后运行会话的新消息可继续记录；不重新补导原始文件。不得调用记忆删除接口，UI 明确说明长期记忆独立。
+- [ ] 删除同时保留无正文的已清除消息身份标记，防止 CLI 重连重放旧消息使删除失效；所有新增表仍满足通用元数据规则。持久化会话 capture_generation，在同一写入事务内核验捕获代数。后续服务只使用带代数摄取入口，关闭／删除时取消排队任务；本任务先保证存储层旧代数拒绝。搜索命中使用不会因删除而重新分配给另一条消息的数据库 ID。
 - [ ] 测试删除前后搜索、上下文及重开数据库，不残留可搜索正文；注册信息和其他会话历史保持。以十万条合成中文／英文消息验证分页、取消和 UI 非阻塞，记录耗时及样本配置，不用单次计时宣称无限规模可用。
 - [ ] 运行完整 Cargo 测试，提交“新增跨会话历史搜索与上下文定位”。
 
