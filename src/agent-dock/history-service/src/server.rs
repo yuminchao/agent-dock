@@ -16,7 +16,105 @@ pub struct Service {
     path: PathBuf,
     recording: Mutex<Recording>,
 }
+/// 应用内排队版本票据；不是 IPC 安全凭据，字段不可由调用方构造。
+pub struct CaptureTicket {
+    event: crate::HistoryEvent,
+    history_generation: u64,
+    session_generation: i64,
+}
+/// 服务错误区分存储、设置、禁用与锁损坏。
+#[derive(Debug)]
+pub enum ServiceError {
+    Io(std::io::Error),
+    History(crate::HistoryError),
+    Disabled,
+    LockPoisoned,
+}
+impl std::fmt::Display for ServiceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+impl std::error::Error for ServiceError {}
 impl Service {
+    /// 在录制锁内捕获事件版本。每个历史库只允许一个 Service 实例协调所有写入。
+    /// Args:
+    ///     history: 同一实例协调的历史库；event: 待排队事件。
+    /// Returns:
+    ///     只能交还本实例的不透明票据。
+    /// Raises:
+    ///     ServiceError: 禁用、锁损坏或读取会话失败。
+    pub fn capture(
+        &self,
+        history: &crate::History,
+        event: crate::HistoryEvent,
+    ) -> Result<CaptureTicket, ServiceError> {
+        let state = self
+            .recording
+            .lock()
+            .map_err(|_| ServiceError::LockPoisoned)?;
+        if !state.enabled {
+            return Err(ServiceError::Disabled);
+        }
+        let session_generation = history
+            .capture_generation(&event.session_id)
+            .map_err(ServiceError::History)?;
+        Ok(CaptureTicket {
+            event,
+            history_generation: state.generation,
+            session_generation,
+        })
+    }
+    /// 持录制锁直到存储事务结束，使关闭和提交严格串行。
+    /// Args:
+    ///     history: 捕获时的历史库；ticket: 本实例生成的票据。
+    /// Returns:
+    ///     当前代数的入库结果；旧录制代数返回 Stale。
+    /// Raises:
+    ///     ServiceError: 禁用、锁损坏或存储失败。
+    pub fn commit(
+        &self,
+        history: &mut crate::History,
+        ticket: CaptureTicket,
+    ) -> Result<crate::IngestResult, ServiceError> {
+        let state = self
+            .recording
+            .lock()
+            .map_err(|_| ServiceError::LockPoisoned)?;
+        if !state.enabled {
+            return Err(ServiceError::Disabled);
+        }
+        if state.generation != ticket.history_generation {
+            return Ok(crate::IngestResult::Stale);
+        }
+        let result = history
+            .ingest_captured(&ticket.event, ticket.session_generation)
+            .map_err(ServiceError::History);
+        drop(state);
+        result
+    }
+    /// 在同一录制锁内删除会话历史并推进会话代数。
+    /// Args:
+    ///     history: 同一实例协调的历史库；session_id: 待删除会话。
+    /// Returns:
+    ///     删除成功。
+    /// Raises:
+    ///     ServiceError: 锁损坏或存储失败。
+    pub fn delete_history(
+        &self,
+        history: &mut crate::History,
+        session_id: &str,
+    ) -> Result<(), ServiceError> {
+        let state = self
+            .recording
+            .lock()
+            .map_err(|_| ServiceError::LockPoisoned)?;
+        let result = history
+            .delete_session_history(session_id)
+            .map_err(ServiceError::History);
+        drop(state);
+        result
+    }
     /// 打开独立设置；缺失时默认开启，损坏时拒绝打开。
     /// Args:
     ///     directory: 已存在的服务数据目录。
