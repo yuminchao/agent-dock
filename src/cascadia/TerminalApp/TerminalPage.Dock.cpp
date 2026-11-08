@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "TerminalPage.h"
 #include "DockSidebar.h"
+#include "DockClientProbe.h"
 #include <filesystem>
 #include <shlobj.h>
 
@@ -33,6 +34,12 @@ namespace winrt::TerminalApp::implementation
                 if (const auto self = weak.get())
                 {
                     self->_DockAddWorkspace();
+                }
+            });
+            sidebar->AddAgentButton().Click([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get())
+                {
+                    self->_DockAddAgent();
                 }
             });
             sidebar->AddWorkspaceButton().IsEnabled(true);
@@ -105,10 +112,94 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...)
         {
-            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"添加项目失败：请确认目录存在、可访问且登记文件可写；原登记已保留");
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法完成添加项目，请检查项目列表和状态文件");
         }
     }
 
+    // 检测所选工具并原子保存到打开对话框时的项目。
+    // Returns: 异步完成；取消无变更，检测或保存失败显示中文原因。
+    safe_void_coroutine TerminalPage::_DockAddAgent()
+    {
+        const auto lifetime = get_strong();
+        const auto dispatcher = Dispatcher();
+        if (_dockProbeRunning || !_dockStore || _dockActiveWorkspace.empty())
+        {
+            co_return;
+        }
+        const auto workspaceId = _dockActiveWorkspace;
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            using namespace Windows::UI::Xaml::Controls;
+            ComboBox kindBox;
+            kindBox.Header(box_value(L"Agent 类型"));
+            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(kindBox, L"DockAgentKind");
+            for (const auto name : { L"Codex", L"Claude Code", L"OpenCode", L"Pi", L"dsh" }) kindBox.Items().Append(box_value(name));
+            kindBox.SelectedIndex(0);
+            TextBox pathBox;
+            pathBox.Header(box_value(L"可执行文件绝对路径（可选，留空搜索 PATH）"));
+            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(pathBox, L"DockAgentPath");
+            StackPanel content;
+            content.Children().Append(kindBox);
+            content.Children().Append(pathBox);
+            ContentDialog dialog;
+            dialog.Title(box_value(L"添加 Agent"));
+            dialog.Content(content);
+            dialog.PrimaryButtonText(L"检测并添加");
+            dialog.CloseButtonText(L"取消");
+            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
+            if (_dockProbeRunning) co_return;
+            const agent_dock::ProbeRequest request{ static_cast<agent_dock::AgentKind>(kindBox.SelectedIndex()), std::wstring{ pathBox.Text() }, {} };
+            std::wstring pathEnvironment;
+            const auto required = GetEnvironmentVariableW(L"PATH", nullptr, 0);
+            if (required)
+            {
+                pathEnvironment.resize(required);
+                const auto length = GetEnvironmentVariableW(L"PATH", pathEnvironment.data(), required);
+                if (length >= required) throw std::runtime_error("PATH changed");
+                pathEnvironment.resize(length);
+            }
+            _dockProbeRunning = true;
+            _RefreshDock();
+            co_await winrt::resume_background();
+            agent_dock::ProbeResult result;
+            try
+            {
+                result = agent_dock::DockClientProbe{}.Probe(request, pathEnvironment);
+            }
+            catch (...)
+            {
+                result.reason = L"客户端检测发生错误";
+            }
+            try
+            {
+                co_await winrt::resume_foreground(dispatcher);
+            }
+            catch (...)
+            {
+                co_return;
+            }
+            _dockProbeRunning = false;
+            if (!result.available)
+            {
+                _RefreshDock();
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(hstring{ result.reason });
+                co_return;
+            }
+            auto candidate = *_dockStore;
+            candidate.AddClient({ {}, workspaceId, result.executable, {}, request.kind });
+            candidate.Save();
+            *_dockStore = std::move(candidate);
+            _RefreshDock();
+        }
+        catch (...)
+        {
+            _dockProbeRunning = false;
+            _RefreshDock();
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法完成添加 Agent：请检查原项目是否仍存在、客户端路径及状态文件");
+        }
+    }
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。
     void TerminalPage::_RefreshDock()
     {
@@ -127,6 +218,7 @@ namespace winrt::TerminalApp::implementation
         {
             _dockActiveWorkspace = workspaces.front().id;
         }
+        bool activeFound = false;
         sidebar->StatusText().Text(L"请选择或添加项目");
         for (const auto& workspace : workspaces)
         {
@@ -136,8 +228,28 @@ namespace winrt::TerminalApp::implementation
             list.Items().Append(item);
             if (workspace.id == _dockActiveWorkspace)
             {
+                activeFound = true;
                 list.SelectedItem(item);
                 sidebar->StatusText().Text(workspace.path);
+            }
+        }
+        sidebar->AddAgentButton().IsEnabled(activeFound && !_dockProbeRunning);
+        if (activeFound)
+        {
+            for (const auto& client : _dockStore->Clients(_dockActiveWorkspace))
+            {
+                const wchar_t* name = L"Agent";
+                switch (client.kind)
+                {
+                case agent_dock::AgentKind::Codex: name = L"Codex"; break;
+                case agent_dock::AgentKind::ClaudeCode: name = L"Claude Code"; break;
+                case agent_dock::AgentKind::OpenCode: name = L"OpenCode"; break;
+                case agent_dock::AgentKind::Pi: name = L"Pi"; break;
+                case agent_dock::AgentKind::Dsh: name = L"dsh"; break;
+                }
+                Microsoft::UI::Xaml::Controls::TreeViewNode node;
+                node.Content(box_value(hstring{name}));
+                sidebar->AgentTree().RootNodes().Append(node);
             }
         }
     }

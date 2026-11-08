@@ -270,6 +270,9 @@ namespace winrt::TerminalApp::implementation
         std::unique_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
         bool _dockRefreshing{ false };
+        bool _dockProbeRunning{ false };
+        // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
+        safe_void_coroutine _DockAddAgent();
         // 初始化持久化侧栏。Raises: XAML 控件访问失败。
         void _InitializeDock();
         // 刷新项目列表及当前选择。
