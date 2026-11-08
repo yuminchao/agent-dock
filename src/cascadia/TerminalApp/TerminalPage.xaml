@@ -13,7 +13,13 @@
       Background="Transparent"
       mc:Ignorable="d">
 
-    <Grid x:Name="Root"
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <local:DockSidebar x:Name="DockNavigation" Grid.Column="0" />
+    <Grid Grid.Column="1" x:Name="Root"
           Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -229,5 +235,6 @@
                            Text="" />
             </mux:TeachingTip.Content>
         </mux:TeachingTip>
+    </Grid>
     </Grid>
 </Page>

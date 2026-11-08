@@ -236,6 +236,7 @@
       <DependentUpon>TabRowControl.xaml</DependentUpon>
     </ClCompile>
     <ClCompile Include="DockSidebar.cpp" />
+    <ClCompile Include="TerminalPage.Dock.cpp" />
     <ClCompile Include="TabHeaderControl.cpp">
       <DependentUpon>TabHeaderControl.xaml</DependentUpon>
     </ClCompile>

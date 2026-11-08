@@ -332,6 +332,7 @@ namespace winrt::TerminalApp::implementation
     {
         // Hookup the key bindings
         _HookupKeyBindings(_settings.ActionMap());
+        _InitializeDock();
 
         _tabContent = this->TabContent();
         _tabRow = this->TabRow();

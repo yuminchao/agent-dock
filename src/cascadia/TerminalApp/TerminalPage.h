@@ -7,6 +7,7 @@
 
 #include "TerminalPage.g.h"
 #include "Tab.h"
+#include "DockStore.h"
 #include "AppKeyBindings.h"
 #include "AppCommandlineArgs.h"
 #include "RenameWindowRequestedArgs.g.h"
@@ -266,6 +267,16 @@ namespace winrt::TerminalApp::implementation
         WINRT_OBSERVABLE_PROPERTY(winrt::hstring, SavedActionCommandLine, PropertyChanged.raise, L"");
 
     private:
+        std::unique_ptr<agent_dock::DockStore> _dockStore;
+        std::wstring _dockActiveWorkspace;
+        bool _dockRefreshing{ false };
+        // 初始化持久化侧栏。Raises: XAML 控件访问失败。
+        void _InitializeDock();
+        // 刷新项目列表及当前选择。
+        void _RefreshDock();
+        // 更新当前项目。
+        void _DockWorkspaceSelectionChanged();
+
         friend struct TerminalPageT<TerminalPage>; // for Xaml to bind events
         std::optional<HWND> _hostingHwnd;
 
