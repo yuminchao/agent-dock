@@ -90,7 +90,7 @@ impl History {
                     agent_kind: r.get(4)?,
                     session_id: r.get(5)?,
                     session_name: r.get(6)?,
-                    snippet: r.get(7)?,
+                    snippet: bounded_snippet(&r.get::<_, String>(7)?, &q.query),
                     occurred_at_ms: r.get(8)?,
                 })
             },
@@ -148,4 +148,18 @@ impl History {
         tx.commit()?;
         Ok(result)
     }
+}
+
+/// 截取实际命中附近至多256个Unicode字符，保持ASCII大小写语义。
+/// Args:
+///     source: SQL选定字段；query: 字面查询。
+/// Returns:
+///     包含完整命中的片段，空查询返回开头。
+fn bounded_snippet(source: &str, query: &str) -> String {
+    let folded = source.to_ascii_lowercase();
+    let byte = folded.find(&query.to_ascii_lowercase()).unwrap_or(0);
+    let position = source[..byte].chars().count();
+    let length = query.chars().count();
+    let start = position.saturating_sub((256usize.saturating_sub(length)) / 2);
+    source.chars().skip(start).take(256).collect()
 }

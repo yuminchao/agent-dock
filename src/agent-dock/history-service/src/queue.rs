@@ -10,12 +10,15 @@ use std::{
         mpsc::{self, Receiver, SyncSender, TrySendError},
     },
     thread::{self, JoinHandle},
+    time::Duration,
 };
 
 #[derive(Debug)]
 pub enum QueueError {
     Busy,
     WorkerStopped,
+    /// 等待超时，实际提交结果未知。
+    Timeout,
     Service(ServiceError),
     History(crate::HistoryError),
     Io(std::io::Error),
@@ -30,6 +33,20 @@ impl std::error::Error for QueueError {}
 /// 每次请求独立的实际提交结果；收据生成不表示已经保存。
 pub struct Receipt(Receiver<Result<IngestResult, QueueError>>);
 impl Receipt {
+    /// 有界等待提交；超时不会取消写入。
+    /// Args:
+    ///     timeout: 最长等待时间。
+    /// Returns:
+    ///     实际提交结果。
+    /// Raises:
+    ///     QueueError: Timeout表示结果未知；断开返回WorkerStopped。
+    pub fn wait_timeout(self, timeout: Duration) -> Result<IngestResult, QueueError> {
+        match self.0.recv_timeout(timeout) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) => Err(QueueError::Timeout),
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err(QueueError::WorkerStopped),
+        }
+    }
     /// 等待实际提交结束或写线程退出。
     /// Returns:
     ///     Service 提交结果。

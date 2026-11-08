@@ -129,3 +129,40 @@ fn drop_drains_and_storage_errors_reach_receipts() {
     assert_eq!(saved.wait().unwrap(), IngestResult::Applied);
     assert_eq!(h.messages("s1").unwrap().len(), 1);
 }
+#[test]
+fn timeout_leaves_commit_unknown_and_retry_idempotent() {
+    use std::time::Duration;
+    for timeout in [Duration::ZERO, Duration::from_millis(1)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("history.db");
+        let service = Arc::new(Service::open(dir.path()).unwrap());
+        let mut h = History::open(&path).unwrap();
+        h.register("w1", "项目", "c1", "codex", "s1", "会话", "native1")
+            .unwrap();
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let mut first = true;
+        let queue = WriteQueue::open_with_test_gate(&path, service, move || {
+            if first {
+                first = false;
+                entered_tx.send(()).unwrap();
+                release_rx.recv().unwrap();
+            }
+        })
+        .unwrap();
+        let receipt = queue.try_submit(event()).unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(
+            receipt.wait_timeout(timeout),
+            Err(QueueError::Timeout)
+        ));
+        release_tx.send(()).unwrap();
+        let retry = queue.try_submit(event()).unwrap();
+        drop(queue);
+        assert_ne!(
+            retry.wait_timeout(Duration::ZERO).unwrap(),
+            IngestResult::Applied
+        );
+        assert_eq!(h.messages("s1").unwrap().len(), 1);
+    }
+}

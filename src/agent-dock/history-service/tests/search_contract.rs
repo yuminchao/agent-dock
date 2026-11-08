@@ -173,3 +173,81 @@ fn blocks_limits_hidden_ancestors_and_v2_migration() {
     assert!(h.search(&q).unwrap().is_empty());
     assert!(h.context(1, 1, 1).unwrap().is_empty());
 }
+#[test]
+fn snippets_keep_tail_matches_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(&dir.path().join("h.db")).unwrap();
+    h.register("w", "w", "cw", "codex", "s", "s", "s").unwrap();
+    for (n, query) in [(1, "尾部😀"), (2, "needle")] {
+        let text = format!(
+            "{}{}",
+            "前😀".repeat(300),
+            if n == 1 { "尾部😀" } else { "NEEDLE" }
+        );
+        h.ingest(&event("w", "s", n, &text)).unwrap();
+        let hits = h
+            .search(&SearchRequest {
+                query: query.into(),
+                limit: 10,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.chars().count() <= 256);
+        assert!(hits[0].snippet.to_ascii_lowercase().contains(query));
+    }
+}
+#[test]
+fn literal_controls_context_ties_and_blocks_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = History::open(&dir.path().join("h.db")).unwrap();
+    h.register("w", "w", "cw", "codex", "s", "s", "s").unwrap();
+    for n in 1..=5 {
+        let mut e = event("w", "s", n, if n == 1 { "%_\\" } else { "plain control" });
+        e.occurred_at_ms = 7;
+        if n == 5 {
+            e.pane_id = "other".into();
+        }
+        h.ingest(&e).unwrap();
+    }
+    for query in ["%", "_", "\\"] {
+        assert_eq!(
+            h.search(&SearchRequest {
+                query: query.into(),
+                limit: 100,
+                ..Default::default()
+            })
+            .unwrap()
+            .len(),
+            1
+        );
+    }
+    let page = h
+        .search(&SearchRequest {
+            limit: 100,
+            ..Default::default()
+        })
+        .unwrap();
+    let target = page
+        .iter()
+        .find(|hit| hit.message_row_id == page[2].message_row_id)
+        .unwrap();
+    let context = h.context(target.message_row_id, 1, 1).unwrap();
+    assert_eq!(context.len(), 3);
+    assert!(context.iter().all(|m| m.pane_id == "p"));
+    assert!(context.windows(2).all(|w| w[0].id < w[1].id));
+    assert_eq!(h.context(target.message_row_id, 0, 0).unwrap().len(), 1);
+    let mut e = event("w", "s", 6, "unmatched text");
+    e.content_blocks = serde_json::json!([{"text":format!("{}尾部😀", "中".repeat(600))}]);
+    h.ingest(&e).unwrap();
+    let hit = h
+        .search(&SearchRequest {
+            query: "尾部😀".into(),
+            limit: 1,
+            ..Default::default()
+        })
+        .unwrap()
+        .remove(0);
+    assert!(hit.snippet.contains("尾部😀"));
+    assert!(hit.snippet.chars().count() <= 256);
+}
