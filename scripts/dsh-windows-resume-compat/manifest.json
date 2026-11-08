@@ -1,0 +1,19 @@
+{
+  "upstream": "https://github.com/deepseek-ai/deepseek-harness",
+  "revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+  "license": "BSD-3-Clause",
+  "files": [
+    {
+      "target": "apps/cli/src/tui.ts",
+      "file": "tui.ts",
+      "originalSha256LF": "516a2257e14a1597e35dcb6d0376869f5251476300c0ffbc93a72c8eb789a429",
+      "patchedSha256LF": "ead983d10c59998208bbe550f32d87da5ec7d0a3c4f3d965809ed5078fe09973"
+    },
+    {
+      "target": "apps/cli/src/resume-process.ts",
+      "file": "resume-process.ts",
+      "originalSha256LF": null,
+      "patchedSha256LF": "2a74377e171faf08e98c6884882e746933840d94db808907a3d05150d442ac6c"
+    }
+  ]
+}
