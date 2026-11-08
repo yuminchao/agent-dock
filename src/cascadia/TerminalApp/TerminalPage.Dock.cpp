@@ -252,8 +252,23 @@ namespace winrt::TerminalApp::implementation
             if (!found) throw hresult_error(E_FAIL);
             const auto index = profileBox.SelectedIndex();
             if (index < 0 || static_cast<uint32_t>(index) >= profiles.Size()) co_return;
+            const auto selectedProfileId = profiles.GetAt(index).Guid();
+            bool profileStillExists = false;
+            for (const auto& currentProfile : _settings.ActiveProfiles())
+            {
+                if (currentProfile.Guid() == selectedProfileId)
+                {
+                    profileStillExists = true;
+                    break;
+                }
+            }
+            if (!profileStillExists)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"所选终端配置已被移除，请重新选择");
+                co_return;
+            }
             Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
-            args.Profile(winrt::to_hstring(profiles.GetAt(index).Guid()));
+            args.Profile(winrt::to_hstring(selectedProfileId));
             // 将存储使用的 Win32 命名空间路径还原为 shell 可识别的启动目录。
             if (workspacePath.compare(0, 8, LR"(\\?\UNC\)") == 0)
                 workspacePath = LR"(\\)" + workspacePath.substr(8);
