@@ -21,6 +21,10 @@ namespace winrt::TerminalApp::implementation
                 self->_DockWorkspaceSelectionChanged();
             }
         });
+        sidebar->AgentTree().ItemInvoked([weak = get_weak()](auto&&, auto&& args) {
+            if (const auto self = weak.get())
+                self->_DockSessionInvoked(args.InvokedItem().template try_as<Microsoft::UI::Xaml::Controls::TreeViewNode>());
+        });
         try
         {
             PWSTR profile = nullptr;
@@ -275,7 +279,26 @@ namespace winrt::TerminalApp::implementation
             else if (workspacePath.compare(0, 4, LR"(\\?\)") == 0)
                 workspacePath.erase(0, 4);
             args.StartingDirectory(hstring{ workspacePath });
-            THROW_IF_FAILED(_OpenNewTab(args));
+            winrt::TerminalApp::Tab created{ nullptr };
+            THROW_IF_FAILED(_OpenNewTab(args, &created));
+            if (!created)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端请求已交由原生流程处理（提权或其他窗口）");
+                co_return;
+            }
+            try
+            {
+                auto candidate = *_dockStore;
+                const auto session = candidate.AddSession({ {}, workspaceId, {}, std::wstring{ profiles.GetAt(index).Name() }, {}, agent_dock::SessionState::Running, false });
+                candidate.Save();
+                *_dockStore = std::move(candidate);
+                _dockTabs.emplace_back(session.id, created);
+                _RefreshDock();
+            }
+            catch (...)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端已打开但会话登记未保存");
+            }
         }
         catch (...)
         {
@@ -295,6 +318,7 @@ namespace winrt::TerminalApp::implementation
         const auto list = sidebar->WorkspaceList();
         list.Items().Clear();
         sidebar->AgentTree().RootNodes().Clear();
+        _dockSessionNodes.clear();
         const auto workspaces = _dockStore->Workspaces();
         if (_dockActiveWorkspace.empty() && !workspaces.empty())
         {
@@ -319,6 +343,18 @@ namespace winrt::TerminalApp::implementation
         sidebar->NewTerminalButton().IsEnabled(activeFound);
         if (activeFound)
         {
+            Microsoft::UI::Xaml::Controls::TreeViewNode terminals;
+            terminals.Content(box_value(L"终端"));
+            terminals.IsExpanded(true);
+            for (const auto& session : _dockStore->Sessions(_dockActiveWorkspace))
+            {
+                if (session.archived || !session.clientId.empty()) continue;
+                Microsoft::UI::Xaml::Controls::TreeViewNode node;
+                node.Content(box_value(hstring{ session.name }));
+                terminals.Children().Append(node);
+                _dockSessionNodes.emplace_back(node, session.id);
+            }
+            if (terminals.Children().Size()) sidebar->AgentTree().RootNodes().Append(terminals);
             for (const auto& client : _dockStore->Clients(_dockActiveWorkspace))
             {
                 const wchar_t* name = L"Agent";
@@ -334,6 +370,27 @@ namespace winrt::TerminalApp::implementation
                 node.Content(box_value(hstring{name}));
                 sidebar->AgentTree().RootNodes().Append(node);
             }
+        }
+    }
+
+    // 激活当前窗口仍存在的终端，历史记录仅显示退出提示。
+    // Args: node: 用户调用的树节点。
+    void TerminalPage::_DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node)
+    {
+        for (const auto& entry : _dockSessionNodes)
+        {
+            if (entry.first != node) continue;
+            for (const auto& live : _dockTabs)
+            {
+                uint32_t index = 0;
+                if (live.first == entry.second && _tabs.IndexOf(live.second, index))
+                {
+                    FocusTab(live.second);
+                    return;
+                }
+            }
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"会话已退出，暂未重新启动");
+            return;
         }
     }
 

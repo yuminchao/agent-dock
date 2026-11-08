@@ -269,6 +269,10 @@ namespace winrt::TerminalApp::implementation
     private:
         std::unique_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
+        std::vector<std::pair<std::wstring, winrt::TerminalApp::Tab>> _dockTabs;
+        std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;
+        // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。
+        void _DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node);
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
