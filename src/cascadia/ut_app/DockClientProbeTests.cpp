@@ -6,6 +6,65 @@ using namespace WEX::TestExecution;
 class DockClientProbeTests
 {
     TEST_CLASS(DockClientProbeTests);
+    TEST_METHOD(VersionFailures)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto root = std::filesystem::temp_directory_path() / suffix;
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto file = root / L"client.cmd";
+        const DockClientProbe probe;
+        { std::ofstream shim{file}; shim << "@echo off\r\nfor /L %%i in (1,1,10000) do @echo fixture-cli 1.2.3\r\n"; }
+        const auto large = probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"");
+        VERIFY_IS_FALSE(large.available);
+        VERIFY_IS_TRUE(large.reason.find(L"输出过长") != std::wstring::npos);
+        { std::ofstream bytes{root / L"invalid.bin", std::ios::binary}; bytes << "1.2.3" << static_cast<char>(0xff); }
+        { std::ofstream shim{file}; shim << "@echo off\r\ntype \"%~dp0invalid.bin\"\r\nexit /b 0\r\n"; }
+        const auto invalid = probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"");
+        VERIFY_IS_FALSE(invalid.available);
+        VERIFY_IS_TRUE(invalid.reason.find(L"UTF-8") != std::wstring::npos);
+        { std::ofstream shim{file}; shim << "@echo off\r\nping -n 30 127.0.0.1 >nul\r\necho fixture-cli 1.2.3\r\n"; }
+        const auto startedAt = GetTickCount64();
+        const auto slow = probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"");
+        VERIFY_IS_FALSE(slow.available);
+        VERIFY_IS_TRUE(slow.reason.find(L"检测超时") != std::wstring::npos);
+        VERIFY_IS_TRUE(GetTickCount64() - startedAt < 8000);
+    }
+    TEST_METHOD(Version)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto base = std::filesystem::temp_directory_path() / suffix;
+        const auto root = base / L"中文 & space !";
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(base); });
+        const auto file = root / L"client.cmd";
+        const DockClientProbe probe;
+        { std::ofstream shim{file}; shim << "@echo off\r\necho fixture-cli 1.2.3-beta\r\nexit /b 0\r\n"; }
+        const auto success = probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"");
+        VERIFY_IS_TRUE(success.available);
+        VERIFY_IS_TRUE(success.version == L"fixture-cli 1.2.3-beta");
+        VERIFY_IS_TRUE(success.executable == std::filesystem::canonical(file).wstring());
+        { std::ofstream shim{file}; shim << "@echo off\r\necho fixture-cli 1.2.3\r\nexit /b 7\r\n"; }
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"").available);
+        { std::ofstream shim{file}; shim << "@echo off\r\nexit /b 0\r\n"; }
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"").available);
+        { std::ofstream shim{file}; shim << "@echo off\r\necho no-version\r\nexit /b 0\r\n"; }
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Codex, file.wstring(), L""}, L"").available);
+        const auto percent = root / L"percent%.cmd";
+        { std::ofstream shim{percent}; shim << "@echo off\r\necho fixture-cli 1.2.3\r\nexit /b 0\r\n"; }
+        const auto rejected = probe.Probe({AgentKind::Codex, percent.wstring(), L""}, L"");
+        VERIFY_IS_FALSE(rejected.available);
+        VERIFY_IS_TRUE(rejected.reason.find(L"百分号") != std::wstring::npos);
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Codex, (root / L"missing.exe").wstring(), L""}, L"").available);
+    }
     TEST_METHOD(Resolution)
     {
         using namespace agent_dock;

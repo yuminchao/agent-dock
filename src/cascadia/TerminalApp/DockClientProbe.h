@@ -5,6 +5,7 @@ namespace agent_dock
     struct ProbeRequest { AgentKind kind; std::wstring explicitPath, distribution; };
     // found 仅表示路径存在；不得据此登记客户端，仍须执行版本验证。
     struct ResolveResult { bool found{}; std::wstring executable, reason; };
+    struct ProbeResult { bool available{}; std::wstring executable, version, reason; };
     class DockClientProbe
     {
     public:
@@ -13,5 +14,10 @@ namespace agent_dock
         // Returns: 规范绝对路径和解析状态。
         // Raises: 内存分配失败。
         ResolveResult Resolve(const ProbeRequest& request, const std::wstring& pathEnvironment) const;
+        // 同步验证版本；调用方必须在后台线程调用，成功不代表安装来源可信。
+        // Args: request: 客户端及绝对路径；pathEnvironment: 显式 PATH。
+        // Returns: 可用状态、规范客户端路径、版本输出行或失败原因。
+        // Raises: 内存分配失败。
+        ProbeResult Probe(const ProbeRequest& request, const std::wstring& pathEnvironment) const;
     };
 }

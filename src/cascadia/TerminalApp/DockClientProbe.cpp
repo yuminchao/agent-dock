@@ -1,10 +1,70 @@
 #include "pch.h"
 #include "DockClientProbe.h"
+#include "DockProcessRunner.h"
 #include <filesystem>
 #include <algorithm>
 #include <cwctype>
+#include <regex>
 namespace agent_dock
 {
+    // 解析客户端并以固定参数验证版本，仅供后台调用。
+    // Args:
+    //     request: 客户端类型及可选路径；pathEnvironment: 显式 PATH。
+    // Returns:
+    //     仅完整、成功且包含版本号的输出返回 available；不证明安装来源。
+    // Raises:
+    //     std::bad_alloc: 缓冲区分配失败；std::regex_error: 版本模式初始化失败。
+    ProbeResult DockClientProbe::Probe(const ProbeRequest& request, const std::wstring& pathEnvironment) const
+    {
+        const auto resolved = Resolve(request, pathEnvironment);
+        if (!resolved.found) return {false, {}, {}, resolved.reason};
+        auto executable = resolved.executable;
+        auto commandLine = L"\"" + executable + L"\" --version";
+        auto extension = std::filesystem::path{executable}.extension().wstring();
+        std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+        if (extension == L".cmd" || extension == L".bat")
+        {
+            if (executable.find_first_of(L"%\r\n\"") != std::wstring::npos)
+                return {false, resolved.executable, {}, L"批处理路径不支持百分号、换行或双引号"};
+            wchar_t systemDirectory[MAX_PATH]{};
+            const auto length = GetSystemDirectoryW(systemDirectory, ARRAYSIZE(systemDirectory));
+            if (!length || length >= ARRAYSIZE(systemDirectory))
+                return {false, resolved.executable, {}, L"无法读取系统命令解释器目录"};
+            executable = (std::filesystem::path{systemDirectory} / L"cmd.exe").wstring();
+            commandLine = L"\"" + executable + L"\" /d /v:off /s /c \"\"" + resolved.executable + L"\" --version\"";
+        }
+        const auto result = DockProcessRunner{}.Run(executable, commandLine, 5000);
+        if (!result.started)
+            return {false, resolved.executable, {}, L"无法启动客户端，Windows 错误码 " + std::to_wstring(result.error)};
+        if (result.error)
+            return {false, resolved.executable, {}, L"无法读取客户端版本结果，Windows 错误码 " + std::to_wstring(result.error)};
+        if (result.timedOut)
+            return {false, resolved.executable, {}, L"客户端版本检测超时（5 秒）"};
+        if (result.truncated)
+            return {false, resolved.executable, {}, L"客户端版本输出过长或未完整读取"};
+        if (result.exitCode)
+            return {false, resolved.executable, {}, L"客户端版本命令失败，退出码 " + std::to_wstring(result.exitCode)};
+        const auto length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, result.output.data(), static_cast<int>(result.output.size()), nullptr, 0);
+        if (!length) return {false, resolved.executable, {}, L"版本输出为空或不是有效 UTF-8"};
+        std::wstring output(length, L'\0');
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, result.output.data(), static_cast<int>(result.output.size()), output.data(), length))
+            return {false, resolved.executable, {}, L"版本输出 UTF-8 转换失败"};
+        const std::wregex versionPattern{LR"([0-9]+\.[0-9]+)"};
+        size_t start = 0;
+        while (start < output.size())
+        {
+            const auto end = output.find_first_of(L"\r\n", start);
+            const auto line = output.substr(start, end - start);
+            if (std::regex_search(line, versionPattern))
+            {
+                if (line.size() > 1024) return {false, resolved.executable, {}, L"版本行超过 1024 字符"};
+                return {true, resolved.executable, line, L"版本验证成功"};
+            }
+            if (end == std::wstring::npos) break;
+            start = end + 1;
+        }
+        return {false, resolved.executable, {}, L"输出未包含版本号"};
+    }
     namespace
     {
         std::wstring Unquote(std::wstring value)
