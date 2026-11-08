@@ -151,4 +151,9 @@
       <Filter>app</Filter>
     </ApplicationDefinition>
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DockTypes.h" />
+    <ClInclude Include="DockStore.h" />
+    <ClCompile Include="DockStore.cpp" />
+  </ItemGroup>
 </Project>
