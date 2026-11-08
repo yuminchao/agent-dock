@@ -29,6 +29,10 @@ namespace agent_dock
             if (!regular) return {false, {}, L"路径不存在或不是普通文件"};
             const auto canonical = std::filesystem::canonical(path, error);
             if (error) return {false, {}, L"规范化路径失败，Windows 错误码 " + std::to_wstring(error.value())};
+            extension = canonical.extension().wstring();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+            if (extension != L".exe" && extension != L".cmd" && extension != L".bat")
+                return {false, {}, L"最终目标仅支持 .exe、.cmd、.bat 文件"};
             return {true, canonical.wstring(), L"路径已找到，尚待版本检测"};
         }
     }
