@@ -500,6 +500,8 @@ namespace winrt::TerminalApp::implementation
             return;
         }
 
+        _DockForgetTab(tab);
+
         // We use _removing flag to suppress _OnTabSelectionChanged events
         // that might get triggered while removing
         _removing = true;

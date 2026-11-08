@@ -373,6 +373,13 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // 释放运行时强引用，不修改关闭或迁移标签的持久状态。
+    // Args: tab: 原生流程正在移除的标签。
+    void TerminalPage::_DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept
+    {
+        std::erase_if(_dockTabs, [&](const auto& entry) { return get_abi(entry.second) == get_abi(tab); });
+    }
+
     // 激活当前窗口仍存在的终端，历史记录仅显示退出提示。
     // Args: node: 用户调用的树节点。
     void TerminalPage::_DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node)

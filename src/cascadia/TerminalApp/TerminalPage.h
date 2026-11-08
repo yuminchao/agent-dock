@@ -273,6 +273,8 @@ namespace winrt::TerminalApp::implementation
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;
         // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。
         void _DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node);
+        // 释放移出本窗口的终端绑定。Args: tab: 原生流程正在移除的标签。
+        void _DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept;
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
