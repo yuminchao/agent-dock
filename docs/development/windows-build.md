@@ -29,6 +29,8 @@ pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
 
 ## 启动与验收
 
+固定源码另有 unpackaged／portable 路径：`TerminalSettingsModel/FileUtils.cpp` 检测 EXE 同目录的 `.portable` 标记，`AppLogic.cpp` 也明确处理未打包资源语言设置。下面沿用的 building.md 包部署说明不能据此推断当前版本绝不支持直接 EXE；最终分发应优先验证完整产物目录的 portable 启动（DLL／PRI／资源齐全），记录真实结果后确定交付方式。不得仅复制单个 EXE 并声称可用，也不应为未验证的启动假设自动开启开发者模式。
+
 构建通过后用 Visual Studio 打开 OpenConsole.slnx，设置 CascadiaPackage 为启动项目，将 Application process 与 Background task process 设为 Native Only，再 F5 部署调试。不要直接启动裸 WindowsTerminal.exe。参考固定上游 doc/building.md；其中 2022 硬编码部署路径不适用于当前机器，不照搬。
 
 部署后逐项执行 windows-terminal-compatibility.md，记录测试总数、通过数、失败数、阻碍数、中文输入、复制粘贴、滚动和正常退出日志。SSH 需要可用主机。当前没有编译/部署，不得推进依赖可构建基线的 Task 2/UI 改造。
