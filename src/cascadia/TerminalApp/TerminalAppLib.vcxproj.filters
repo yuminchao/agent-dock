@@ -155,5 +155,6 @@
     <ClInclude Include="DockTypes.h" />
     <ClInclude Include="DockStore.h" />
     <ClCompile Include="DockStore.cpp" />
+    <ClCompile Include="DockStorePersistence.cpp" />
   </ItemGroup>
 </Project>

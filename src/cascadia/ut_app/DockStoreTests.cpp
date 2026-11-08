@@ -2,10 +2,78 @@
 #include "../TerminalApp/DockStore.h"
 #include <filesystem>
 #include <cwctype>
+#include <fstream>
+#include <json/json.h>
 using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(SaveSnapshot)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto root = std::filesystem::temp_directory_path() / suffix;
+        std::filesystem::create_directories(root / L"项目");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto state = root / L"state.json";
+        DockStore store{ state.wstring() };
+        const auto workspace = store.AddWorkspace((root / L"项目").wstring(), L"中文项目");
+        const auto client = store.AddClient({ L"cli", workspace.id, L"C:\\工具\\codex.cmd", L"", AgentKind::Codex });
+        store.AddSession({ L"session", workspace.id, client.id, L"会话", L"native-id", SessionState::Exited, true });
+        std::filesystem::create_directories(root / L"另一个项目");
+        const auto other = store.AddWorkspace((root / L"另一个项目").wstring(), L"另一个");
+        store.AddSession({ L"shell", other.id, L"", L"PowerShell", L"", SessionState::Running, false });
+        store.Save();
+        Json::Value snapshot;
+        { std::ifstream input{ state, std::ios::binary }; input >> snapshot; }
+        VERIFY_ARE_EQUAL(1, snapshot["version"].asInt());
+        VERIFY_ARE_EQUAL(Json::ArrayIndex{2}, snapshot["workspaces"].size());
+        VERIFY_IS_TRUE(snapshot["workspaces"][0]["name"].asString() == winrt::to_string(L"中文项目"));
+        VERIFY_IS_TRUE(snapshot["workspaces"][0]["id"].asString() == winrt::to_string(workspace.id));
+        VERIFY_IS_TRUE(snapshot["workspaces"][0]["path"].asString() == winrt::to_string(workspace.path));
+        VERIFY_IS_TRUE(snapshot["workspaces"][0]["volume"].isUInt64());
+        VERIFY_IS_TRUE(snapshot["clients"][0]["id"].asString() == "cli");
+        VERIFY_IS_TRUE(snapshot["clients"][0]["workspaceId"].asString() == winrt::to_string(workspace.id));
+        VERIFY_IS_TRUE(snapshot["clients"][0]["executable"].asString() == winrt::to_string(client.executable));
+        VERIFY_IS_TRUE(snapshot["clients"][0]["distribution"].asString().empty());
+        VERIFY_ARE_EQUAL(static_cast<int>(AgentKind::Codex), snapshot["clients"][0]["kind"].asInt());
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["id"].asString() == "session");
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["workspaceId"].asString() == winrt::to_string(workspace.id));
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["clientId"].asString() == "cli");
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["name"].asString() == winrt::to_string(L"会话"));
+        VERIFY_ARE_EQUAL(static_cast<int>(SessionState::Exited), snapshot["sessions"][0]["state"].asInt());
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["archived"].asBool());
+        VERIFY_IS_TRUE(snapshot["sessions"][0]["nativeId"].asString() == "native-id");
+        VERIFY_IS_TRUE(snapshot["sessions"][1]["clientId"].asString().empty());
+        VERIFY_ARE_EQUAL(static_cast<int>(SessionState::Running), snapshot["sessions"][1]["state"].asInt());
+        VERIFY_ARE_EQUAL(size_t{32}, snapshot["workspaces"][0]["fileId"].asString().size());
+        store.RenameWorkspace(workspace.id, L"已更新");
+        store.Save();
+        const auto readBytes = [&]() { std::ifstream input{ state, std::ios::binary }; return std::string{ std::istreambuf_iterator<char>{input}, {} }; };
+        const auto before = readBytes();
+        wil::unique_handle locked{ CreateFileW(state.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr) };
+        VERIFY_IS_TRUE(locked.is_valid());
+        store.RenameWorkspace(workspace.id, L"未保存");
+        VERIFY_THROWS(store.Save(), wil::ResultException);
+        VERIFY_IS_TRUE(before == readBytes());
+        locked.reset();
+        VERIFY_IS_TRUE(store.Workspaces()[0].name == L"未保存");
+        store.RenameWorkspace(workspace.id, std::wstring(17 * 1024 * 1024, L'x'));
+        VERIFY_THROWS(store.Save(), std::length_error);
+        VERIFY_IS_TRUE(before == readBytes());
+        for (const auto& entry : std::filesystem::directory_iterator(root))
+        {
+            VERIFY_IS_FALSE(entry.path().extension() == L".tmp");
+        }
+        DockStore empty{ L"" };
+        VERIFY_THROWS(empty.Save(), std::invalid_argument);
+        DockStore missing{ (root / L"missing" / L"state.json").wstring() };
+        VERIFY_THROWS(missing.Save(), wil::ResultException);
+        VERIFY_IS_FALSE(std::filesystem::exists(root / L"missing"));
+    }
     TEST_METHOD(WorkspaceChanges)
     {
         using namespace agent_dock;

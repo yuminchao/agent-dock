@@ -10,6 +10,10 @@ namespace agent_dock
         // 保存未来持久化使用的路径，当前仅维护内存。
         // Args: statePath: 状态文件路径。
         explicit DockStore(std::wstring statePath);
+        // 将当前登记快照原子保存为版本一 JSON，不修改内存。
+        // Returns: 成功后目标文件包含完整快照。
+        // Raises: std::invalid_argument: 路径为空；Windows API 或序列化错误。
+        void Save() const;
         // 登记目录，目录文件身份相同时返回已登记项。
         // Args: path: 已存在目录。name: 非空名称。
         // Returns: 登记的工作区。
