@@ -2426,6 +2426,9 @@ void ScreenBufferTests::ResizeCursorUnchanged()
     VERIFY_SUCCEEDED(TestData::TryGetValue(L"dy", dy), L"change in height of buffer");
 
     auto& gci = ServiceLocator::LocateGlobals().getConsoleInformation();
+    gci.LockConsole(); // 操作缓冲区期间必须持有控制台锁。
+    auto unlock = wil::scope_exit([&] { gci.UnlockConsole(); });
+
     auto& si = gci.GetActiveOutputBuffer().GetActiveBuffer();
     const auto& initialCursor = si.GetTextBuffer().GetCursor();
 
