@@ -270,6 +270,7 @@ namespace winrt::TerminalApp::implementation
         std::unique_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
         std::vector<std::pair<std::wstring, winrt::TerminalApp::Tab>> _dockTabs;
+        std::vector<std::pair<winrt::weak_ref<winrt::TerminalApp::Tab>, winrt::event_token>> _dockTitleTokens;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;
         // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。
         void _DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node);
@@ -281,6 +282,8 @@ namespace winrt::TerminalApp::implementation
         // 创建原生菜单标签。Args: title: 显示名称；tab: 可空的本窗口标签。
         // Returns: 可访问的文本元素，右键菜单仍使用原生动作。
         Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab);
+        // 撤销标题订阅。Args: tab: 指定标签或空值。Returns: 无。Raises: 不抛出。
+        void _DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab = nullptr) noexcept;
         void _DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept;
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };

@@ -429,6 +429,7 @@ namespace winrt::TerminalApp::implementation
         const auto cleanup = wil::scope_exit([&] { _dockRefreshing = false; });
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         const auto list = sidebar->WorkspaceList();
+        _DockClearTitleSubscriptions();
         list.Items().Clear();
         sidebar->AgentTree().RootNodes().Clear();
         _dockSessionNodes.clear();
@@ -547,10 +548,29 @@ namespace winrt::TerminalApp::implementation
     Windows::UI::Xaml::FrameworkElement TerminalPage::_DockTabLabel(const hstring& title, const winrt::TerminalApp::Tab& tab)
     {
         Windows::UI::Xaml::Controls::TextBlock label;
-        label.Text(title);
-        Windows::UI::Xaml::Automation::AutomationProperties::SetName(label, title);
+        const auto displayTitle = tab ? tab.Title() : title;
+        label.Text(displayTitle);
+        Windows::UI::Xaml::Automation::AutomationProperties::SetName(label, displayTitle);
         if (tab)
         {
+            const auto token = tab.PropertyChanged([weakLabel = make_weak(label), weakTab = make_weak(tab)](auto&&, const Windows::UI::Xaml::Data::PropertyChangedEventArgs& args) {
+                try
+                {
+                    if (!args.PropertyName().empty() && args.PropertyName() != L"Title") return;
+                    if (const auto target = weakLabel.get())
+                    {
+                        if (const auto live = weakTab.get())
+                        {
+                            const auto currentTitle = live.Title();
+                            target.Text(currentTitle);
+                            Windows::UI::Xaml::Automation::AutomationProperties::SetName(target, currentTitle);
+                        }
+                    }
+                }
+                catch (...) { LOG_CAUGHT_EXCEPTION(); }
+            });
+            try { _dockTitleTokens.emplace_back(make_weak(tab), token); }
+            catch (...) { tab.PropertyChanged(token); throw; }
             label.RightTapped([weak = get_weak(), weakTab = make_weak(tab)](auto&& sender, auto&& args) {
                 if (const auto self = weak.get())
                 {
@@ -572,12 +592,32 @@ namespace winrt::TerminalApp::implementation
         return label;
     }
 
+    // 撤销全部或指定标签的标题订阅，各项失败独立记录。
+    // Args: tab: 待移除标签；空值表示全部订阅。
+    // Returns: 无。
+    // Raises: 不抛出；失效对象及 COM 错误仅记录日志。
+    void TerminalPage::_DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab) noexcept
+    {
+        std::erase_if(_dockTitleTokens, [&](const auto& entry) {
+            try
+            {
+                const auto live = entry.first.get();
+                if (tab && live && get_abi(live) != get_abi(tab)) return false;
+                if (live) live.PropertyChanged(entry.second);
+            }
+            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+            return true;
+        });
+    }
     // 释放运行时强引用，不修改关闭或迁移标签的持久状态。
     // Args: tab: 原生流程正在移除的标签。
     void TerminalPage::_DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept
     {
-        std::erase_if(_dockNativeNodes, [&](const auto& entry) { return entry.second == tab; });
+        _DockClearTitleSubscriptions(tab);
+        try {
+        std::erase_if(_dockNativeNodes, [&](const auto& entry) { return get_abi(entry.second) == get_abi(tab); });
         std::erase_if(_dockTabs, [&](const auto& entry) { return get_abi(entry.second) == get_abi(tab); });
+        } catch (...) { LOG_CAUGHT_EXCEPTION(); }
     }
 
     // 激活当前窗口仍存在的终端，历史记录仅显示退出提示。
