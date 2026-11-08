@@ -7,7 +7,7 @@
 #include <regex>
 namespace agent_dock
 {
-    // 解析客户端并以固定参数验证版本，仅供后台调用。
+    // 解析客户端并以固定参数验证版本及已支持的终端入口，仅供后台调用。
     // Args:
     //     request: 客户端类型及可选路径；pathEnvironment: 显式 PATH。
     // Returns:
@@ -58,6 +58,23 @@ namespace agent_dock
             if (std::regex_search(line, versionPattern))
             {
                 if (line.size() > 1024) return {false, resolved.executable, {}, L"版本行超过 1024 字符"};
+                if (request.kind == AgentKind::Dsh)
+                {
+                    // 以另一固定公开参数检测，避免无参数启动默认 Web 或终端会话入口。
+                    // 版本成功不等于默认入口可交互；新版 dsh 的 Web 启动器不满足终端要求。
+                    auto helpCommand = commandLine;
+                    helpCommand.replace(helpCommand.rfind(L"--version"), std::wstring{L"--version"}.size(), L"--help");
+                    const auto help = DockProcessRunner{}.Run(executable, helpCommand, 5000);
+                    if (!help.started || help.error || help.timedOut || help.truncated || help.exitCode)
+                        return {false, resolved.executable, line, L"dsh TUI 帮助检测失败，请检查终端交互客户端路径"};
+                    const auto helpLength = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, help.output.data(), static_cast<int>(help.output.size()), nullptr, 0);
+                    if (!helpLength) return {false, resolved.executable, line, L"dsh TUI 帮助为空或不是有效 UTF-8"};
+                    std::wstring helpText(helpLength, L'\0');
+                    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, help.output.data(), static_cast<int>(help.output.size()), helpText.data(), helpLength))
+                        return {false, resolved.executable, line, L"dsh TUI 帮助转换失败"};
+                    if (helpText.find(L"interactive coding agent for your terminal") == std::wstring::npos || helpText.find(L"--resume") == std::wstring::npos)
+                        return {false, resolved.executable, line, L"需要已验证的 dsh TUI 客户端；当前入口不具备已支持的终端交互与恢复能力"};
+                }
                 return {true, resolved.executable, line, L"版本验证成功"};
             }
             if (end == std::wstring::npos) break;

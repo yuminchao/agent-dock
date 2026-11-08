@@ -6,6 +6,35 @@ using namespace WEX::TestExecution;
 class DockClientProbeTests
 {
     TEST_CLASS(DockClientProbeTests);
+    // 验证只接受已支持的终端入口，拒绝 Web、缺恢复参数及失败的帮助命令。
+    // Returns: TAEF 断言结果。Raises: 临时文件或 Windows API 错误。
+    TEST_METHOD(DshRequiresInteractiveClient)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto root = std::filesystem::temp_directory_path() / suffix;
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto file = root / L"dsh.cmd";
+        const auto writeClient = [&](const std::string& help) {
+            std::ofstream shim{file};
+            shim << "@echo off\r\nif \"%~1\"==\"--version\" (echo 0.0.1&exit /b 0)\r\n" << help;
+        };
+        const DockClientProbe probe;
+        writeClient("echo dsh: boot a profile\r\necho --profile web\r\nexit /b 0\r\n");
+        const auto web = probe.Probe({AgentKind::Dsh, file.wstring(), L""}, L"");
+        VERIFY_IS_FALSE(web.available);
+        VERIFY_IS_TRUE(web.reason.find(L"TUI") != std::wstring::npos);
+        writeClient("echo dsh: an interactive coding agent for your terminal.\r\necho --resume ^<id^>\r\nexit /b 0\r\n");
+        VERIFY_IS_TRUE(probe.Probe({AgentKind::Dsh, file.wstring(), L""}, L"").available);
+        writeClient("echo dsh: an interactive coding agent for your terminal.\r\nexit /b 0\r\n");
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Dsh, file.wstring(), L""}, L"").available);
+        writeClient("echo dsh: an interactive coding agent for your terminal.\r\necho --resume ^<id^>\r\nexit /b 7\r\n");
+        VERIFY_IS_FALSE(probe.Probe({AgentKind::Dsh, file.wstring(), L""}, L"").available);
+    }
     TEST_METHOD(VersionFailures)
     {
         using namespace agent_dock;
