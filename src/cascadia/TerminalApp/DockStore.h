@@ -7,8 +7,9 @@ namespace agent_dock
     class DockStore
     {
     public:
-        // 保存未来持久化使用的路径，当前仅维护内存。
+        // 读取版本一登记；不存在的状态文件保持空集合，活动会话恢复为退出状态。
         // Args: statePath: 状态文件路径。
+        // Raises: std::invalid_argument: 格式或绑定无效；std::length_error: 超限；Windows API 错误。
         explicit DockStore(std::wstring statePath);
         // 将当前登记快照原子保存为版本一 JSON，不修改内存。
         // Returns: 成功后目标文件包含完整快照。
@@ -63,6 +64,9 @@ namespace agent_dock
         // Raises: std::invalid_argument: 会话不存在；std::logic_error: 会话活动中。
         void Archive(const std::wstring& id);
     private:
+        // 读取并验证版本一快照，成功后一次替换登记。
+        // Raises: std::invalid_argument: 快照无效；Windows API 错误。
+        void Load();
         std::vector<Session> _sessions;
         std::vector<Client> _clients;
         std::wstring _statePath;

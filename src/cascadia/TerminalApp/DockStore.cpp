@@ -2,7 +2,7 @@
 #include "DockStore.h"
 #include <stdexcept>
 using namespace agent_dock;
-DockStore::DockStore(std::wstring statePath) : _statePath(std::move(statePath)) {}
+DockStore::DockStore(std::wstring statePath) : _statePath(std::move(statePath)) { Load(); }
 // 打开实际目录并按卷与文件标识登记，解析最终路径作为显示路径。
 // Args: path: 现有目录路径。name: 非空工作区名称。
 // Returns: 新建或已经登记的工作区。

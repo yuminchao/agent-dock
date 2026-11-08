@@ -8,6 +8,76 @@ using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(LoadValidation)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto root = std::filesystem::temp_directory_path() / suffix;
+        std::filesystem::create_directories(root / L"Project");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto state = root / L"state.json";
+        DockStore original{ state.wstring() };
+        const auto workspace = original.AddWorkspace((root / L"Project").wstring(), L"项目");
+        // 各类登记分别具有 ID 命名空间，公开登记允许它们使用相同字符串。
+        const auto client = original.AddClient({ workspace.id, workspace.id, L"codex", L"", AgentKind::Codex });
+        original.AddSession({ workspace.id, workspace.id, client.id, L"会话", L"native", SessionState::Starting, false });
+        original.Save();
+        const auto readBytes = [&]() { std::ifstream file{ state, std::ios::binary }; return std::string{std::istreambuf_iterator<char>{file}, {}}; };
+        const auto writeBytes = [&](const std::string& bytes) { std::ofstream file{ state, std::ios::binary | std::ios::trunc }; file.write(bytes.data(), static_cast<std::streamsize>(bytes.size())); VERIFY_IS_TRUE(file.good()); };
+        const auto valid = readBytes();
+        DockStore restored{ state.wstring() };
+        VERIFY_IS_TRUE(restored.Clients(workspace.id)[0].id == client.id);
+        VERIFY_IS_TRUE(restored.Sessions(workspace.id)[0].state == SessionState::Exited);
+        VERIFY_IS_TRUE(valid == readBytes());
+        std::filesystem::remove_all(root / L"Project");
+        DockStore offline{ state.wstring() };
+        VERIFY_IS_TRUE(offline.Workspaces()[0].id == workspace.id);
+        VERIFY_IS_TRUE(offline.Sessions(workspace.id)[0].nativeId == L"native");
+        Json::Value baseline;
+        { std::ifstream file{ state, std::ios::binary }; file >> baseline; }
+        std::vector<Json::Value> invalid;
+        auto bad = baseline; bad["version"] = 2; invalid.push_back(bad);
+        bad = baseline; bad["version"] = 1.0; invalid.push_back(bad);
+        bad = baseline; bad["workspaces"].append(bad["workspaces"][0]); invalid.push_back(bad);
+        bad = baseline; bad["clients"][0]["workspaceId"] = "missing"; invalid.push_back(bad);
+        bad = baseline; bad["clients"][0]["kind"] = 99; invalid.push_back(bad);
+        bad = baseline; bad["clients"][0]["kind"] = 0.0; invalid.push_back(bad);
+        bad = baseline; bad["clients"][0] = 42; invalid.push_back(bad);
+        bad = baseline; bad["sessions"][0].removeMember("name"); invalid.push_back(bad);
+        bad = baseline; bad["sessions"][0]["clientId"] = "missing"; invalid.push_back(bad);
+        bad = baseline; bad["sessions"][0]["state"] = 9; invalid.push_back(bad);
+        bad = baseline; bad["sessions"][0]["state"] = 0.0; invalid.push_back(bad);
+        bad = baseline; bad["sessions"][0]["archived"] = true; invalid.push_back(bad);
+        bad = baseline; bad["workspaces"][0]["fileId"] = std::string(32, 'z'); invalid.push_back(bad);
+        bad = baseline; bad["workspaces"][0]["volume"] = 1.0; invalid.push_back(bad);
+        Json::StreamWriterBuilder writer;
+        for (const auto& item : invalid)
+        {
+            const auto bytes = Json::writeString(writer, item);
+            writeBytes(bytes);
+            VERIFY_THROWS(DockStore{state.wstring()}, std::invalid_argument);
+            VERIFY_IS_TRUE(bytes == readBytes());
+        }
+        for (const auto& bytes : { std::string("{broken"), valid + " garbage", std::string("{\"version\":1,\"version\":1,\"workspaces\":[],\"clients\":[],\"sessions\":[]}"), std::string(1, '\xff') })
+        {
+            writeBytes(bytes);
+            VERIFY_THROWS(DockStore{state.wstring()}, std::invalid_argument);
+            VERIFY_IS_TRUE(bytes == readBytes());
+        }
+        writeBytes(valid);
+        {
+            wil::unique_handle locked{ CreateFileW(state.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr) };
+            VERIFY_IS_TRUE(locked.is_valid());
+            VERIFY_THROWS(DockStore{state.wstring()}, wil::ResultException);
+        }
+        VERIFY_IS_TRUE(valid == readBytes());
+        writeBytes(std::string(17 * 1024 * 1024, ' '));
+        VERIFY_THROWS(DockStore{state.wstring()}, std::length_error);
+        VERIFY_IS_TRUE(DockStore{(root / L"none" / L"missing.json").wstring()}.Workspaces().empty());
+    }
     TEST_METHOD(SaveSnapshot)
     {
         using namespace agent_dock;
@@ -27,6 +97,13 @@ class DockStoreTests
         const auto other = store.AddWorkspace((root / L"另一个项目").wstring(), L"另一个");
         store.AddSession({ L"shell", other.id, L"", L"PowerShell", L"", SessionState::Running, false });
         store.Save();
+        DockStore reopened{ state.wstring() };
+        VERIFY_ARE_EQUAL(size_t{2}, reopened.Workspaces().size());
+        VERIFY_IS_TRUE(reopened.Workspaces()[0].id == workspace.id);
+        VERIFY_IS_TRUE(reopened.AddWorkspace((root / L"项目").wstring(), L"别名").id == workspace.id);
+        VERIFY_IS_TRUE(reopened.Sessions(workspace.id)[0].nativeId == L"native-id");
+        VERIFY_IS_TRUE(reopened.Sessions(workspace.id)[0].archived);
+        VERIFY_IS_TRUE(reopened.Sessions(other.id)[0].state == SessionState::Exited);
         Json::Value snapshot;
         { std::ifstream input{ state, std::ios::binary }; input >> snapshot; }
         VERIFY_ARE_EQUAL(1, snapshot["version"].asInt());

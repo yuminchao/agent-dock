@@ -107,3 +107,99 @@ void agent_dock::DockStore::Save() const
     // 不覆盖并发创建的目标；存在时只走有旧文件保障的 ReplaceFile。
     THROW_IF_WIN32_BOOL_FALSE(MoveFileExW(temporary.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH));
 }
+
+// 验证完整快照后恢复登记；活动状态转为退出，不写回文件。
+// Raises: std::invalid_argument: 格式或关系无效；std::length_error: 文件过大；Windows API 错误。
+void agent_dock::DockStore::Load()
+{
+    if (_statePath.empty()) return;
+    wil::unique_handle input{ CreateFileW(_statePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
+    if (!input)
+    {
+        const auto error = GetLastError();
+        if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return;
+        THROW_WIN32(error);
+    }
+    LARGE_INTEGER size{};
+    THROW_IF_WIN32_BOOL_FALSE(GetFileSizeEx(input.get(), &size));
+    if (size.QuadPart > 16 * 1024 * 1024) throw std::length_error("State exceeds 16 MiB");
+    std::string bytes(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD count{};
+    THROW_IF_WIN32_BOOL_FALSE(ReadFile(input.get(), bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr));
+    if (count != bytes.size()) throw std::invalid_argument("Incomplete state read");
+    if (!bytes.empty() && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), static_cast<int>(bytes.size()), nullptr, 0) == 0)
+        throw std::invalid_argument("Invalid UTF8");
+    Json::CharReaderBuilder builder;
+    builder["rejectDupKeys"] = true;
+    builder["failIfExtra"] = true;
+    builder["allowComments"] = false;
+    builder["allowTrailingCommas"] = false;
+    builder["strictRoot"] = true;
+    Json::Value root;
+    std::string errors;
+    const auto reader = std::unique_ptr<Json::CharReader>(builder.newCharReader());
+    const auto require = [](bool valid) { if (!valid) throw std::invalid_argument("Invalid state snapshot"); };
+    const auto integer = [](const Json::Value& value) { return value.type() == Json::intValue || value.type() == Json::uintValue; };
+    require(reader->parse(bytes.data(), bytes.data() + bytes.size(), &root, &errors));
+    require(root.isObject() && integer(root["version"]) && root["version"].isInt() && root["version"].asInt() == 1);
+    for (const auto key : { "workspaces", "clients", "sessions" }) require(root[key].isArray());
+    const auto string = [&](const Json::Value& value, const char* key, bool nonempty = true) {
+        require(value.isObject() && value[key].isString());
+        const auto text = value[key].asString();
+        require(text.empty() || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(), static_cast<int>(text.size()), nullptr, 0) != 0);
+        const auto result = winrt::to_hstring(text);
+        require(!nonempty || !result.empty());
+        return std::wstring{ result };
+    };
+    std::vector<Workspace> workspaces;
+    std::vector<FILE_ID_INFO> identities;
+    std::vector<Client> clients;
+    std::vector<Session> sessions;
+    std::vector<std::wstring> ids;
+    const auto unique = [&](const std::wstring& id) { require(std::find(ids.begin(), ids.end(), id) == ids.end()); ids.push_back(id); };
+    const auto workspaceExists = [&](const std::wstring& id) { return std::any_of(workspaces.begin(), workspaces.end(), [&](const auto& w) { return w.id == id; }); };
+    for (const auto& item : root["workspaces"])
+    {
+        Workspace workspace{ string(item, "id"), string(item, "name"), string(item, "path") };
+        unique(workspace.id);
+        require(integer(item["volume"]) && item["volume"].isUInt64());
+        const auto hex = string(item, "fileId");
+        require(hex.size() == 32);
+        FILE_ID_INFO identity{};
+        identity.VolumeSerialNumber = item["volume"].asUInt64();
+        const auto nibble = [&](wchar_t c) -> unsigned char { require((c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F')); return static_cast<unsigned char>(c <= L'9' ? c - L'0' : (c | 32) - L'a' + 10); };
+        for (size_t i = 0; i < 16; ++i) identity.FileId.Identifier[i] = static_cast<unsigned char>((nibble(hex[i * 2]) << 4) | nibble(hex[i * 2 + 1]));
+        require(std::none_of(identities.begin(), identities.end(), [&](const auto& old) { return old.VolumeSerialNumber == identity.VolumeSerialNumber && memcmp(&old.FileId, &identity.FileId, sizeof(identity.FileId)) == 0; }));
+        workspaces.push_back(std::move(workspace));
+        identities.push_back(identity);
+    }
+    ids.clear();
+    for (const auto& item : root["clients"])
+    {
+        require(item.isObject());
+        require(integer(item["kind"]) && item["kind"].isInt() && item["kind"].asInt() >= 0 && item["kind"].asInt() <= 4);
+        Client client{ string(item, "id"), string(item, "workspaceId"), string(item, "executable"), string(item, "distribution", false), static_cast<AgentKind>(item["kind"].asInt()) };
+        unique(client.id);
+        require(workspaceExists(client.workspaceId));
+        require(std::none_of(clients.begin(), clients.end(), [&](const auto& old) { return old.workspaceId == client.workspaceId && old.kind == client.kind; }));
+        clients.push_back(std::move(client));
+    }
+    ids.clear();
+    for (const auto& item : root["sessions"])
+    {
+        require(item.isObject());
+        require(integer(item["state"]) && item["state"].isInt() && item["state"].asInt() >= 0 && item["state"].asInt() <= 3 && item["archived"].isBool());
+        Session session{ string(item, "id"), string(item, "workspaceId"), string(item, "clientId", false), string(item, "name"), string(item, "nativeId", false), static_cast<SessionState>(item["state"].asInt()), item["archived"].asBool() };
+        unique(session.id);
+        require(workspaceExists(session.workspaceId));
+        require(session.clientId.empty() || std::any_of(clients.begin(), clients.end(), [&](const auto& client) { return client.id == session.clientId && client.workspaceId == session.workspaceId; }));
+        const auto active = session.state == SessionState::Starting || session.state == SessionState::Running;
+        require(!session.archived || !active);
+        if (active) session.state = SessionState::Exited;
+        sessions.push_back(std::move(session));
+    }
+    _workspaces.swap(workspaces);
+    _identities.swap(identities);
+    _clients.swap(clients);
+    _sessions.swap(sessions);
+}
