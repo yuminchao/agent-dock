@@ -1,0 +1,7 @@
+[package]
+name = "agent-dock-memory"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+codync-mem = { path = "../../../third_party/codync-mem" }
+rusqlite = { version = "=0.40.2", features = ["bundled"] }
