@@ -1,5 +1,6 @@
 #include "precomp.h"
 #include "../TerminalApp/DockStore.h"
+#include "../TerminalApp/DockLifecycle.h"
 #include <filesystem>
 #include <cwctype>
 #include <fstream>
@@ -8,6 +9,92 @@ using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(LifecycleTransfersAndClosure)
+    {
+        using namespace agent_dock;
+        DockLifecycle lifecycle;
+        auto* first = reinterpret_cast<void*>(1);
+        auto* second = reinterpret_cast<void*>(2);
+        lifecycle.contents.emplace(1, DockContentOwner{ L"agent", first });
+        lifecycle.contents.emplace(2, DockContentOwner{ L"agent", first });
+        lifecycle.contents.at(1).closed = true;
+        VERIFY_IS_FALSE(lifecycle.AllClosed(L"agent"));
+        lifecycle.contents.at(2).closed = true;
+        VERIFY_IS_TRUE(lifecycle.AllClosed(L"agent"));
+        lifecycle.contents.at(1) = { L"agent", second, true, false };
+        lifecycle.contents.at(2) = { L"agent", second, true, false };
+        VERIFY_IS_TRUE(lifecycle.SessionsForTab(second).contains(L"agent"));
+        VERIFY_IS_TRUE(lifecycle.SessionsForTab(first).empty());
+        lifecycle.contents.emplace(3, DockContentOwner{ L"terminal", second });
+        VERIFY_ARE_EQUAL(size_t{ 2 }, lifecycle.SessionsForTab(second).size());
+        VERIFY_IS_TRUE(lifecycle.contents.at(1).session == L"agent");
+        lifecycle.ForgetTab(first); // 来源释放不得清空目标接管的内容。
+        VERIFY_ARE_EQUAL(size_t{ 2 }, lifecycle.SessionsForTab(second).size());
+        lifecycle.ForgetTab(second);
+        VERIFY_IS_TRUE(lifecycle.SessionsForTab(second).empty());
+        lifecycle.contents.emplace(4, DockContentOwner{ L"new-tab", second }); // 模拟地址复用。
+        VERIFY_ARE_EQUAL(size_t{ 1 }, lifecycle.SessionsForTab(second).size());
+        VERIFY_IS_TRUE(lifecycle.SessionsForTab(second).contains(L"new-tab"));
+        VERIFY_IS_TRUE(lifecycle.contents.at(1).session == L"agent");
+    }
+    TEST_METHOD(LifecyclePendingSaveRetryAndInterleavedWrites)
+    {
+        using namespace agent_dock;
+        DockStore shared{ L"unused.json" };
+        const auto workspace = shared.AddWorkspace(std::filesystem::temp_directory_path().wstring(), L"测试");
+        const auto source = shared.AddSession({ L"original", workspace.id, {}, L"来源", {}, SessionState::Running, false });
+        DockLifecycle lifecycle;
+        lifecycle.pending.emplace(L"split", Session{ L"split", workspace.id, {}, L"移出", {}, SessionState::Running, false });
+        lifecycle.contents.emplace(1, DockContentOwner{ source.id, reinterpret_cast<void*>(1) });
+        lifecycle.contents.emplace(2, DockContentOwner{ L"split", reinterpret_cast<void*>(2), true });
+        VERIFY_THROWS(lifecycle.Commit(shared, [](const auto&) { throw std::runtime_error("disk full"); }), std::runtime_error);
+        VERIFY_ARE_EQUAL(size_t{ 1 }, shared.Sessions(workspace.id).size());
+        VERIFY_ARE_EQUAL(size_t{ 2 }, lifecycle.Snapshot(shared).Sessions(workspace.id).size());
+        VERIFY_IS_TRUE(lifecycle.contents.at(2).session == L"split");
+        shared.AddSession({ L"other-window", workspace.id, {}, L"其他窗口", {}, SessionState::Running, false });
+        lifecycle.Commit(shared, [](const auto&) {});
+        VERIFY_ARE_EQUAL(size_t{ 3 }, shared.Sessions(workspace.id).size());
+        VERIFY_IS_TRUE(lifecycle.pending.empty());
+        lifecycle.contents.at(2).closed = true;
+        lifecycle.Commit(shared, [](const auto&) {});
+        const auto snapshot = shared.Sessions(workspace.id);
+        const auto closedSplit = std::find_if(snapshot.begin(), snapshot.end(), [](const auto& session) { return session.id == L"split"; });
+        VERIFY_IS_TRUE(closedSplit != snapshot.end() && closedSplit->state == SessionState::Exited);
+        VERIFY_IS_FALSE(lifecycle.AllClosed(source.id));
+        lifecycle.Commit(shared, [](const auto&) {});
+        VERIFY_ARE_EQUAL(size_t{ 3 }, shared.Sessions(workspace.id).size());
+    }
+    TEST_METHOD(LifecycleExplicitCloseAndRetainedExitedSplit)
+    {
+        using namespace agent_dock;
+        DockLifecycle lifecycle;
+        auto* tab = reinterpret_cast<void*>(1);
+        lifecycle.contents.emplace(1, DockContentOwner{ L"A", tab });
+        lifecycle.contents.emplace(2, DockContentOwner{ L"B", tab });
+        lifecycle.contents.emplace(3, DockContentOwner{ L"A", tab, false, true });
+        // A 的退出 pane 仍在实际树内：移动其运行 pane 必须拆出新来源。
+        VERIFY_IS_TRUE(lifecycle.HasRetainedContent(L"A", { 1, 2, 3 }, { 1 }));
+        VERIFY_IS_FALSE(lifecycle.HasRetainedContent(L"A", { 1, 2, 3 }, { 1, 3 }));
+        VERIFY_IS_FALSE(lifecycle.HasRetainedContent(L"A", { 1, 2 }, { 1 }));
+        // 已确认的关闭树可以包含多个来源，不能依赖撤销后的连接事件。
+        lifecycle.CloseContents({ 1, 3 });
+        VERIFY_IS_TRUE(lifecycle.AllClosed(L"A"));
+        VERIFY_IS_FALSE(lifecycle.AllClosed(L"B"));
+        VERIFY_IS_TRUE(lifecycle.contents.at(1).closing);
+        DockStore store{ L"unused.json" };
+        const auto workspace = store.AddWorkspace(std::filesystem::temp_directory_path().wstring(), L"关闭测试");
+        store.AddSession({ L"A", workspace.id, {}, L"A", {}, SessionState::Running, false });
+        store.AddSession({ L"B", workspace.id, {}, L"B", {}, SessionState::Running, false });
+        lifecycle.Commit(store, [](const auto&) {});
+        for (const auto& session : store.Sessions(workspace.id))
+            VERIFY_IS_TRUE(session.state == (session.id == L"A" ? SessionState::Exited : SessionState::Running));
+        lifecycle.contents.at(2).transferring = true;
+        lifecycle.CloseContents({ 2 });
+        VERIFY_IS_FALSE(lifecycle.AllClosed(L"B"));
+        lifecycle.contents.at(2).transferring = false;
+        lifecycle.CloseContents({ 2 });
+        VERIFY_IS_TRUE(lifecycle.AllClosed(L"B"));
+    }
     TEST_METHOD(LoadValidation)
     {
         using namespace agent_dock;

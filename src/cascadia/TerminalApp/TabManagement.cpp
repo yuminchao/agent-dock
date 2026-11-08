@@ -148,6 +148,9 @@ namespace winrt::TerminalApp::implementation
         // for it. The Title change will be propagated upwards through the tab's
         // PropertyChanged event handler.
         newTabImpl->ActivePaneChanged({ get_weak(), &TerminalPage::_activePaneChanged });
+        newTabImpl->PaneClosing([weakThis = get_weak()](const std::shared_ptr<Pane>& pane) {
+            if (const auto page = weakThis.get()) page->_DockClosePane(pane);
+        });
 
         // The RaiseVisualBell event has been bubbled up to here from the pane,
         // the next part of the chain is bubbling up to app logic, which will
@@ -834,6 +837,7 @@ namespace winrt::TerminalApp::implementation
         }
 
         // If specified, detach before closing to directly update the pane structure
+        _DockClosePane(pane);
         pane->Close();
     }
 

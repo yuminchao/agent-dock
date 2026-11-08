@@ -134,6 +134,7 @@ VERIFY_ARE_EQUAL(size_t{1}, reopened.Workspaces().size());
 **Interfaces:** `LaunchSpec{std::wstring executable, cwd, distribution; std::vector<std::wstring> args;}`；`DockTabBridge::Open(Session, LaunchSpec)`、`Select(sessionId)`、`Close(sessionId)`、`Contains(sessionId)`。生产实现将 ID 映射到原生 Tab，一个 Tab 可有多个原生 Pane，禁止强行压缩成一个进程。测试实现记录启动／终止次数。上游现有 `TerminalPage::FocusTab(const TerminalApp::Tab&)` 用于焦点切换；创建／关闭接入点执行前以固定 SHA 的实现为准定位，不新开一个外部终端窗口。
 
 - [ ] 增加生命周期测试：开 A/B 两个会话，Select(A)、Select(B)、切换 workspace 后，启动次数仍为二、终止次数为零；Close(A) 后仅 A 关闭。模拟进程退出后清理映射，历史元数据保留。
+- [ ] 覆盖原生 MovePane 合并／拆出：多个来源会话合并后各自只指向同一个真实 Tab，选择时聚焦所属窗格；拆到新 Tab 使用独立身份。模拟部分拆出元数据保存失败，验证两 Tab 的身份不混淆、草稿可见且重试不重复创建。多窗格逐个退出、整 Tab 跨窗移动及两窗口交错保存均须有真实逻辑测试，不能把任一窗格关闭当作全部进程退出。
 - [ ] 执行工作台测试确认失败。
 - [ ] 实现桥接并让新增终端走上游创建流程。agent 使用任务 3 登记的客户端；普通终端通过用户选定的上游 profile 创建。`.cmd`、WSL 和工作目录引用沿用已测试的启动构造，不向输入区发送伪造命令。
 - [ ] 在 `TerminalPage.xaml` 添加左右列和左列上下区，将 `TabContent` 放到右列。隐藏可见 TabRow 时同时处理其标题栏重挂载路径、快捷键选择、关闭、空内容与设置页入口；保留 Tab 对象及连接，不仅设置 Visibility 就视作完成。为原标签菜单、重排、跨窗口移动提供等效入口，保持分屏／焦点／调整窗格大小及新窗口操作；通过侧栏调用上游动作，避免重写命令行为。

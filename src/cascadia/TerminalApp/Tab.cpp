@@ -1001,6 +1001,7 @@ namespace winrt::TerminalApp::implementation
     {
         ASSERT_UI_THREAD();
 
+        PaneClosing.raise(_activePane);
         _activePane->Close();
     }
 

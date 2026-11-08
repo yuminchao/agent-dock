@@ -2067,7 +2067,10 @@ namespace winrt::TerminalApp::implementation
         // progress indicator on the taskbar
         term.SetTaskbarProgress({ get_weak(), &TerminalPage::_SetTaskbarProgressHandler });
 
-        term.ConnectionStateChanged({ get_weak(), &TerminalPage::_ConnectionStateChangedHandler });
+        // 转发事件的 sender 是 ControlCore；订阅时固定实际内容身份，避免误转为 TermControl。
+        term.ConnectionStateChanged([weak = get_weak(), contentId = term.ContentId()](const auto& sender, const auto& args) {
+            if (const auto self = weak.get()) self->_ConnectionStateChangedHandler(sender, args, contentId);
+        });
 
         term.PropertyChanged([weakThis = get_weak()](auto& /*sender*/, auto& e) {
             if (auto page{ weakThis.get() })
@@ -2615,6 +2618,7 @@ namespace winrt::TerminalApp::implementation
                 if (const auto pane{ tabImpl->GetActivePane() })
                 {
                     auto startupActions = pane->BuildStartupActions(0, 1, BuildStartupKind::MovePane);
+                    _DockPrepareTransfer(*focusedTab, pane);
                     _DetachPaneFromWindow(pane);
                     _MoveContent(std::move(startupActions.args), windowId, tabIdx);
                     focusedTab->DetachPane();
@@ -2658,6 +2662,7 @@ namespace winrt::TerminalApp::implementation
             {
                 return false;
             }
+            _DockPrepareTransfer(*focusedTab, focusedTab->GetActivePane());
             auto pane = focusedTab->DetachPane();
             targetTab->AttachPane(pane);
             _SetFocusedTab(*targetTab);
@@ -2673,6 +2678,7 @@ namespace winrt::TerminalApp::implementation
         }
         else
         {
+            _DockPrepareTransfer(*focusedTab, focusedTab->GetActivePane());
             auto pane = focusedTab->DetachPane();
             _CreateNewTabFromPane(pane);
             if (auto autoPeer = Automation::Peers::FrameworkElementAutomationPeer::FromElement(*this))
@@ -2704,6 +2710,7 @@ namespace winrt::TerminalApp::implementation
         // Detach the root pane, which will act like the whole tab got detached.
         if (const auto rootPane = tab->GetRootPane())
         {
+            _DockPrepareTransfer(*tab, rootPane);
             _DetachPaneFromWindow(rootPane);
         }
     }
@@ -2819,6 +2826,7 @@ namespace winrt::TerminalApp::implementation
             _UpdateBackground(profile);
         }
 
+        _DockSyncSelectedTab(sender, true);
         _adjustProcessPriorityThrottled->Run();
     }
 
@@ -5058,7 +5066,9 @@ namespace winrt::TerminalApp::implementation
     // - sender: the ICoreState instance containing the connection state
     // Return Value:
     // - <none>
-    safe_void_coroutine TerminalPage::_ConnectionStateChangedHandler(const IInspectable& sender, const IInspectable& /*args*/)
+    // Args: sender: 连接核心状态；args: 原生事件参数；contentId: 订阅时的稳定内容身份。
+    // Returns: 异步切回 UI 后更新状态。Raises: 保持原生协程错误处理语义。
+    safe_void_coroutine TerminalPage::_ConnectionStateChangedHandler(const IInspectable& sender, const IInspectable& /*args*/, const uint64_t contentId)
     {
         if (const auto coreState{ sender.try_as<winrt::Microsoft::Terminal::Control::ICoreState>() })
         {
@@ -5071,6 +5081,7 @@ namespace winrt::TerminalApp::implementation
                 co_return;
             }
 
+            _DockContentState(contentId, newConnectionState >= ConnectionState::Closed);
             _adjustProcessPriorityThrottled->Run();
 
             if (newConnectionState == ConnectionState::Failed && !_IsMessageDismissed(InfoBarMessage::CloseOnExitInfo))

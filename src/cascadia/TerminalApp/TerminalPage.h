@@ -267,7 +267,7 @@ namespace winrt::TerminalApp::implementation
         WINRT_OBSERVABLE_PROPERTY(winrt::hstring, SavedActionCommandLine, PropertyChanged.raise, L"");
 
     private:
-        std::unique_ptr<agent_dock::DockStore> _dockStore;
+        std::shared_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
         winrt::weak_ref<winrt::TerminalApp::Tab> _dockLastSelectedTab;
         // 同步原生标签到侧栏；仅实际切换标签时跟随所属项目。
@@ -289,6 +289,19 @@ namespace winrt::TerminalApp::implementation
         Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab);
         // 撤销标题订阅。Args: tab: 指定标签或空值。Returns: 无。Raises: 不抛出。
         void _DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab = nullptr) noexcept;
+        // 重绑内容。Args: 无。Returns: 无。Raises: 不抛出。
+        void _DockRebindTabs() noexcept;
+        // 获取一致快照。Args: 无。Returns: 模型副本或空。Raises: 内存分配错误。
+        std::shared_ptr<agent_dock::DockStore> _DockSnapshot() const;
+        // 登记迁移。Args: tab: 来源；pane: 迁移树。Returns: 无。Raises: 不抛出。
+        void _DockPrepareTransfer(const winrt::TerminalApp::Tab& tab, const std::shared_ptr<Pane>& pane) noexcept;
+        // 记录状态。Args: contentId: 内容；closed: 关闭状态。Returns: 无。Raises: 不抛出。
+        void _DockContentState(uint64_t contentId, bool closed) noexcept;
+        // 显示错误。Args: 无。Returns: 无。Raises: 不抛出。
+        void _DockLifecycleError() noexcept;
+        // 在确认后记录关闭树。Args: pane: 关闭树。Returns: 无。Raises: 不抛出。
+        void _DockClosePane(const std::shared_ptr<Pane>& pane) noexcept;
+        // 释放绑定。Args: tab: 标签。Returns: 无。Raises: 不抛出。
         void _DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept;
         // 注册本进程拖动凭证。Args: data: 数据包；tab: 活标签。Returns: 无。Raises: WinRT 错误。
         void _DockBeginDrag(const Windows::ApplicationModel::DataTransfer::DataPackage& data, const winrt::TerminalApp::Tab& tab);
@@ -649,7 +662,9 @@ namespace winrt::TerminalApp::implementation
                            const winrt::Microsoft::Terminal::Settings::Model::Profile& profile);
         void _OpenElevatedWT(winrt::Microsoft::Terminal::Settings::Model::NewTerminalArgs newTerminalArgs);
 
-        safe_void_coroutine _ConnectionStateChangedHandler(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args);
+        // 更新连接状态。Args: sender: 核心状态；args: 事件参数；contentId: 内容身份。
+        // Returns: 切回 UI 的异步操作。Raises: 保持原生协程错误处理语义。
+        safe_void_coroutine _ConnectionStateChangedHandler(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args, uint64_t contentId);
         void _CloseOnExitInfoDismissHandler(const winrt::Windows::Foundation::IInspectable& sender, const winrt::Windows::Foundation::IInspectable& args) const;
         static bool _IsMessageDismissed(const winrt::Microsoft::Terminal::Settings::Model::InfoBarMessage& message);
         static void _DismissMessage(const winrt::Microsoft::Terminal::Settings::Model::InfoBarMessage& message);
