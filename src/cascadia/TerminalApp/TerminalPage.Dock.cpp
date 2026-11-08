@@ -15,6 +15,20 @@ namespace winrt::TerminalApp::implementation
         sidebar->AddWorkspaceButton().IsEnabled(false);
         sidebar->AddAgentButton().IsEnabled(false);
         sidebar->NewTerminalButton().IsEnabled(false);
+        sidebar->NativeMenuButton().Click([weak = get_weak()](const auto& sender, auto&&) {
+            if (const auto self = weak.get())
+            {
+                if (self->_newTabButton && self->_newTabButton.Flyout())
+                    self->_newTabButton.Flyout().ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
+            }
+        });
+        sidebar->WindowLayoutButton().Click([weak = get_weak()](const auto& sender, auto&&) {
+            if (const auto self = weak.get())
+            {
+                if (self->_workspaceFlyout)
+                    self->_workspaceFlyout.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
+            }
+        });
         sidebar->WorkspaceList().SelectionChanged([weak = get_weak()](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
