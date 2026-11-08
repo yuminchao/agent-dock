@@ -1,6 +1,6 @@
 # Windows 原生构建基线
 
-固定上游：`microsoft/terminal` 的 `cbc857bdf7749981890c5b561ee44ea31948bfb1`。本次仅完成验证入口与依赖准备，尚无可启动开发包。原生测试通过数 0，兼容实测通过数 0。
+固定上游：`microsoft/terminal` 的 `cbc857bdf7749981890c5b561ee44ea31948bfb1`。现已完成原生编译及完整 portable 目录的 EXE 启动验证；默认单元测试有部分通过及已记录失败／阻塞，完整 GUI、SSH 和兼容实测尚未完成。逐套结果见 implementation-status.md，不将进程响应当作全部功能通过。
 
 ## 环境与缺口
 
@@ -47,7 +47,7 @@ pwsh -NoProfile -File tools/agent-dock/Build-Portable.ps1 -Configuration Debug -
 
 构建通过后用 Visual Studio 打开 OpenConsole.slnx，设置 CascadiaPackage 为启动项目，将 Application process 与 Background task process 设为 Native Only，再 F5 部署调试。不要直接启动裸 WindowsTerminal.exe。参考固定上游 doc/building.md；其中 2022 硬编码部署路径不适用于当前机器，不照搬。
 
-部署后逐项执行 windows-terminal-compatibility.md，记录测试总数、通过数、失败数、阻碍数、中文输入、复制粘贴、滚动和正常退出日志。SSH 需要可用主机。当前没有编译/部署，不得推进依赖可构建基线的 Task 2/UI 改造。
+从完整 portable 目录或 AppX 部署路径启动后，逐项执行 windows-terminal-compatibility.md，记录测试总数、通过数、失败数、阻碍数、中文输入、复制粘贴、滚动和正常退出日志。SSH 需要可用主机。原生编译、portable 正常窗口和响应已验证，AppX 部署及完整兼容交互尚未验收；未通过的默认套件和兼容项仍须在最终发布前处理，不能用纯模型或编译结果代替。
 
 安装空间由 Installer 根据实际选择计算；当前 C 约 230 GiB、E 约 854 GiB 可用，不能据此保证安装成功。安装器会请求管理员权限，--norestart 禁止自动重启，但依赖仍可能要求随后人工重启。SDK 补丁从卸载注册表的 DisplayVersion 核实，Include 的 10.0.26100.0 目录并不包含补丁号；记录不足时预检保守失败。CLI 版本证据见本地 ledger 的 cli-preflight.md，仅是预检。
 预检仅核实当前实现列出的登记项；WinUI/.NET targeting pack 与 MSVC/SDK 工具文件的完整性尚需 Installer 和实际编译验证，不能将登记项通过视为完整环境就绪。原生失败偏好在 OpenConsole 模块脚本作用域设置，并在 finally 中恢复；跨模块契约运行未修改的真实包装器副本，受控依赖不会替代原生验收。
