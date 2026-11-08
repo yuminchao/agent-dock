@@ -75,6 +75,8 @@ Invoke-OpenConsoleTests
 
 ## Task 2：项目、客户端登记及会话元数据
 
+执行时基线核查补充：纯元数据使用已实测通过的 `src/cascadia/ut_app/TerminalApp.UnitTests.vcxproj`（51/51）注册 `DockStoreTests.cpp`，不依赖需要 Te.Service 的 LocalTests TestHost。产品仍编入 TerminalAppLib；不改变 UI／包激活测试的后续验收要求。完整默认测试尚有独立的上游失败，必须保留证据并在最终发布前解决，不将本任务绿测扩张为全基线通过。
+
 **Files:** 创建 `DockTypes.h`、`DockStore.h/.cpp`、`DockStoreTests.cpp`；修改上述两个 `.vcxproj` 及 `.filters`。
 
 **Interfaces:** `DockStore` 的公开类型统一位于 `agent_dock` 命名空间：
