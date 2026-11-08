@@ -116,7 +116,7 @@ fn duplicate_stream_event_does_not_append_twice() {
 - [ ] 添加 Router 测试：history-service 崩溃不阻止记忆事件和终端操作；memory-service 崩溃不阻止历史；历史提交成功才生成数据库来源 ID，失败时保留原生来源 ID 和错误状态。运行测试先看到行为失败。
 - [ ] 实现命名管道 ACL、长度 1 MiB 限制、十秒超时、明确 InvalidParams／Disabled／Conflict／Unavailable 错误。独立服务启动失败由历史入口显示，不影响原生终端启动；队列 generation 与删除／关闭协调，跨窗口路由使用原始会话身份。
 - [ ] 界面提供项目→agent→会话历史列表，搜索默认当前项目、可明确切换全部，提供角色／时间过滤、分页、命中上下文、采集状态与独立记录开关；删除动作显示范围和与记忆独立的说明。只读展示历史，不把编辑记忆的能力误用于修改原始聊天。
-- [ ] 从五个 CLI 适配器规范化事件，不支持的类型显示不可采集；普通终端／SSH 不注册为 agent 聊天来源。消息内容块和 quoted_or_pasted 保留，历史可以保存引用但记忆提炼不得据此认定是用户事实。
+- [ ] 从四个 CLI 适配器规范化事件，不支持的类型显示不可采集；普通终端／SSH 不注册为 agent 聊天来源。消息内容块和 quoted_or_pasted 保留，历史可以保存引用但记忆提炼不得据此认定是用户事实。
 - [ ] Test-History.ps1 依次运行本工程 cargo fmt --check、cargo clippy --all-targets -- -D warnings、cargo test、cargo build --release，并检查每步退出码；分发包内置 history-service.exe，启动／退出与应用协调，不要求用户安装数据库服务器。
 - [ ] 在真实可采集 CLI 中完成流式、恢复重连、两项目跨会话检索、四种开关组合、删除期间在途事件、服务宕机及重启验收。更新 compatibility 清单的故障隔离项，确保 SSH、分屏和配置功能持续可用；提交“接入独立聊天历史采集与搜索界面”。
 

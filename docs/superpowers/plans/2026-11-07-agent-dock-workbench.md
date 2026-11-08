@@ -16,7 +16,7 @@
 
 - 所有设计文档必须使用中文编写。
 - 初始不预置 agent 分组；只有本地客户端检测成功并添加后，才在当前 workspace 展示。
-- 首期支持 Codex CLI、Claude Code、OpenCode、Pi、DeepSeek Harness（dsh），同时支持普通终端。
+- 首期支持 Codex CLI、Claude Code、OpenCode、DeepSeek Harness（dsh），同时支持普通终端。
 - 除明确批准的导航界面替换外，保留 Windows Terminal 原有功能，并以固定上游版本建立兼容验收清单。
 - 切换项目不结束后台会话；右侧一次显示一个原生 Tab，保留 Tab 内分屏、多窗口与原有布局能力。
 - 保留设置 UI、settings.json、自定义 profiles 和 SSH 配置与连接；不因 agent 类型限制普通终端配置。
@@ -123,7 +123,7 @@ VERIFY_ARE_EQUAL(size_t{1}, reopened.Workspaces().size());
 - [ ] 增加失败测试：执行器返回 FileNotFound、超时或非零退出码时 `available == false`、store 无新增分组；成功时只添加当前 workspace，同类型重复添加返回已有记录。
 - [ ] 运行工作台测试，确认行为失败。
 - [ ] 实现 PATH 与显式路径探测；通过可执行路径及参数数组启动，不把用户路径拼接到任意 shell 字符串。Windows 的 `.cmd` shim 使用固定解释器及专门的引用函数，测试空格、中文、`&`、引号；WSL 使用固定 distro 和参数边界，不依靠默认发行版。
-- [ ] 通过各实际 CLI 的版本／帮助输出固定探测方式，结果记入 `docs/development/cli-capabilities.md`；不预先假定五者使用同一标志。未安装工具保留“未验证”状态，不编造输出。
+- [ ] 通过各实际 CLI 的版本／帮助输出固定探测方式，结果记入 `docs/development/cli-capabilities.md`；不预先假定四者使用同一标志。未安装工具保留“未验证”状态，不编造输出。
 - [ ] 在下区添加“添加 Agent”按钮与对话框，支持类型、运行环境、路径、检测结果、重新检测。检测成功才启用确认；添加不启动进程。补齐键盘焦点与屏幕阅读名称。
 - [ ] 运行测试，手动完成“初始空列表→未安装不能添加→选择已安装路径→只出现该分组→重启保留”。提交标题“支持检测本地客户端并按项目添加”。
 
@@ -144,6 +144,6 @@ VERIFY_ARE_EQUAL(size_t{1}, reopened.Workspaces().size());
 
 ## 自查与阶段完成条件
 
-规格第 1—4 节的工作台行为由任务 1—4 覆盖；客户端记忆能力、历史恢复参数由集成计划补齐。工作台可在记忆服务未安装时独立使用。新建 workspace 不展示五个固定分组，本地 CLI 缺失不能添加，普通终端始终有入口。
+规格第 1—4 节的工作台行为由任务 1—4 覆盖；客户端记忆能力、历史恢复参数由集成计划补齐。工作台可在记忆服务未安装时独立使用。新建 workspace 不展示四个固定分组，本地 CLI 缺失不能添加，普通终端始终有入口。
 
 参考：固定 SHA 的 `doc/building.md`、`TerminalPage.xaml`、`TerminalPage.h` 及 `LocalTests_TerminalApp`，源仓库为 https://github.com/microsoft/terminal 。本计划是任务定义，执行结果见 `docs/development/implementation-status.md` 及 SDD 账本；已完成开发构建和部分原生测试，任务 4 的完整生命周期与导航等效功能仍待完成。侧栏未具备拖动、管理员指示及全部等效入口前，不以单独隐藏 TabView 的方式宣称顶部导航替换完成。

@@ -170,7 +170,7 @@ namespace winrt::TerminalApp::implementation
             ComboBox kindBox;
             kindBox.Header(box_value(L"Agent 类型"));
             Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(kindBox, L"DockAgentKind");
-            for (const auto name : { L"Codex", L"Claude Code", L"OpenCode", L"Pi", L"dsh" }) kindBox.Items().Append(box_value(name));
+            for (const auto name : { L"Codex", L"Claude Code", L"OpenCode", L"dsh" }) kindBox.Items().Append(box_value(name));
             kindBox.SelectedIndex(0);
             TextBox pathBox;
             pathBox.Header(box_value(L"可执行文件绝对路径（可选，留空搜索 PATH）"));
@@ -185,7 +185,12 @@ namespace winrt::TerminalApp::implementation
             dialog.CloseButtonText(L"取消");
             if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
             if (_dockProbeRunning) co_return;
-            const agent_dock::ProbeRequest request{ static_cast<agent_dock::AgentKind>(kindBox.SelectedIndex()), std::wstring{ pathBox.Text() }, {} };
+            // 显示顺序与磁盘枚举分开；Pi=3 保留，dsh 始终使用持久值 4。
+            constexpr agent_dock::AgentKind supportedKinds[]{ agent_dock::AgentKind::Codex, agent_dock::AgentKind::ClaudeCode,
+                                                              agent_dock::AgentKind::OpenCode, agent_dock::AgentKind::Dsh };
+            const auto selectedKind = kindBox.SelectedIndex();
+            if (selectedKind < 0 || selectedKind >= static_cast<int32_t>(ARRAYSIZE(supportedKinds))) co_return;
+            const agent_dock::ProbeRequest request{ supportedKinds[selectedKind], std::wstring{ pathBox.Text() }, {} };
             std::wstring pathEnvironment;
             const auto required = GetEnvironmentVariableW(L"PATH", nullptr, 0);
             if (required)
@@ -360,6 +365,11 @@ namespace winrt::TerminalApp::implementation
             for (const auto& entry : _dockStore->Clients(workspaceId))
                 if (entry.id == clientId) { client = entry; found = true; break; }
             if (!found) co_return;
+            if (client.kind == agent_dock::AgentKind::Pi)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Pi 已暂缓支持，已有登记和会话记录保留");
+                co_return;
+            }
             const agent_dock::ProbeRequest request{ client.kind, client.executable, client.distribution };
             _dockProbeRunning = true;
             _RefreshDock();
@@ -514,7 +524,7 @@ namespace winrt::TerminalApp::implementation
                 case agent_dock::AgentKind::Codex: name = L"Codex"; break;
                 case agent_dock::AgentKind::ClaudeCode: name = L"Claude Code"; break;
                 case agent_dock::AgentKind::OpenCode: name = L"OpenCode"; break;
-                case agent_dock::AgentKind::Pi: name = L"Pi"; break;
+                case agent_dock::AgentKind::Pi: name = L"Pi（暂缓支持）"; break;
                 case agent_dock::AgentKind::Dsh: name = L"dsh"; break;
                 }
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
@@ -525,7 +535,7 @@ namespace winrt::TerminalApp::implementation
                 header.Children().Append(label);
                 Windows::UI::Xaml::Controls::Button add;
                 add.Content(box_value(L"＋"));
-                add.IsEnabled(!_dockProbeRunning);
+                add.IsEnabled(!_dockProbeRunning && client.kind != agent_dock::AgentKind::Pi);
                 Windows::UI::Xaml::Automation::AutomationProperties::SetName(add, hstring{ std::wstring{ name } + L"新建会话" });
                 Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(add, L"DockNewAgentSession");
                 add.Click([weak = get_weak(), clientId = client.id](auto&&, auto&&) {

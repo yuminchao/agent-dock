@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 将五种本地 CLI、原生终端和文件记忆服务连接起来，交付可编辑记忆页面与自动提炼功能。
+**Goal:** 将四种本地 CLI、原生终端和文件记忆服务连接起来，交付可编辑记忆页面与自动提炼功能。
 
 **Architecture:** 每种工具通过独立适配器生成启动配置并声明能力，运行原生交互式 CLI。MCP stdio 桥及正式插件／钩子连接本地记忆服务，宿主绑定作用域和身份；不从 ANSI 输出反推聊天，不向终端输入区伪造用户消息。
 
@@ -14,7 +14,7 @@
 
 - 所有设计文档必须使用中文编写。
 - 除明确批准的导航界面替换外，保留 Windows Terminal 原有功能，并以固定上游版本建立兼容验收清单；SSH 配置与连接、完整 profiles、分屏、多窗口和布局恢复均须验收。
-- 五种工具是支持添加的类型；本地安装且检测成功、用户添加后才展示。
+- 四种工具是支持添加的类型；本地安装且检测成功、用户添加后才展示。
 - 一种工具“可启动”不代表“完整记忆支持”；能力以固定版本的真实验证结果为准。
 - 普通终端默认不采集、不注入记忆，手动启动 agent 不自动改变归属。
 - 个人记忆跨项目共享，项目知识仅当前 workspace；`lesson.md` 与 `adr/*.md` 纳入项目索引。
@@ -28,13 +28,13 @@
 
 ## 总执行顺序与前置判定
 
-先执行工作台任务 1—3；尽早执行本计划任务 1 的五种 CLI 可行性验证和记忆计划任务 1，避免 UI 完成后才发现基础接入不可行。两项通过后继续工作台任务 4、记忆计划任务 2—4，再执行本计划任务 2—9。仅发现缺少本地客户端时记录为缺失，可继续不依赖该工具的工作，但不能把该工具标记验收通过；若正式扩展无法实现要求，先向用户报告具体缺口并确认范围。
+先执行工作台任务 1—3；尽早执行本计划任务 1 的四种 CLI 可行性验证和记忆计划任务 1，避免 UI 完成后才发现基础接入不可行。两项通过后继续工作台任务 4、记忆计划任务 2—4，再执行本计划任务 2—9。仅发现缺少本地客户端时记录为缺失，可继续不依赖该工具的工作，但不能把该工具标记验收通过；若正式扩展无法实现要求，先向用户报告具体缺口并确认范围。
 
 ## 文件地图与稳定接口
 
 C++ 新增文件位于 `src/cascadia/TerminalApp/`：`DockAdapter.h`、`DockAdapterRegistry.h/.cpp`、`DockMemoryClient.h/.cpp`、`DockMemoryPage.xaml/.idl/.h/.cpp`；修改 `TerminalPage.xaml/.h/.cpp` 与 `TerminalAppLib.vcxproj/.filters`。测试位于 `src/cascadia/LocalTests_TerminalApp/DockAdapterTests.cpp`、`DockMemoryClientTests.cpp`。
 
-每种 CLI 的启动实现位于 `TerminalApp/DockAdapters/{Codex,ClaudeCode,OpenCode,Pi,Dsh}Adapter.h/.cpp`。支持文件位于 `src/agent-dock/adapters/{codex,claude-code,opencode,pi,dsh}/`，每个包含 `capabilities.json`、`README.md`、`fixtures/` 和该工具实际要求的插件／配置资源。工具插件必须使用工具要求的语言及入口，不能仅靠同名伪插件宣称接入。
+每种 CLI 的启动实现位于 `TerminalApp/DockAdapters/{Codex,ClaudeCode,OpenCode,Dsh}Adapter.h/.cpp`。支持文件位于 `src/agent-dock/adapters/{codex,claude-code,opencode,dsh}/`，每个包含 `capabilities.json`、`README.md`、`fixtures/` 和该工具实际要求的插件／配置资源。工具插件必须使用工具要求的语言及入口，不能仅靠同名伪插件宣称接入。
 
 Rust 新建二进制 `src/agent-dock/mcp-bridge/`（Cargo.toml、Cargo.lock、src/main.rs、src/tools.rs、tests/tool_contract.rs）；记忆服务新增 `src/organizer.rs`、`src/model.rs`、`tests/organizer_contract.rs`；打包脚本为 `tools/agent-dock/Build-Distribution.ps1`，新增 `docs/development/acceptance.md`。
 
@@ -69,18 +69,18 @@ public:
 
 上述 TranscriptEvent 扩展为 history 计划定义的公共事件契约，新增 workspaceId、clientId、paneId、nativeSessionId、revision、operation、occurredAtMs、isFinal 和 contentBlocks。身份由宿主绑定；只有持久化成功才能生成历史消息引用。宿主事件路由分别检查历史与记忆开关并分发，两路故障互不传播。
 
-## Task 1：固定五种 CLI 能力与可执行适配契约
+## Task 1：固定四种 CLI 能力与可执行适配契约
 
-**Files:** 创建 DockAdapter、Registry、DockAdapterTests 与五份 capabilities.json／README；创建 `docs/development/cli-capabilities.md`。
+**Files:** 创建 DockAdapter、Registry、DockAdapterTests 与四份 capabilities.json／README；创建 `docs/development/cli-capabilities.md`。
 
 **Interfaces:** Registry 的 `Get(AgentKind)->const DockAdapter&`；能力缺口明确返回 false。structuredTranscript 为 false 时禁用该工具自动提炼，不自动读取其私有数据库。
 
-- [ ] 用任务 3 的本地探测结果定位实际客户端，再读取其 `--help`／版本及官方插件文档。确认 Codex、Claude Code、OpenCode、Pi 的确切发行来源，以及 dsh 是 `deepseek-ai/deepseek-harness`。用户明确提供的客户端路径优先于同名包。
+- [ ] 用任务 3 的本地探测结果定位实际客户端，再读取其 `--help`／版本及官方插件文档。确认 Codex、Claude Code、OpenCode 的确切发行来源，以及 dsh 是 `deepseek-ai/deepseek-harness`。用户明确提供的客户端路径优先于同名包。
 - [ ] 每种工具实际验证：在隔离配置目录及临时项目中启动交互模式、取得原生会话 ID、恢复、会话开始注入、记忆工具调用、结构化用户事件、运行中刷新。只读取 CLI 明确公开的扩展和数据接口。
 - [ ] 对每种工具追加历史事件验证：用户／助手／工具角色、原生消息标识、流式顺序与完成标记、恢复后去重。不存在可靠数据时能力表标记历史不可采集；不得用终端画面补齐。
 - [ ] 将版本、完整命令参数数组、扩展入口、证据路径写入能力文件；没有安装或没有正式入口时明确写原因并报告，不填“支持”。
-- [ ] 增加注册测试，逐一检查五种 AgentKind 都有对应适配器；BuildLaunch 使用工作目录、不包含 shell 拼接的用户文本，普通终端不经过 Registry。执行工作台测试，先看到失败，再实现注册和基础启动。
-- [ ] 若五种工具有能力缺口，生成可审阅的差异表后停止依赖该能力的实现；若满足要求，运行原生测试，提交标题“固定五种客户端版本与适配能力契约”。
+- [ ] 增加注册测试，逐一检查四种首期 AgentKind 都有对应适配器，保留的 Pi 枚举不得作为已支持适配器；BuildLaunch 使用工作目录、不包含 shell 拼接的用户文本，普通终端不经过 Registry。执行工作台测试，先看到失败，再实现注册和基础启动。
+- [ ] 若四种工具有能力缺口，生成可审阅的差异表后停止依赖该能力的实现；若满足要求，运行原生测试，提交标题“固定四种客户端版本与适配能力契约”。
 
 ## Task 2：stdio MCP 桥与作用域绑定
 
@@ -130,17 +130,9 @@ public:
 - [ ] 使用实际 OpenCode 验证个人／项目两层、lesson／ADR、跨会话更新、项目隔离及开关，退出后恢复原生会话 ID。
 - [ ] 执行回归，提交标题“接入 OpenCode 会话与共享记忆”。
 
-## Task 6：Pi 适配器
+## Task 6：Pi 适配器（首期暂缓）
 
-**Files:** 创建 PiAdapter.h/.cpp 与 `adapters/pi/` 扩展资源；修改 DockAdapterTests。
-
-**Interfaces:** 实现 DockAdapter；Pi 包来源以任务 1 确认记录为准，使用其正式扩展机制；不强行声称原生支持 MCP，必要时扩展通过受控桥连接相同协议。
-
-- [ ] 写扩展启动、原生会话恢复及事件 fixture 测试；当扩展版本不匹配时返回能力不可用，不丢失原生终端入口。
-- [ ] 执行工作台测试确认失败。
-- [ ] 实现 Pi 正式扩展的摘要注入和记忆工具，工具处理器继承当前 workspace 身份，不允许模型提交任意文件路径。解析可核实的结构化用户消息。
-- [ ] 在实际 Pi 验证原生交互、恢复、两层记忆、lesson／ADR、跨项目隔离及关闭工具访问；如不支持运行中同步，确认提示新会话生效。
-- [ ] 执行回归，提交标题“接入 Pi 会话与共享记忆”。
+用户于 2026-11-08 明确确认 Pi 可以先不支持。本任务移出首期范围，不创建适配器或扩展资源，不运行 Pi 验收。任务编号保留供追溯；四种首期适配器为 Codex、Claude Code、OpenCode、dsh。持久枚举 Pi=3 保留，dsh=4 不变；已有 Pi 登记和历史可读取，新建会话入口禁用。
 
 ## Task 7：DeepSeek Harness 适配器
 
@@ -182,9 +174,9 @@ public:
 **Interfaces:** 打包脚本输出可重复构建的开发测试包、Rust 服务与 bridge、插件资源、许可证及版本清单；应用标识与系统 Windows Terminal 区分，不能覆盖用户现有安装与数据。
 
 - [ ] 构建前执行工作台、memory、bridge 的全部验证命令。Rust release exe 不依赖用户另装 Rust／Node 运行服务；各 CLI 仍由用户本地安装。插件自身运行时需求纳入对应客户端检测。
-- [ ] 构建开发包，检查包内含服务、bridge、五种适配资源、开源声明；没有签名证书时只报告开发测试包，不宣称已发布正式安装包。部署不改用户默认终端设置。
-- [ ] 以两个临时项目进行端到端验收，五种 CLI 分别执行以下用例，逐项记录版本、命令和结果：空列表添加、未安装拒绝、自动启动、新建与恢复、后台持续输出、普通终端、个人记忆共享、项目隔离、lesson 与 ADR、并发编辑、遗忘、开关、无模型、服务崩溃和应用重启。
-- [ ] 对五种 CLI 运行完整状态表：启动、恢复、摘要、按需读、写、结构化事件、运行中刷新。未验证项保持未验证；需要范围变更时先报告，不能为通过验收修改证据。
+- [ ] 构建开发包，检查包内含服务、bridge、四种适配资源、开源声明；没有签名证书时只报告开发测试包，不宣称已发布正式安装包。部署不改用户默认终端设置。
+- [ ] 以两个临时项目进行端到端验收，四种 CLI 分别执行以下用例，逐项记录版本、命令和结果：空列表添加、未安装拒绝、自动启动、新建与恢复、后台持续输出、普通终端、个人记忆共享、项目隔离、lesson 与 ADR、并发编辑、遗忘、开关、无模型、服务崩溃和应用重启。
+- [ ] 对四种 CLI 运行完整状态表：启动、恢复、摘要、按需读、写、结构化事件、运行中刷新。未验证项保持未验证；需要范围变更时先报告，不能为通过验收修改证据。
 - [ ] 执行独立 history 计划的数据库、搜索和四种开关组合测试，并在每个可采集的 CLI 中验证重连、流式消息、跨会话命中定位；历史失败时仍可操作终端和记忆页面。
 - [ ] 完成 `docs/development/windows-terminal-compatibility.md` 的原版／改造版逐项对照，记录同一配置和操作下的结果。SSH 使用既有配置或专用测试主机验证，不改用户密钥／认证配置；未提供测试环境的项目保留未验证状态，不宣称全部兼容。
 - [ ] 用带空格与中文的路径、Windows 原生客户端及 WSL 客户端分别检查路径和服务连通性。关闭应用有运行进程时取消／确认两条分支均验证。
@@ -195,7 +187,7 @@ public:
 | 规格范围 | 负责计划与任务 |
 | --- | --- |
 | 原生终端、按项目动态添加及后台生命周期 | 工作台 1—4 |
-| 五种 CLI 版本、真实能力与恢复 | 本计划 1、3—7 |
+| 四种 CLI 版本、真实能力与恢复 | 本计划 1、3—5、7 |
 | 双层 Markdown、手动编辑、lesson／ADR、版本与遗忘 | 记忆 1—4；本计划 8 |
 | 并发与崩溃恢复、正文优先、第三方数据库字段 | 记忆 1—2 |
 | 作用域绑定、MCP、普通终端不注入 | 本计划 1—7；工作台 4 |
