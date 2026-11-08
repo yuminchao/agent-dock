@@ -2,6 +2,29 @@
 
 本协议仅规定本地存储库；IPC、UI 和采集队列调度留给后续任务。
 
+## 纯库协议 codec（独立子交付）
+
+`protocol` 模块只解码和校验，不分派、不访问数据库、不创建监听。调用者必须是已经授权的管理宿主；生产 IPC 必须先实现当前用户 ACL、宿主 bootstrap 和 workspace 授权，再调用此模块。JSON 中的 actor、权限声明不作为授权依据；本模块不是 agent 工具入口。后续生产 IPC 还负责并发工作线程和读查询十秒中断。
+
+请求为逐行 UTF-8 JSON：`{"request_id":"r1","method":"status","params":{}}`。request_id 必须为非空字符串；method 区分大小写。顶层只允许这三个字段，params 必须为对应对象，拒绝未知字段；ingest.event 的未知字段也拒绝，content_blocks 自身仍允许任意 JSON。所有必填字段必须存在且类型正确；可选搜索字段缺失或 null 均表示不筛选。身份有效性、revision/operation、录制状态和存储语义由后续分派及现有 Service/History 校验；通过 codec 不代表操作可执行或已保存。
+
+| method | params（未注明可选的均必填） |
+| --- | --- |
+| register | workspace_id、workspace_name、client_id、agent_kind、session_id、session_name、native_session_id：字符串 |
+| ingest | event：完整 HistoryEvent 对象，字段类型与公开 Rust 模型一致 |
+| messages / delete_session | session_id：字符串 |
+| search | query：最多256 Unicode字符；offset：u32；limit：1—100；可选 workspace_id/client_id/session_id/role：字符串；可选 from_ms/to_ms：i64，前者不能大于后者 |
+| context | message_row_id：正 i64；before/after：0—50 的 u32 |
+| status | 空对象 |
+| set_recording | enabled：布尔值 |
+| list_sessions | 空对象；仅识别方法，尚无分派和存储实现，后续必须明确返回 Unsupported，不能伪造空列表 |
+
+`decode_request(&[u8]) -> Result<Request, ErrorResponse>` 校验直接调用的字节上限。`read_request_line(&mut impl BufRead)` 返回 `io::Result<Option<Result<Vec<u8>, ErrorResponse>>>`：无剩余数据为 None；行读取成功后仍需调用 decode_request；空行交由解码器拒绝。每行 JSON 最多 1 MiB（1,048,576 UTF-8 字节），LF 或 CRLF 不计入，EOF 前无换行的最后一行也接受。超限行排空到下一 LF 或 EOF，只保留至多上限加1字节的内容，随后返回 InvalidParams；不会把超限行尾部当作新请求。调用方负责 reader 内部缓冲及读取超时；排空本身同步，不能声称具备时间上限。io::Error 后边界可能丢失，应关闭流，不尝试盲目恢复。
+
+成功响应模型 `SuccessResponse<T>` 仅含 request_id/result，由后续分派取得真实结果后构造；错误响应 `ErrorResponse` 仅含 request_id/error{code,message}。错误码集合为 InvalidParams、Disabled、Stale、Busy、Unavailable、Cancelled、Timeout、Unsupported。codec 只生成固定中文信息的 InvalidParams，不回显正文或底层错误。JSON 可解析且 request_id 为字符串时，参数/方法错误带回该 ID；无效 JSON、无字符串 ID 或超限行返回 null。每次解析独立，不保留上次请求 ID。响应序列化后由后续传输添加 LF，当前没有发送 API。
+
+本子交付不实现 Dispatcher、收据 wait_timeout、ingest 实际提交结果映射、生命周期测试、命中附近 snippet 或 Task2 Minor 测试补齐。后续 ingest 必须消费 WriteQueue 的真实收据；Timeout 必须表示结果未知（可能已经保存），不能表示未保存；同 event 幂等重试。关闭录制后管理查询仍须可用。
+
 ## 捕获与删除
 
 服务必须在排队时调用 capture_generation(session_id)，并且只通过 ingest_captured(event, expected_generation) 写入。代数在同一写事务内核验；旧代数或已清除的消息身份返回 Stale，不能当作已保存。同步 ingest 仅兼容现有调用与测试，不可作为后续服务入口。删除事务物理移除消息和关联事件，推进会话 capture_generation，保留无正文墓碑；同一消息在新代数重放仍被拒绝，新消息正常记录。后续服务另须取消排队及在途捕获，不补导源文件。
