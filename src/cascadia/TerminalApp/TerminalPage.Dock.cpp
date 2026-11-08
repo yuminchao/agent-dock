@@ -280,7 +280,13 @@ namespace winrt::TerminalApp::implementation
                 workspacePath.erase(0, 4);
             args.StartingDirectory(hstring{ workspacePath });
             winrt::TerminalApp::Tab created{ nullptr };
-            THROW_IF_FAILED(_OpenNewTab(args, &created));
+            const auto openResult = _OpenNewTab(args, &created);
+            THROW_IF_FAILED(openResult);
+            if (openResult == S_FALSE)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端配置不可用，请检查配置后重试");
+                co_return;
+            }
             if (!created)
             {
                 get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端请求已交由原生流程处理（提权或其他窗口）");
@@ -366,7 +372,13 @@ namespace winrt::TerminalApp::implementation
             }
             args.Commandline(hstring{ command });
             winrt::TerminalApp::Tab created{ nullptr };
-            THROW_IF_FAILED(_OpenNewTab(args, &created));
+            const auto openResult = _OpenNewTab(args, &created);
+            THROW_IF_FAILED(openResult);
+            if (openResult == S_FALSE)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"默认终端配置不可用，请先检查终端设置");
+                co_return;
+            }
             if (!created)
             {
                 get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Agent 请求已交由原生流程处理（提权或其他窗口）");
