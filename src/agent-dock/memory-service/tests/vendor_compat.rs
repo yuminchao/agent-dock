@@ -5,7 +5,7 @@ use codync_mem::{
 #[test]
 fn upstream_metadata_gaps_are_explicit() {
     let c = Connection::open_in_memory().unwrap();
-    agent_dock_memory::vendor_bridge::migrate(&c).unwrap();
+    codync_mem::schema::migrate(&c).unwrap();
     let mut s = c
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")
         .unwrap();
