@@ -29,12 +29,83 @@ namespace winrt::TerminalApp::implementation
             std::filesystem::create_directories(path.parent_path());
             _dockStore = std::make_unique<agent_dock::DockStore>(path.wstring());
             _RefreshDock();
+            sidebar->AddWorkspaceButton().Click([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get())
+                {
+                    self->_DockAddWorkspace();
+                }
+            });
+            sidebar->AddWorkspaceButton().IsEnabled(true);
         }
         catch (...)
         {
             _dockStore.reset();
             sidebar->WorkspaceList().IsEnabled(false);
             sidebar->StatusText().Text(L"项目登记加载失败；原文件已保留");
+        }
+    }
+
+    // 显示登记对话框并先保存候选快照，再发布到侧栏模型。
+    // Returns: 异步完成；取消不修改登记，失败显示中文提示。
+    safe_void_coroutine TerminalPage::_DockAddWorkspace()
+    {
+        const auto lifetime = get_strong();
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter || !_dockStore)
+            {
+                co_return;
+            }
+            using namespace Windows::UI::Xaml::Controls;
+            TextBox pathBox;
+            pathBox.Header(box_value(L"本地项目目录"));
+            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(pathBox, L"DockProjectPath");
+            TextBox nameBox;
+            nameBox.Header(box_value(L"项目名称（可选）"));
+            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(nameBox, L"DockProjectName");
+            StackPanel content;
+            content.Children().Append(pathBox);
+            content.Children().Append(nameBox);
+            ContentDialog dialog;
+            dialog.Title(box_value(L"添加项目"));
+            dialog.Content(content);
+            dialog.PrimaryButtonText(L"添加");
+            dialog.CloseButtonText(L"取消");
+            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary)
+            {
+                co_return;
+            }
+            const std::wstring path{ pathBox.Text() };
+            if (path.empty())
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"添加项目失败：请输入本地项目目录");
+                co_return;
+            }
+            std::wstring name{ nameBox.Text() };
+            if (name.empty())
+            {
+                const auto normalized = std::filesystem::path{ path }.lexically_normal();
+                name = normalized.filename().wstring();
+                if (name.empty())
+                {
+                    name = normalized.parent_path().filename().wstring();
+                }
+                if (name.empty())
+                {
+                    name = path;
+                }
+            }
+            auto candidate = *_dockStore;
+            const auto workspace = candidate.AddWorkspace(path, name);
+            candidate.Save();
+            *_dockStore = std::move(candidate);
+            _dockActiveWorkspace = workspace.id;
+            _RefreshDock();
+        }
+        catch (...)
+        {
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"添加项目失败：请确认目录存在、可访问且登记文件可写；原登记已保留");
         }
     }
 

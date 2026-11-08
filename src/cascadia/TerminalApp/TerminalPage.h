@@ -276,6 +276,9 @@ namespace winrt::TerminalApp::implementation
         void _RefreshDock();
         // 更新当前项目。
         void _DockWorkspaceSelectionChanged();
+        // 显示项目登记对话框，保存成功后发布工作区快照。
+        // Returns: 异步完成；输入或保存错误在侧栏显示。
+        safe_void_coroutine _DockAddWorkspace();
 
         friend struct TerminalPageT<TerminalPage>; // for Xaml to bind events
         std::optional<HWND> _hostingHwnd;
