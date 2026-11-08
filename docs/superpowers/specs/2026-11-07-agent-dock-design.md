@@ -6,6 +6,8 @@
 
 最终交付包含编译后的可运行 EXE，以及其必需 DLL、资源、内置记忆／历史服务和启动说明。必须在分发目录验证实际启动；上游基线 EXE 不等于完成改造后的 Agent Dock，安装包也不能代替对 EXE 运行结果的验证。
 
+最终完整源码交付目录固定为 `E:\java\agent-dock`。隔离工作区只用于开发；完成后保留既有文件并将完整源码及所需构建配置归集到该目录，在该目录验证构建与 EXE 分发路径，不能仅交付补丁或仍指向 Codex 工作区的链接。
+
 基于微软 Windows Terminal 二次开发，保留原生终端体验，将顶部会话标签改为左侧导航。首期支持 Codex CLI、Claude Code、OpenCode、Pi、DeepSeek Harness（dsh），同时支持普通终端。
 
 增加跨会话、跨 agent 的本地共享记忆。个人偏好和通用规范跨 workspace 共享；项目知识只在当前 workspace 内共享。采用透明的 Markdown 文件，不使用向量库。

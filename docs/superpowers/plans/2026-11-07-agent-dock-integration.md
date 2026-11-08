@@ -173,6 +173,8 @@ public:
 
 用户最终交付要求：编译成 EXE。分发成果必须含可启动 EXE 与必要 DLL／资源／内置服务目录，记录绝对路径和启动方式，并从该目录真实启动验收；不能只提供缺依赖的单文件或仅 MSIX。保留原生依赖和包身份要求时应明确随包启动步骤，不以原始上游基线产物代替已完成的 Agent Dock。
 
+源码最终归集到 `E:\java\agent-dock`：先检查并保留该目录既有内容，复制完整 Git 源码树、文档、构建脚本和锁文件，排除用户凭据与开发缓存；保留版本历史或可核实的提交身份。不可把托管 worktree 的 `.git` 指针直接复制过去造成失效 checkout。最后从 E 盘目标目录执行构建并验证输出，不以仅在隔离开发目录构建成功替代交付验证。
+
 **Files:** 创建 Build-Distribution.ps1、docs/development/acceptance.md；修改上游 `src/cascadia/CascadiaPackage/` 中实际参与打包的项目与 manifest 配置，文件以固定 SHA 的构建链为准，禁止直接编辑生成产物。
 
 **Interfaces:** 打包脚本输出可重复构建的开发测试包、Rust 服务与 bridge、插件资源、许可证及版本清单；应用标识与系统 Windows Terminal 区分，不能覆盖用户现有安装与数据。
