@@ -4,6 +4,8 @@
 
 ## 1. 目标与范围
 
+最终交付包含编译后的可运行 EXE，以及其必需 DLL、资源、内置记忆／历史服务和启动说明。必须在分发目录验证实际启动；上游基线 EXE 不等于完成改造后的 Agent Dock，安装包也不能代替对 EXE 运行结果的验证。
+
 基于微软 Windows Terminal 二次开发，保留原生终端体验，将顶部会话标签改为左侧导航。首期支持 Codex CLI、Claude Code、OpenCode、Pi、DeepSeek Harness（dsh），同时支持普通终端。
 
 增加跨会话、跨 agent 的本地共享记忆。个人偏好和通用规范跨 workspace 共享；项目知识只在当前 workspace 内共享。采用透明的 Markdown 文件，不使用向量库。
