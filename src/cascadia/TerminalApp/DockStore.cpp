@@ -51,6 +51,10 @@ Workspace DockStore::AddWorkspace(const std::wstring& path, const std::wstring& 
     return workspace;
 }
 std::vector<Workspace> DockStore::Workspaces() const { return _workspaces; }
+// 校验会话归属、状态及唯一身份，必要时生成会话 ID。
+// Args: session: 待登记会话。
+// Returns: 已登记会话快照。
+// Raises: std::invalid_argument: 参数无效；wil::ResultException: 生成身份失败。
 Session DockStore::AddSession(Session session)
 {
     const auto clients = Clients(session.workspaceId);
@@ -91,6 +95,55 @@ Session DockStore::AddSession(Session session)
     }
     _sessions.push_back(session);
     return session;
+}
+void DockStore::RenameSession(const std::wstring& id, const std::wstring& name)
+{
+    const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
+    if (session == _sessions.end() || name.empty())
+    {
+        throw std::invalid_argument("Unknown session or empty name");
+    }
+    session->name = name;
+}
+// 校验状态与归档约束后更新会话，不限制其他状态转换。
+// Args: id: 已登记会话 ID。state: Starting、Running、Exited 或 Failed。
+// Raises: std::invalid_argument: 会话或状态无效；std::logic_error: 归档会话请求活动状态。
+void DockStore::SetState(const std::wstring& id, SessionState state)
+{
+    const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
+    if (session == _sessions.end())
+    {
+        throw std::invalid_argument("Unknown session");
+    }
+    switch (state)
+    {
+    case SessionState::Starting:
+    case SessionState::Running:
+        if (session->archived)
+        {
+            throw std::logic_error("Archived session cannot become active");
+        }
+        break;
+    case SessionState::Exited:
+    case SessionState::Failed:
+        break;
+    default:
+        throw std::invalid_argument("Unknown session state");
+    }
+    session->state = state;
+}
+void DockStore::Archive(const std::wstring& id)
+{
+    const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
+    if (session == _sessions.end())
+    {
+        throw std::invalid_argument("Unknown session");
+    }
+    if (session->state != SessionState::Exited && session->state != SessionState::Failed)
+    {
+        throw std::logic_error("Active session cannot be archived");
+    }
+    session->archived = true;
 }
 std::vector<Session> DockStore::Sessions(const std::wstring& workspaceId) const
 {

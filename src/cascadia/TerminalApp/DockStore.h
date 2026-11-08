@@ -38,6 +38,18 @@ namespace agent_dock
         // Returns: 此工作区的会话列表。
         // Raises: std::invalid_argument: 工作区不存在。
         std::vector<Session> Sessions(const std::wstring& workspaceId) const;
+        // 重命名会话，保留身份与状态。
+        // Args: id: 已登记会话 ID。name: 非空名称。
+        // Raises: std::invalid_argument: 会话不存在或名称为空。
+        void RenameSession(const std::wstring& id, const std::wstring& name);
+        // 更新会话状态，归档会话不可恢复活动状态。
+        // Args: id: 已登记会话 ID。state: 合法状态。
+        // Raises: std::invalid_argument: 参数无效；std::logic_error: 归档会话请求活动状态。
+        void SetState(const std::wstring& id, SessionState state);
+        // 归档退出或失败的会话，重复归档幂等。
+        // Args: id: 已登记会话 ID。
+        // Raises: std::invalid_argument: 会话不存在；std::logic_error: 会话活动中。
+        void Archive(const std::wstring& id);
     private:
         std::vector<Session> _sessions;
         std::vector<Client> _clients;

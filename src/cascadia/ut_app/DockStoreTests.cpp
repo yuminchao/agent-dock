@@ -98,6 +98,44 @@ class DockStoreTests
         VERIFY_ARE_EQUAL(size_t{3}, store.Sessions(first.id).size());
         VERIFY_ARE_EQUAL(size_t{1}, store.Sessions(second.id).size());
     }
+    TEST_METHOD(SessionLifecycle)
+    {
+        using namespace agent_dock;
+        DockStore store{ L"unused.json" };
+        const auto workspace = store.AddWorkspace(std::filesystem::temp_directory_path().wstring(), L"测试");
+        const auto session = store.AddSession({ L"session", workspace.id, L"", L"名称", L"native", SessionState::Starting, false });
+        store.RenameSession(session.id, L"新名称");
+        VERIFY_IS_TRUE(store.Sessions(workspace.id)[0].name == L"新名称");
+        VERIFY_THROWS(store.RenameSession(session.id, L""), std::invalid_argument);
+        VERIFY_THROWS(store.RenameSession(L"missing", L"名称"), std::invalid_argument);
+        VERIFY_THROWS(store.SetState(L"missing", SessionState::Exited), std::invalid_argument);
+        VERIFY_THROWS(store.Archive(L"missing"), std::invalid_argument);
+        for (const auto state : { SessionState::Starting, SessionState::Running })
+        {
+            store.SetState(session.id, state);
+            VERIFY_THROWS(store.Archive(session.id), std::logic_error);
+            VERIFY_IS_FALSE(store.Sessions(workspace.id)[0].archived);
+        }
+        VERIFY_THROWS(store.SetState(session.id, static_cast<SessionState>(99)), std::invalid_argument);
+        VERIFY_IS_TRUE(store.Sessions(workspace.id)[0].state == SessionState::Running);
+        store.SetState(session.id, SessionState::Exited);
+        store.Archive(session.id);
+        store.Archive(session.id);
+        for (const auto state : { SessionState::Starting, SessionState::Running })
+        {
+            VERIFY_THROWS(store.SetState(session.id, state), std::logic_error);
+            VERIFY_IS_TRUE(store.Sessions(workspace.id)[0].state == SessionState::Exited);
+        }
+        store.SetState(session.id, SessionState::Failed);
+        store.Archive(session.id);
+        const auto updated = store.Sessions(workspace.id)[0];
+        VERIFY_IS_TRUE(updated.archived && updated.state == SessionState::Failed);
+        VERIFY_IS_TRUE(updated.id == session.id && updated.workspaceId == session.workspaceId);
+        VERIFY_IS_TRUE(updated.clientId == session.clientId && updated.nativeId == session.nativeId);
+        VERIFY_IS_TRUE(updated.name == L"新名称");
+        VERIFY_ARE_EQUAL(size_t{1}, store.Sessions(workspace.id).size());
+        VERIFY_IS_TRUE(std::filesystem::exists(std::filesystem::temp_directory_path()));
+    }
     TEST_METHOD(RegisterClients)
     {
         wchar_t temporary[MAX_PATH];
