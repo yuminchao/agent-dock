@@ -16,7 +16,11 @@
 
 进一步核查确认，官方曾提供支持 Windows 的 TUI，后在 2026-08-04 的提交 `10bb9cbf4a22b5095bb9ff04d1425907af8f08af` 中移除。保留完整官方 TUI 的候选源码固定为 `5329bef04d71e003ce07dd978d84dc2c4ab0795b`；其 TUI package 为 private，不能把包名存在当作当前 npm 已发布。见[官方 Windows 支持记录](https://github.com/deepseek-ai/deepseek-harness/blob/master/.agents/notes/archived/feature/2026-07-20-windows-tui-support.md)及[固定版本 TUI 源码](https://github.com/deepseek-ai/deepseek-harness/tree/5329bef04d71e003ce07dd978d84dc2c4ab0795b/packages/ui/tui)。
 
-后续先隔离构建整个固定版本及其 lockfile，以原 CLI 默认 TUI／`--resume` 入口验证，保留目标项目 cwd 和独立配置目录。不能把旧 TUI 单包混装进本机 `0.1.5-rc.3`，也不能将新版 `--profile` 语义套用到历史 CLI。此路径已确认存在源码及组合，但依赖安装、构建、PTY 交互、恢复、MCP 和事件采集仍未验证。
+该固定源码归档已从官方 codeload 下载，SHA256 为 `E715931CFF439F907B1B60D659E976518669EE616DF65D34556D1B31D4135D61`。隔离目录使用 Node 24.10.0、pnpm 11.7.0 与原 lockfile 完成依赖安装，未覆盖用户当前 dsh。历史源码许可证为 BSD 3-Clause，分发时必须保留该版本声明，不能套用当前主分支的许可证。
+
+已在 Windows 运行官方 `apps/cli/tests/tui-keyless-smoke.e2e.ts` 的三项限定 ConPTY 用例：默认 CLI 终端启动；脚本化模型切换、流式回复和问答；不存在的恢复 ID 明确失败。结果为 3 通过、21 未执行。这些测试使用隔离目录和脚本模型，不证明真实模型、有效会话恢复、工作台集成、MCP 或历史采集已完成。测试进程移除真实认证环境变量并关闭该历史版本默认的会话遥测。
+
+后续继续构建整个固定版本，以原 CLI 默认 TUI／`--resume` 入口验证，保留目标项目 cwd 和独立配置目录。不能把旧 TUI 单包混装进本机 `0.1.5-rc.3`，也不能将新版 `--profile` 语义套用到历史 CLI；完整恢复、MCP、记忆及事件采集仍待实现与验证。
 
 ## 启动与验收边界
 
