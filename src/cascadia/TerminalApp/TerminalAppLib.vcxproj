@@ -519,6 +519,8 @@
   </Target>
   <Import Project="$(SolutionDir)build\rules\CollectWildcardResources.targets" />
   <ItemGroup>
+    <ClInclude Include="DockClientProbe.h" />
+    <ClCompile Include="DockClientProbe.cpp" />
     <ClInclude Include="DockTypes.h" />
     <ClInclude Include="DockStore.h" />
     <ClCompile Include="DockStore.cpp" />

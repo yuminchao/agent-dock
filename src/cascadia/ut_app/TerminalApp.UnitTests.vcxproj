@@ -101,6 +101,7 @@
   </ItemDefinitionGroup>
 
   <ItemGroup>
+    <ClCompile Include="DockClientProbeTests.cpp" />
     <ClCompile Include="DockStoreTests.cpp" />
   </ItemGroup>
 </Project>

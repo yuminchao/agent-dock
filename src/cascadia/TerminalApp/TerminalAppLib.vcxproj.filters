@@ -152,6 +152,8 @@
     </ApplicationDefinition>
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="DockClientProbe.h" />
+    <ClCompile Include="DockClientProbe.cpp" />
     <ClInclude Include="DockTypes.h" />
     <ClInclude Include="DockStore.h" />
     <ClCompile Include="DockStore.cpp" />
