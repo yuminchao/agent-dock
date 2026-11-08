@@ -305,6 +305,93 @@ namespace winrt::TerminalApp::implementation
             get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法打开终端，请检查原项目及终端配置");
         }
     }
+    // 验证登记工具并在原项目中打开新终端，先保存会话再发布模型。
+    // Args: clientId: 当前项目中登记的客户端标识。
+    // Returns: 异步完成；检测或保存失败显示中文提示。
+    // Raises: 无；异常转换为侧栏状态。
+    safe_void_coroutine TerminalPage::_DockNewAgentSession(std::wstring clientId)
+    {
+        const auto lifetime = get_strong();
+        const auto dispatcher = Dispatcher();
+        if (_dockProbeRunning || !_dockStore) co_return;
+        const auto workspaceId = _dockActiveWorkspace;
+        try
+        {
+            std::wstring workspacePath;
+            for (const auto& workspace : _dockStore->Workspaces())
+                if (workspace.id == workspaceId) workspacePath = workspace.path;
+            if (workspacePath.empty()) co_return;
+            agent_dock::Client client;
+            bool found = false;
+            for (const auto& entry : _dockStore->Clients(workspaceId))
+                if (entry.id == clientId) { client = entry; found = true; break; }
+            if (!found) co_return;
+            const agent_dock::ProbeRequest request{ client.kind, client.executable, client.distribution };
+            _dockProbeRunning = true;
+            _RefreshDock();
+            co_await winrt::resume_background();
+            agent_dock::ProbeResult result;
+            try { result = agent_dock::DockClientProbe{}.Probe(request, {}); }
+            catch (...) { result.reason = L"客户端检测发生错误"; }
+            co_await winrt::resume_foreground(dispatcher);
+            _dockProbeRunning = false;
+            _RefreshDock();
+            if (!result.available)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(hstring{ result.reason });
+                co_return;
+            }
+            if (!_dockStore) co_return;
+            found = false;
+            for (const auto& entry : _dockStore->Clients(workspaceId))
+                if (entry.id == clientId && entry.executable == client.executable && entry.distribution == client.distribution && entry.kind == client.kind) found = true;
+            bool workspaceFound = false;
+            for (const auto& entry : _dockStore->Workspaces())
+                if (entry.id == workspaceId && entry.path == workspacePath) workspaceFound = true;
+            if (!found || !workspaceFound) throw hresult_error(E_FAIL);
+            Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
+            if (workspacePath.compare(0, 8, LR"(\\?\UNC\)") == 0)
+                workspacePath = LR"(\\)" + workspacePath.substr(8);
+            else if (workspacePath.compare(0, 4, LR"(\\?\)") == 0) workspacePath.erase(0, 4);
+            args.StartingDirectory(hstring{ workspacePath });
+            auto extension = std::filesystem::path{ result.executable }.extension().wstring();
+            std::transform(extension.begin(), extension.end(), extension.begin(), towlower);
+            std::wstring command = L"\"" + result.executable + L"\"";
+            if (extension == L".cmd" || extension == L".bat")
+            {
+                wchar_t systemDirectory[MAX_PATH];
+                const auto length = GetSystemDirectoryW(systemDirectory, MAX_PATH);
+                if (!length || length >= MAX_PATH) throw hresult_error(E_FAIL);
+                command = L"\"" + std::wstring{ systemDirectory } + L"\\cmd.exe\" /d /v:off /s /c \"\"" + result.executable + L"\"\"";
+            }
+            args.Commandline(hstring{ command });
+            winrt::TerminalApp::Tab created{ nullptr };
+            THROW_IF_FAILED(_OpenNewTab(args, &created));
+            if (!created)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Agent 请求已交由原生流程处理（提权或其他窗口）");
+                co_return;
+            }
+            try
+            {
+                auto candidate = *_dockStore;
+                const auto session = candidate.AddSession({ {}, workspaceId, clientId, std::filesystem::path{ client.executable }.filename().wstring(), {}, agent_dock::SessionState::Running, false });
+                candidate.Save();
+                *_dockStore = std::move(candidate);
+                _dockTabs.emplace_back(session.id, created);
+                _RefreshDock();
+            }
+            catch (...) { get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Agent已启动但会话登记未保存"); }
+        }
+        catch (...)
+        {
+            if (!dispatcher.HasThreadAccess()) co_return;
+            _dockProbeRunning = false;
+            _RefreshDock();
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法新建 Agent 会话，请检查原项目和客户端登记");
+        }
+    }
+
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。
     void TerminalPage::_RefreshDock()
     {
@@ -367,7 +454,30 @@ namespace winrt::TerminalApp::implementation
                 case agent_dock::AgentKind::Dsh: name = L"dsh"; break;
                 }
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
-                node.Content(box_value(hstring{name}));
+                Windows::UI::Xaml::Controls::StackPanel header;
+                header.Orientation(Windows::UI::Xaml::Controls::Orientation::Horizontal);
+                Windows::UI::Xaml::Controls::TextBlock label;
+                label.Text(name);
+                header.Children().Append(label);
+                Windows::UI::Xaml::Controls::Button add;
+                add.Content(box_value(L"＋"));
+                add.IsEnabled(!_dockProbeRunning);
+                Windows::UI::Xaml::Automation::AutomationProperties::SetName(add, hstring{ std::wstring{ name } + L"新建会话" });
+                Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(add, L"DockNewAgentSession");
+                add.Click([weak = get_weak(), clientId = client.id](auto&&, auto&&) {
+                    if (const auto self = weak.get()) self->_DockNewAgentSession(clientId);
+                });
+                header.Children().Append(add);
+                node.Content(header);
+                node.IsExpanded(true);
+                for (const auto& session : _dockStore->Sessions(_dockActiveWorkspace))
+                {
+                    if (session.archived || session.clientId != client.id) continue;
+                    Microsoft::UI::Xaml::Controls::TreeViewNode child;
+                    child.Content(box_value(hstring{ session.name }));
+                    node.Children().Append(child);
+                    _dockSessionNodes.emplace_back(child, session.id);
+                }
                 sidebar->AgentTree().RootNodes().Append(node);
             }
         }

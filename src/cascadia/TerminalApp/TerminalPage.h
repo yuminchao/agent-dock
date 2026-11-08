@@ -281,6 +281,10 @@ namespace winrt::TerminalApp::implementation
         safe_void_coroutine _DockAddAgent();
         // 选择配置并为当前项目打开原生终端。Returns: 异步完成，取消无变更。
         safe_void_coroutine _DockNewTerminal();
+        // 为登记客户端验证路径并创建新会话。
+        // Args: clientId: 当前项目中的客户端标识。
+        // Returns: 异步完成；失败仅显示状态。
+        safe_void_coroutine _DockNewAgentSession(std::wstring clientId);
         // 初始化持久化侧栏。Raises: XAML 控件访问失败。
         void _InitializeDock();
         // 刷新项目列表及当前选择。
