@@ -4,6 +4,8 @@
 
 ## 环境与缺口
 
+编辑工具注意：本机 `python` 命令解析到 Windows Store 应用执行别名，可能不执行管道传入脚本；不能仅凭退出码判断编辑生效。优先用 `apply_patch` 或 PowerShell 原生文件接口；确需 Python 时先验证 `py.exe` 的版本和实际运行输出。修改后检查文件差异，新增测试未进入源码／工程时，原有测试通过不算新增行为的 RED/GREEN。
+
 Windows 11 build 26200；PowerShell 7.6.4；C 盘约 230 GiB、E 盘约 854 GiB。默认目录与注册表未检测到 VS/MSVC/Windows SDK，winget 与 Rust 未检测到；Rust 不属于固定 README 的必要条件，不作为预检门槛。SDK、VS 版本仍为空，不能当作通过。开发者模式未改变。Git 版本可运行 `git --version` 复核。
 
 ## 依赖准备（本轮未执行）
