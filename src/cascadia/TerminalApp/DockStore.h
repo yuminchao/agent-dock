@@ -15,6 +15,14 @@ namespace agent_dock
         // Returns: 登记的工作区。
         // Raises: std::invalid_argument 或 Windows API 错误。
         Workspace AddWorkspace(const std::wstring& path, const std::wstring& name);
+        // 重命名工作区，保留身份和目录路径。
+        // Args: id: 已登记工作区 ID。name: 非空名称。
+        // Raises: std::invalid_argument: 工作区不存在或名称为空。
+        void RenameWorkspace(const std::wstring& id, const std::wstring& name);
+        // 移除工作区及下属登记，不修改磁盘目录和历史数据库。
+        // Args: id: 已登记工作区 ID。
+        // Raises: std::invalid_argument: 工作区不存在；std::logic_error: 存在活动会话。
+        void RemoveWorkspace(const std::wstring& id);
         // 返回登记项快照。
         // Returns: 工作区列表。
         std::vector<Workspace> Workspaces() const;

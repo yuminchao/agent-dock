@@ -226,3 +226,37 @@ std::vector<Client> DockStore::Clients(const std::wstring& workspaceId) const
     }
     return result;
 }
+void DockStore::RenameWorkspace(const std::wstring& id, const std::wstring& name)
+{
+    const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == id; });
+    if (workspace == _workspaces.end() || name.empty())
+    {
+        throw std::invalid_argument("Unknown workspace or empty name");
+    }
+    workspace->name = name;
+}
+// 先校验活动会话，再以不分配内存的擦除维护登记和目录身份索引。
+// Args: id: 已登记工作区 ID。
+// Raises: std::invalid_argument: 工作区不存在；std::logic_error: 存在活动会话。
+void DockStore::RemoveWorkspace(const std::wstring& id)
+{
+    const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == id; });
+    if (workspace == _workspaces.end())
+    {
+        throw std::invalid_argument("Unknown workspace");
+    }
+    if (std::any_of(_sessions.begin(), _sessions.end(), [&](const auto& session) {
+        return session.workspaceId == id && (session.state == SessionState::Starting || session.state == SessionState::Running);
+    }))
+    {
+        throw std::logic_error("Workspace is busy");
+    }
+    static_assert(std::is_nothrow_move_assignable_v<Session>);
+    static_assert(std::is_nothrow_move_assignable_v<Client>);
+    static_assert(std::is_nothrow_move_assignable_v<Workspace>);
+    const auto index = std::distance(_workspaces.begin(), workspace);
+    std::erase_if(_sessions, [&](const auto& session) { return session.workspaceId == id; });
+    std::erase_if(_clients, [&](const auto& client) { return client.workspaceId == id; });
+    _identities.erase(_identities.begin() + index);
+    _workspaces.erase(workspace);
+}

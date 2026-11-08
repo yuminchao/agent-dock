@@ -6,6 +6,63 @@ using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(WorkspaceChanges)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        wchar_t suffix[39]{};
+        VERIFY_IS_TRUE(StringFromGUID2(guid, suffix, ARRAYSIZE(suffix)) != 0);
+        const auto root = std::filesystem::temp_directory_path() / suffix;
+        std::filesystem::create_directories(root / L"First");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        std::filesystem::create_directories(root / L"Second");
+        DockStore store{ (root / L"unused.json").wstring() };
+        const auto first = store.AddWorkspace((root / L"First").wstring(), L"一");
+        const auto second = store.AddWorkspace((root / L"Second").wstring(), L"二");
+        const auto client = store.AddClient({ L"first-client", first.id, L"codex", L"", AgentKind::Codex });
+        const auto otherClient = store.AddClient({ L"second-client", second.id, L"codex", L"", AgentKind::Codex });
+        const auto session = store.AddSession({ L"first-session", first.id, client.id, L"会话", L"native", SessionState::Starting, false });
+        const auto otherSession = store.AddSession({ L"second-session", second.id, otherClient.id, L"其他", L"", SessionState::Running, false });
+        store.RenameWorkspace(first.id, L"新名称");
+        VERIFY_IS_TRUE(store.Workspaces()[0].name == L"新名称");
+        VERIFY_IS_TRUE(store.Workspaces()[0].id == first.id && store.Workspaces()[0].path == first.path);
+        VERIFY_IS_TRUE(store.AddWorkspace(first.path, L"别名").id == first.id);
+        VERIFY_THROWS(store.RenameWorkspace(first.id, L""), std::invalid_argument);
+        VERIFY_THROWS(store.RenameWorkspace(L"missing", L"名称"), std::invalid_argument);
+        VERIFY_THROWS(store.RemoveWorkspace(L"missing"), std::invalid_argument);
+        for (const auto state : { SessionState::Starting, SessionState::Running })
+        {
+            store.SetState(session.id, state);
+            VERIFY_THROWS(store.RemoveWorkspace(first.id), std::logic_error);
+            VERIFY_ARE_EQUAL(size_t{2}, store.Workspaces().size());
+            VERIFY_IS_TRUE(store.Workspaces()[0].name == L"新名称");
+            VERIFY_IS_TRUE(store.Clients(first.id)[0].id == client.id);
+            VERIFY_IS_TRUE(store.Sessions(first.id)[0].state == state);
+            VERIFY_IS_TRUE(store.Clients(second.id)[0].id == otherClient.id);
+            VERIFY_IS_TRUE(store.Sessions(second.id)[0].id == otherSession.id);
+        }
+        store.SetState(session.id, SessionState::Exited);
+        store.Archive(session.id);
+        store.AddSession({ L"failed", first.id, client.id, L"失败", L"", SessionState::Failed, true });
+        store.RemoveWorkspace(first.id);
+        VERIFY_ARE_EQUAL(size_t{1}, store.Workspaces().size());
+        VERIFY_IS_TRUE(store.Workspaces()[0].id == second.id);
+        VERIFY_THROWS(store.Clients(first.id), std::invalid_argument);
+        VERIFY_THROWS(store.Sessions(first.id), std::invalid_argument);
+        VERIFY_THROWS(store.RenameSession(session.id, L"旧会话"), std::invalid_argument);
+        VERIFY_THROWS(store.RemoveWorkspace(first.id), std::invalid_argument);
+        VERIFY_IS_TRUE(std::filesystem::exists(root / L"First"));
+        const auto replacement = store.AddWorkspace(first.path, L"重新登记");
+        VERIFY_IS_TRUE(replacement.id != first.id);
+        VERIFY_IS_TRUE(store.Clients(replacement.id).empty() && store.Sessions(replacement.id).empty());
+        store.AddClient({ client.id, replacement.id, L"codex", L"", AgentKind::Codex });
+        store.AddSession({ session.id, replacement.id, client.id, L"重用", L"", SessionState::Exited, false });
+        VERIFY_IS_TRUE(store.AddWorkspace(second.path, L"别名").id == second.id);
+        VERIFY_IS_TRUE(store.Clients(second.id)[0].id == otherClient.id);
+        VERIFY_IS_TRUE(store.Sessions(second.id)[0].id == otherSession.id);
+        VERIFY_IS_FALSE(std::filesystem::exists(root / L"unused.json"));
+    }
     TEST_METHOD(RegisterWorkspace)
     {
         wchar_t temporary[MAX_PATH];
