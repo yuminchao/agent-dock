@@ -51,6 +51,63 @@ Workspace DockStore::AddWorkspace(const std::wstring& path, const std::wstring& 
     return workspace;
 }
 std::vector<Workspace> DockStore::Workspaces() const { return _workspaces; }
+Session DockStore::AddSession(Session session)
+{
+    const auto clients = Clients(session.workspaceId);
+    if (!session.clientId.empty() && std::none_of(clients.begin(), clients.end(), [&](const auto& client) { return client.id == session.clientId; }))
+    {
+        throw std::invalid_argument("Unknown workspace client");
+    }
+    if (session.name.empty())
+    {
+        throw std::invalid_argument("Session name must not be empty");
+    }
+    switch (session.state)
+    {
+    case SessionState::Starting:
+    case SessionState::Running:
+        if (session.archived)
+        {
+            throw std::invalid_argument("Active session must not be archived");
+        }
+        break;
+    case SessionState::Exited:
+    case SessionState::Failed:
+        break;
+    default:
+        throw std::invalid_argument("Unknown session state");
+    }
+    if (!session.id.empty() && std::any_of(_sessions.begin(), _sessions.end(), [&](const auto& existing) { return existing.id == session.id; }))
+    {
+        throw std::invalid_argument("Session ID already exists");
+    }
+    if (session.id.empty())
+    {
+        GUID guid{};
+        THROW_IF_FAILED(CoCreateGuid(&guid));
+        wchar_t id[39]{};
+        THROW_HR_IF(E_UNEXPECTED, StringFromGUID2(guid, id, ARRAYSIZE(id)) == 0);
+        session.id = id;
+    }
+    _sessions.push_back(session);
+    return session;
+}
+std::vector<Session> DockStore::Sessions(const std::wstring& workspaceId) const
+{
+    if (std::none_of(_workspaces.begin(), _workspaces.end(), [&](const auto& workspace) { return workspace.id == workspaceId; }))
+    {
+        throw std::invalid_argument("Unknown workspace");
+    }
+    std::vector<Session> result;
+    for (const auto& session : _sessions)
+    {
+        if (session.workspaceId == workspaceId)
+        {
+            result.push_back(session);
+        }
+    }
+    return result;
+}
 // 校验登记请求并保持工作区内客户端种类唯一。
 // Args: client: 待登记客户端。
 // Returns: 新建或原有客户端。

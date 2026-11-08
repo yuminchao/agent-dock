@@ -28,7 +28,18 @@ namespace agent_dock
         // Returns: 此工作区的客户端列表。
         // Raises: std::invalid_argument: 工作区不存在。
         std::vector<Client> Clients(const std::wstring& workspaceId) const;
+        // 登记会话并返回快照。
+        // Args: session: 工作区存在、名称非空、状态合法且 ID 全局唯一的会话；非空客户端须属于同一工作区。
+        // Returns: 已登记会话，空 ID 自动生成。
+        // Raises: std::invalid_argument: 参数无效或活动会话被归档；Windows API 错误。
+        Session AddSession(Session session);
+        // 查询指定工作区的会话快照。
+        // Args: workspaceId: 已登记工作区 ID。
+        // Returns: 此工作区的会话列表。
+        // Raises: std::invalid_argument: 工作区不存在。
+        std::vector<Session> Sessions(const std::wstring& workspaceId) const;
     private:
+        std::vector<Session> _sessions;
         std::vector<Client> _clients;
         std::wstring _statePath;
         std::vector<Workspace> _workspaces;
