@@ -269,6 +269,11 @@ namespace winrt::TerminalApp::implementation
     private:
         std::unique_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
+        winrt::weak_ref<winrt::TerminalApp::Tab> _dockLastSelectedTab;
+        // 同步原生标签到侧栏；仅实际切换标签时跟随所属项目。
+        // Args: tab: 当前标签；followWorkspace: 是否由原生选择事件触发。
+        // Returns: 无。Raises: 不抛出；侧栏失败不阻断原生功能。
+        void _DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace) noexcept;
         std::vector<std::pair<std::wstring, winrt::TerminalApp::Tab>> _dockTabs;
         std::vector<std::pair<winrt::weak_ref<winrt::TerminalApp::Tab>, winrt::event_token>> _dockTitleTokens;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;

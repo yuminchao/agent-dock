@@ -16,6 +16,7 @@
 #include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 #include "App.h"
 #include "DebugTapConnection.h"
+#include "DockSidebar.h"
 #include "MarkdownPaneContent.h"
 #include "Remoting.h"
 #include "ScratchpadContent.h"
@@ -471,6 +472,8 @@ namespace winrt::TerminalApp::implementation
         // them.
 
         _tabRow.ShowElevationShield(IsRunningElevated() && _currentWindowSettings().ShowAdminShield());
+        get_self<implementation::DockSidebar>(DockNavigation())->ElevationShield().Visibility(
+            _tabRow.ShowElevationShield() ? Visibility::Visible : Visibility::Collapsed);
 
         // Apply the ShowWorkspacesButton theme setting.
         if (const auto theme = _settings.GlobalSettings().CurrentTheme(_currentWindowSettings()))
@@ -1446,6 +1449,15 @@ namespace winrt::TerminalApp::implementation
     // Shows the dropdown flyout.
     void TerminalPage::_OpenNewTabDropdown()
     {
+        // 导航迁移后，快捷键菜单仍须锚定可见控件；聚焦模式使用终端区域。
+        if (_dockStore)
+        {
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const auto anchor = DockNavigation().Visibility() == Visibility::Visible ?
+                sidebar->NativeMenuButton().as<FrameworkElement>() : TabContent().as<FrameworkElement>();
+            _newTabButton.Flyout().ShowAt(anchor);
+            return;
+        }
         _newTabButton.Flyout().ShowAt(_newTabButton);
     }
 
@@ -4204,6 +4216,8 @@ namespace winrt::TerminalApp::implementation
         WUX::Media::Animation::Timeline::AllowDependentAnimations(!_currentWindowSettings().DisableAnimations());
 
         _tabRow.ShowElevationShield(IsRunningElevated() && _currentWindowSettings().ShowAdminShield());
+        get_self<implementation::DockSidebar>(DockNavigation())->ElevationShield().Visibility(
+            _tabRow.ShowElevationShield() ? Visibility::Visible : Visibility::Collapsed);
 
         const auto canDragDrop = _tabDragDropEnabled();
         _tabView.CanReorderTabs(canDragDrop);

@@ -26,6 +26,10 @@
         <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="4" SelectionMode="Single" AutomationProperties.Name="Agent 与会话树" />
         <Button x:Name="NewTerminalButton" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
         <StackPanel Grid.Row="6">
+            <FontIcon x:Name="ElevationShield" AutomationProperties.AutomationId="DockElevationShield"
+                      AutomationProperties.Name="管理员终端" HorizontalAlignment="Left"
+                      FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"
+                      Glyph="&#xEA18;" Visibility="Collapsed" />
             <StackPanel Orientation="Horizontal">
                 <Button x:Name="NativeMenuButton" AutomationProperties.AutomationId="NativeMenuButton" Content="终端菜单" AutomationProperties.Name="原生终端菜单与设置" />
                 <Button x:Name="WindowLayoutButton" AutomationProperties.AutomationId="WindowLayoutButton" Content="窗口布局" AutomationProperties.Name="命名窗口工作区菜单" />

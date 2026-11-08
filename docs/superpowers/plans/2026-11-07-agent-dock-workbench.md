@@ -146,4 +146,4 @@ VERIFY_ARE_EQUAL(size_t{1}, reopened.Workspaces().size());
 
 规格第 1—4 节的工作台行为由任务 1—4 覆盖；客户端记忆能力、历史恢复参数由集成计划补齐。工作台可在记忆服务未安装时独立使用。新建 workspace 不展示五个固定分组，本地 CLI 缺失不能添加，普通终端始终有入口。
 
-参考：固定 SHA 的 `doc/building.md`、`TerminalPage.xaml`、`TerminalPage.h` 及 `LocalTests_TerminalApp`，源仓库为 https://github.com/microsoft/terminal 。本计划未执行构建或测试。
+参考：固定 SHA 的 `doc/building.md`、`TerminalPage.xaml`、`TerminalPage.h` 及 `LocalTests_TerminalApp`，源仓库为 https://github.com/microsoft/terminal 。本计划是任务定义，执行结果见 `docs/development/implementation-status.md` 及 SDD 账本；已完成开发构建和部分原生测试，任务 4 的完整生命周期与导航等效功能仍待完成。侧栏未具备拖动、管理员指示及全部等效入口前，不以单独隐藏 TabView 的方式宣称顶部导航替换完成。

@@ -525,6 +525,64 @@ namespace winrt::TerminalApp::implementation
             _dockNativeNodes.emplace_back(node, tab);
         }
         if (others.Children().Size()) sidebar->AgentTree().RootNodes().Append(others);
+        // 首次加载登记时原生 TabView 尚未初始化，不能调用其 noexcept 读取器。
+        if (_tabView)
+        {
+            _DockSyncSelectedTab(_GetFocusedTab(), false);
+        }
+    }
+
+    // 将当前原生标签投影为树选择，不调用 FocusTab 或改变终端焦点。
+    // Args: tab: 当前标签（可空）；followWorkspace: 原生选择事件允许跟随项目。
+    // Returns: 无。
+    // Raises: 不抛出；视图错误仅记录日志。
+    void TerminalPage::_DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace) noexcept
+    {
+        try
+        {
+            const auto changed = _dockLastSelectedTab.get() != tab;
+            if (followWorkspace)
+            {
+                _dockLastSelectedTab = tab ? make_weak(tab) : winrt::weak_ref<winrt::TerminalApp::Tab>{};
+            }
+            if (!_dockStore) return;
+
+            std::wstring sessionId;
+            for (const auto& binding : _dockTabs)
+            {
+                if (binding.second == tab)
+                {
+                    sessionId = binding.first;
+                    break;
+                }
+            }
+            if (followWorkspace && changed && !sessionId.empty())
+            {
+                for (const auto& workspace : _dockStore->Workspaces())
+                {
+                    for (const auto& session : _dockStore->Sessions(workspace.id))
+                    {
+                        if (session.id == sessionId && _dockActiveWorkspace != workspace.id)
+                        {
+                            _dockActiveWorkspace = workspace.id;
+                            _RefreshDock();
+                            return;
+                        }
+                    }
+                }
+            }
+
+            Microsoft::UI::Xaml::Controls::TreeViewNode selected{ nullptr };
+            if (tab)
+            {
+                for (const auto& entry : _dockSessionNodes)
+                    if (entry.second == sessionId) selected = entry.first;
+                for (const auto& entry : _dockNativeNodes)
+                    if (entry.second == tab) selected = entry.first;
+            }
+            get_self<implementation::DockSidebar>(DockNavigation())->AgentTree().SelectedNode(selected);
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
     }
 
     // 排队刷新失败仅记录日志，不能从关闭清理器抛出异常。

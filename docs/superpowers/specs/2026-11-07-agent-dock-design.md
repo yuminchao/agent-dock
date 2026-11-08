@@ -197,4 +197,4 @@ Windows Terminal 固定一个可构建的上游提交，保留许可证和必要
 - codync-mem 官方功能与依赖说明：https://www.codync.dev/codync-mem
 - DeepSeek Harness：https://github.com/deepseek-ai/deepseek-harness
 
-截至本文编写，已读取用户参考页和 codync-mem 官方说明；尚未拉取上游源码、固定依赖版本或运行构建。当前目录没有 Git 仓库，因此本文尚未提交；后续接入上游仓库时纳入版本管理，避免为文档单独初始化历史而影响上游接入。
+设计最初依据用户参考页和 codync-mem 官方说明编写。实施阶段已接入固定 Windows Terminal 上游并纳入 Git 版本管理，已完成原生开发构建和部分底层测试；codync-mem 已固定源码版本并运行兼容探针。实际已实现范围、测试证据和未完成项以 `docs/development/implementation-status.md` 为准，设计中的验收项不会因实现进度而缩减。

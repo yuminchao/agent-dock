@@ -1100,6 +1100,8 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_UpdatedSelectedTab(const winrt::TerminalApp::Tab& tab)
     {
+        _DockSyncSelectedTab(tab, true);
+
         // Unfocus all the tabs.
         for (const auto& tab : _tabs)
         {
