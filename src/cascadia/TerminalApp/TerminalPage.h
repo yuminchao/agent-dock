@@ -390,7 +390,10 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::Controls::MenuFlyoutItem _CreateNewTabFlyoutAction(const winrt::hstring& actionId, const winrt::hstring& iconPathOverride);
 
         void _OpenNewTabDropdown();
-        HRESULT _OpenNewTab(const Microsoft::Terminal::Settings::Model::INewContentArgs& newContentArgs);
+        // 创建原生终端标签，按需返回本窗口实际创建的对象。
+        // Args: newContentArgs: 原生启动参数；createdTab: 可选输出，未创建或提权转交时为空。
+        // Returns: 原有 HRESULT 语义，失败由调用方处理。
+        HRESULT _OpenNewTab(const Microsoft::Terminal::Settings::Model::INewContentArgs& newContentArgs, winrt::TerminalApp::Tab* createdTab = nullptr);
         TerminalApp::Tab _CreateNewTabFromPane(std::shared_ptr<Pane> pane, uint32_t insertPosition = -1);
 
         std::wstring _evaluatePathForCwd(std::wstring_view path);

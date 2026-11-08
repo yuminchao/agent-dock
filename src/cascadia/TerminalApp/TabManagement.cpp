@@ -62,9 +62,13 @@ namespace winrt::TerminalApp::implementation
     // - existingConnection: An optional connection that is already established to a PTY
     //   for this tab to host instead of creating one.
     //   If not defined, the tab will create the connection.
-    HRESULT TerminalPage::_OpenNewTab(const INewContentArgs& newContentArgs)
+    // 创建原生标签并返回精确对象，不依赖可配置的插入索引。
+    // Args: newContentArgs: 启动参数；createdTab: 可选输出，提权转交或未创建时为空。
+    // Returns: 原有 HRESULT；异常由 CATCH_RETURN 转换，输出保持空或已创建对象。
+    HRESULT TerminalPage::_OpenNewTab(const INewContentArgs& newContentArgs, winrt::TerminalApp::Tab* createdTab)
     try
     {
+        if (createdTab) *createdTab = nullptr;
         if (const auto& newTerminalArgs{ newContentArgs.try_as<NewTerminalArgs>() })
         {
             const auto profile{ _settings.GetProfileForArgs(newTerminalArgs) };
@@ -88,7 +92,8 @@ namespace winrt::TerminalApp::implementation
 
         // This call to _MakePane won't return nullptr, we already checked that
         // case above with the _maybeElevate call.
-        _CreateNewTabFromPane(_MakePane(newContentArgs, nullptr));
+        const auto tab = _CreateNewTabFromPane(_MakePane(newContentArgs, nullptr));
+        if (createdTab) *createdTab = tab;
         return S_OK;
     }
     CATCH_RETURN();
