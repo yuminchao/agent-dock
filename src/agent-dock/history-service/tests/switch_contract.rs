@@ -65,12 +65,12 @@ fn tickets_obey_recording_and_session_fences() {
         .unwrap();
     let ticket = service.capture(&h, event()).unwrap();
     service.set_recording(false).unwrap();
-    assert!(service.capture(&h, event()).is_err());
-    service.set_recording(true).unwrap();
-    assert!(!matches!(
-        service.commit(&mut h, ticket),
-        Ok(IngestResult::Applied)
+    assert!(matches!(
+        service.capture(&h, event()),
+        Err(agent_dock_history::server::ServiceError::Disabled)
     ));
+    service.set_recording(true).unwrap();
+    assert_eq!(service.commit(&mut h, ticket).unwrap(), IngestResult::Stale);
     let ticket = service.capture(&h, event()).unwrap();
     service.delete_history(&mut h, "s1").unwrap();
     assert_eq!(service.commit(&mut h, ticket).unwrap(), IngestResult::Stale);
@@ -81,10 +81,7 @@ fn tickets_obey_recording_and_session_fences() {
     );
     service.delete_history(&mut h, "s1").unwrap();
     let ticket = service.capture(&h, event()).unwrap();
-    assert_ne!(
-        service.commit(&mut h, ticket).unwrap(),
-        IngestResult::Applied
-    );
+    assert_eq!(service.commit(&mut h, ticket).unwrap(), IngestResult::Stale);
     let mut fresh = event();
     fresh.event_id = "fresh".into();
     fresh.message_id = "m2".into();
