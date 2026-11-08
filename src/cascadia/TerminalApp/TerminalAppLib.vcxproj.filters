@@ -94,6 +94,7 @@
     <Page Include="TabRowControl.xaml">
       <Filter>controls</Filter>
     </Page>
+    <Page Include="DockSidebar.xaml" />
     <Page Include="TabHeaderControl.xaml">
       <Filter>controls</Filter>
     </Page>
@@ -160,5 +161,10 @@
     <ClInclude Include="DockStore.h" />
     <ClCompile Include="DockStore.cpp" />
     <ClCompile Include="DockStorePersistence.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DockSidebar.h" />
+    <ClCompile Include="DockSidebar.cpp" />
+    <Midl Include="DockSidebar.idl" />
   </ItemGroup>
 </Project>
