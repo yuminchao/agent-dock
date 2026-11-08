@@ -42,6 +42,9 @@ namespace winrt::TerminalApp::implementation
                     self->_DockAddAgent();
                 }
             });
+            sidebar->NewTerminalButton().Click([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get()) self->_DockNewTerminal();
+            });
             sidebar->AddWorkspaceButton().IsEnabled(true);
         }
         catch (...)
@@ -195,9 +198,73 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...)
         {
+            if (!dispatcher.HasThreadAccess()) co_return;
             _dockProbeRunning = false;
             _RefreshDock();
             get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法完成添加 Agent：请检查原项目是否仍存在、客户端路径及状态文件");
+        }
+    }
+    // 为对话框打开时的项目选择配置并调用原生终端创建流程。
+    // Returns: 异步完成；取消无变更，错误在侧栏显示。
+    safe_void_coroutine TerminalPage::_DockNewTerminal()
+    {
+        const auto lifetime = get_strong();
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter || !_dockStore || _dockActiveWorkspace.empty()) co_return;
+            const auto workspaceId = _dockActiveWorkspace;
+            std::wstring workspacePath;
+            for (const auto& workspace : _dockStore->Workspaces())
+                if (workspace.id == workspaceId) workspacePath = workspace.path;
+            if (workspacePath.empty()) co_return;
+            using namespace Windows::UI::Xaml::Controls;
+            const auto profiles = _settings.ActiveProfiles();
+            ComboBox profileBox;
+            profileBox.Header(box_value(L"终端配置"));
+            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(profileBox, L"DockTerminalProfile");
+            int32_t selected = 0;
+            for (uint32_t index = 0; index < profiles.Size(); ++index)
+            {
+                const auto profile = profiles.GetAt(index);
+                profileBox.Items().Append(box_value(profile.Name()));
+                if (profile.Guid() == _currentWindowSettings().DefaultProfile()) selected = static_cast<int32_t>(index);
+            }
+            if (profiles.Size() == 0) co_return;
+            profileBox.SelectedIndex(selected);
+            ContentDialog dialog;
+            dialog.Title(box_value(L"新建终端"));
+            dialog.Content(profileBox);
+            dialog.PrimaryButtonText(L"打开终端");
+            dialog.CloseButtonText(L"取消");
+            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
+            if (!_dockStore) co_return;
+            bool found = false;
+            for (const auto& workspace : _dockStore->Workspaces())
+            {
+                if (workspace.id == workspaceId)
+                {
+                    found = true;
+                    workspacePath = workspace.path;
+                    break;
+                }
+            }
+            if (!found) throw hresult_error(E_FAIL);
+            const auto index = profileBox.SelectedIndex();
+            if (index < 0 || static_cast<uint32_t>(index) >= profiles.Size()) co_return;
+            Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
+            args.Profile(winrt::to_hstring(profiles.GetAt(index).Guid()));
+            // 将存储使用的 Win32 命名空间路径还原为 shell 可识别的启动目录。
+            if (workspacePath.compare(0, 8, LR"(\\?\UNC\)") == 0)
+                workspacePath = LR"(\\)" + workspacePath.substr(8);
+            else if (workspacePath.compare(0, 4, LR"(\\?\)") == 0)
+                workspacePath.erase(0, 4);
+            args.StartingDirectory(hstring{ workspacePath });
+            THROW_IF_FAILED(_OpenNewTab(args));
+        }
+        catch (...)
+        {
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法打开终端，请检查原项目及终端配置");
         }
     }
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。
@@ -234,6 +301,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
         sidebar->AddAgentButton().IsEnabled(activeFound && !_dockProbeRunning);
+        sidebar->NewTerminalButton().IsEnabled(activeFound);
         if (activeFound)
         {
             for (const auto& client : _dockStore->Clients(_dockActiveWorkspace))
