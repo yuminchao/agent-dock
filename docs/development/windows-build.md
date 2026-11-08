@@ -31,6 +31,18 @@ pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
 
 ## 启动与验收
 
+### 已实测的完整 EXE 目录
+
+本次实跑确认普通命令行 Build 仅产出文件不保证可启动布局：缺少合并 `resources.pri` 和 full XAML 时，`TerminalApp.App` 激活失败 `0x80040154`，最终 abort。执行原生 `_WTPrepareUnpackagedLayoutForRun` 后，生成约11MiB的 `resources.pri`、复制完整 `Microsoft.UI.Xaml.dll` 与 `OpenConsole.exe`，开发 EXE 已建立正常窗口并响应，未开启开发者模式。
+
+可复现命令：
+
+```powershell
+pwsh -NoProfile -File tools/agent-dock/Build-Portable.ps1 -Configuration Debug -VcpkgRoot 'C:\Users\NUC\.codex\deps\agent-dock-vcpkg' -Portable
+```
+
+该命令构建输出目录内的完整运行布局，不自动启动、不部署 AppX、不修改系统默认终端。启动 `bin/x64/Debug/WindowsTerminal/WindowsTerminal.exe` 时须保留同目录全部 DLL／资源；不能单独复制 EXE。当前正常窗口的进程证据不等于按钮、会话、SSH、记忆等全部交互已验收，也不代表最终 Agent Dock 已完成。
+
 固定源码另有 unpackaged／portable 路径：`TerminalSettingsModel/FileUtils.cpp` 检测 EXE 同目录的 `.portable` 标记，`AppLogic.cpp` 也明确处理未打包资源语言设置。下面沿用的 building.md 包部署说明不能据此推断当前版本绝不支持直接 EXE；最终分发应优先验证完整产物目录的 portable 启动（DLL／PRI／资源齐全），记录真实结果后确定交付方式。不得仅复制单个 EXE 并声称可用，也不应为未验证的启动假设自动开启开发者模式。
 
 构建通过后用 Visual Studio 打开 OpenConsole.slnx，设置 CascadiaPackage 为启动项目，将 Application process 与 Background task process 设为 Native Only，再 F5 部署调试。不要直接启动裸 WindowsTerminal.exe。参考固定上游 doc/building.md；其中 2022 硬编码部署路径不适用于当前机器，不照搬。
