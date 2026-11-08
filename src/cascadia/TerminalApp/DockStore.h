@@ -18,7 +18,18 @@ namespace agent_dock
         // 返回登记项快照。
         // Returns: 工作区列表。
         std::vector<Workspace> Workspaces() const;
+        // 登记工作区的客户端，同种类返回原登记项。
+        // Args: client: 工作区存在、路径非空且 ID 全局唯一的客户端。
+        // Returns: 新建或已有客户端。
+        // Raises: std::invalid_argument 或 Windows API 错误。
+        Client AddClient(Client client);
+        // 查询指定工作区的客户端快照。
+        // Args: workspaceId: 已登记工作区 ID。
+        // Returns: 此工作区的客户端列表。
+        // Raises: std::invalid_argument: 工作区不存在。
+        std::vector<Client> Clients(const std::wstring& workspaceId) const;
     private:
+        std::vector<Client> _clients;
         std::wstring _statePath;
         std::vector<Workspace> _workspaces;
         std::vector<FILE_ID_INFO> _identities;

@@ -51,3 +51,68 @@ Workspace DockStore::AddWorkspace(const std::wstring& path, const std::wstring& 
     return workspace;
 }
 std::vector<Workspace> DockStore::Workspaces() const { return _workspaces; }
+// 校验登记请求并保持工作区内客户端种类唯一。
+// Args: client: 待登记客户端。
+// Returns: 新建或原有客户端。
+// Raises: std::invalid_argument: 工作区、种类、路径或 ID 无效。
+Client DockStore::AddClient(Client client)
+{
+    Clients(client.workspaceId);
+    switch (client.kind)
+    {
+    case AgentKind::Codex:
+    case AgentKind::ClaudeCode:
+    case AgentKind::OpenCode:
+    case AgentKind::Pi:
+    case AgentKind::Dsh:
+        break;
+    default:
+        throw std::invalid_argument("Unknown client kind");
+    }
+    if (client.executable.empty())
+    {
+        throw std::invalid_argument("Client executable must not be empty");
+    }
+    for (const auto& existing : _clients)
+    {
+        if (!client.id.empty() && existing.id == client.id &&
+            (existing.workspaceId != client.workspaceId || existing.kind != client.kind))
+        {
+            throw std::invalid_argument("Client ID already exists");
+        }
+    }
+    for (const auto& existing : _clients)
+    {
+        if (existing.workspaceId == client.workspaceId && existing.kind == client.kind)
+        {
+            return existing;
+        }
+    }
+    if (client.id.empty())
+    {
+        GUID guid{};
+        THROW_IF_FAILED(CoCreateGuid(&guid));
+        wchar_t id[39]{};
+        THROW_HR_IF(E_UNEXPECTED, StringFromGUID2(guid, id, ARRAYSIZE(id)) == 0);
+        client.id = id;
+    }
+    _clients.push_back(client);
+    return client;
+}
+std::vector<Client> DockStore::Clients(const std::wstring& workspaceId) const
+{
+    const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == workspaceId; });
+    if (workspace == _workspaces.end())
+    {
+        throw std::invalid_argument("Unknown workspace");
+    }
+    std::vector<Client> result;
+    for (const auto& client : _clients)
+    {
+        if (client.workspaceId == workspaceId)
+        {
+            result.push_back(client);
+        }
+    }
+    return result;
+}
