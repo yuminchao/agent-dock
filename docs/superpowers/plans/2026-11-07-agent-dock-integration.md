@@ -175,6 +175,8 @@ public:
 
 源码最终归集到 `E:\java\agent-dock`：先检查并保留该目录既有内容，复制完整 Git 源码树、文档、构建脚本和锁文件，排除用户凭据与开发缓存；保留版本历史或可核实的提交身份。不可把托管 worktree 的 `.git` 指针直接复制过去造成失效 checkout。最后从 E 盘目标目录执行构建并验证输出，不以仅在隔离开发目录构建成功替代交付验证。
 
+最终代码提交目标为用户明确指定的 `https://github.com/yuminchao/agent-dock.git`。先只读检查远端 refs，使用独立目标 remote，不误推 microsoft/terminal。保留原有远端内容，不 force push；推送后核对远端提交 SHA 与 E 盘源码及构建产物一致。不得把凭据、执行缓存或真实聊天／记忆数据提交到仓库。
+
 **Files:** 创建 Build-Distribution.ps1、docs/development/acceptance.md；修改上游 `src/cascadia/CascadiaPackage/` 中实际参与打包的项目与 manifest 配置，文件以固定 SHA 的构建链为准，禁止直接编辑生成产物。
 
 **Interfaces:** 打包脚本输出可重复构建的开发测试包、Rust 服务与 bridge、插件资源、许可证及版本清单；应用标识与系统 Windows Terminal 区分，不能覆盖用户现有安装与数据。
