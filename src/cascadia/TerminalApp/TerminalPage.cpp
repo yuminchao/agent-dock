@@ -6030,6 +6030,7 @@ namespace winrt::TerminalApp::implementation
             // First: stash the tab we started dragging.
             // We're going to be asked for this.
             _stashed.draggedTab = tabImpl;
+            _DockBeginDrag(e.Data(), tabBase);
 
             // Stash the offset from where we started the drag to the
             // tab's origin. We'll use that offset in the future to help
@@ -6068,6 +6069,7 @@ namespace winrt::TerminalApp::implementation
     {
         // We must mark that we can accept the drag/drop. The system will never
         // call TabStripDrop on us if we don't indicate that we're willing.
+        if (!_DockValidateDrag(e.DataView(), false)) return;
         const auto& props{ e.DataView().Properties() };
         if (props.HasKey(L"windowId") &&
             props.HasKey(L"pid") &&
@@ -6089,6 +6091,7 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_onTabStripDrop(winrt::Windows::Foundation::IInspectable /*sender*/,
                                        winrt::Windows::UI::Xaml::DragEventArgs e)
     {
+        if (!_DockValidateDrag(e.DataView(), true)) return;
         // Get the PID and make sure it is the same as ours.
         if (const auto& pidObj{ e.DataView().Properties().TryLookup(L"pid") })
         {
@@ -6137,6 +6140,16 @@ namespace winrt::TerminalApp::implementation
         }
 
         // `this` is safe to use
+        if (src == _WindowProperties.WindowId())
+        {
+            uint32_t from{};
+            if (_stashed.draggedTab && _tabs.IndexOf(*_stashed.draggedTab, from))
+            {
+                _DockMoveTab(from, index < 0 ? gsl::narrow_cast<int32_t>(_tabs.Size() - 1) : index);
+                _stashed.draggedTab = nullptr;
+            }
+            return;
+        }
         const auto request = winrt::make_self<RequestReceiveContentArgs>(src, _WindowProperties.WindowId(), index);
 
         // This will go up to the monarch, who will then dispatch the request
@@ -6159,8 +6172,10 @@ namespace winrt::TerminalApp::implementation
         {
             return;
         }
-        if (!_stashed.draggedTab)
+        uint32_t sourceIndex{};
+        if (!_tabDragDropEnabled() || !_stashed.draggedTab || !_tabs.IndexOf(*_stashed.draggedTab, sourceIndex))
         {
+            _stashed.draggedTab = nullptr;
             return;
         }
 

@@ -1008,7 +1008,7 @@ namespace winrt::TerminalApp::implementation
     // - eventArgs: the event's constituent arguments
     void TerminalPage::_OnTabItemsChanged(const IInspectable& /*sender*/, const Windows::Foundation::Collections::IVectorChangedEventArgs& eventArgs)
     {
-        if (_rearranging)
+        if (_rearranging && !_dockMovingTab)
         {
             if (eventArgs.CollectionChange() == Windows::Foundation::Collections::CollectionChange::ItemRemoved)
             {
@@ -1236,6 +1236,7 @@ namespace winrt::TerminalApp::implementation
             _tabView.TabItems().RemoveAt(currentTabIndex);
             _tabView.TabItems().InsertAt(newTabIndex, tabViewItem);
             _tabView.SelectedItem(tabViewItem);
+            _QueueDockRefresh();
 
             if (auto autoPeer = Automation::Peers::FrameworkElementAutomationPeer::FromElement(*this))
             {
@@ -1286,6 +1287,11 @@ namespace winrt::TerminalApp::implementation
 
         from = std::nullopt;
         to = std::nullopt;
+        _QueueDockRefresh();
+        // 原生控件可能紧接着派发 TabDroppedOutside；延后清理以保留该事件的暂存标签。
+        Dispatcher().RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak = get_weak()] {
+            if (const auto self = weak.get()) self->_DockCompleteDrag();
+        });
     }
 
     void TerminalPage::_DismissTabContextMenus()

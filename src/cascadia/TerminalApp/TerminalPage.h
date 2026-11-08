@@ -290,6 +290,18 @@ namespace winrt::TerminalApp::implementation
         // 撤销标题订阅。Args: tab: 指定标签或空值。Returns: 无。Raises: 不抛出。
         void _DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab = nullptr) noexcept;
         void _DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept;
+        // 注册本进程拖动凭证。Args: data: 数据包；tab: 活标签。Returns: 无。Raises: WinRT 错误。
+        void _DockBeginDrag(const Windows::ApplicationModel::DataTransfer::DataPackage& data, const winrt::TerminalApp::Tab& tab);
+        // 验证凭证。Args: data: 数据视图；request: 消费凭证。Returns: 来源窗口或空。Raises: 不抛出。
+        std::optional<uint64_t> _DockValidateDrag(const Windows::ApplicationModel::DataTransfer::DataPackageView& data, bool request) noexcept;
+        // 清理拖动暂存。Args: 无。Returns: 无。Raises: 不抛出。
+        void _DockCompleteDrag() noexcept;
+        // 注册放置目标。Args: target: 元素；tab: 插入位置或空。Returns: 无。Raises: WinRT 错误。
+        void _DockDropTarget(const Windows::UI::Xaml::FrameworkElement& target, const winrt::TerminalApp::Tab& tab = nullptr);
+        // 执行自定义放置重排，隔离原生拖动的延迟模型更新。
+        // Args: from: 当前序号；to: 目标序号。Returns: 无。Raises: WinRT 错误。
+        void _DockMoveTab(uint32_t from, int32_t to);
+        bool _dockMovingTab{ false };
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。

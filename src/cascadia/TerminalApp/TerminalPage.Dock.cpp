@@ -1,12 +1,25 @@
 #include "pch.h"
 #include "TerminalPage.h"
 #include "DockSidebar.h"
+#include "Remoting.h"
 #include "DockClientProbe.h"
 #include <filesystem>
 #include <shlobj.h>
+#include <mutex>
+#include <map>
 
 namespace winrt::TerminalApp::implementation
 {
+    namespace
+    {
+        struct DockDragTicket
+        {
+            winrt::guid token;
+            bool requested{ false };
+        };
+        std::mutex dockDragMutex;
+        std::map<uint64_t, DockDragTicket> dockDragTickets;
+    }
     // 加载用户登记并连接弱引用事件；加载错误仅显示，不保存覆盖原文件。
     // Raises: XAML 初始化错误。
     void TerminalPage::_InitializeDock()
@@ -35,6 +48,7 @@ namespace winrt::TerminalApp::implementation
                 self->_DockWorkspaceSelectionChanged();
             }
         });
+        _DockDropTarget(sidebar->AgentTree());
         sidebar->AgentTree().ItemInvoked([weak = get_weak()](auto&&, auto&& args) {
             if (const auto self = weak.get())
                 self->_DockSessionInvoked(args.InvokedItem().template try_as<Microsoft::UI::Xaml::Controls::TreeViewNode>());
@@ -458,10 +472,30 @@ namespace winrt::TerminalApp::implementation
         sidebar->NewTerminalButton().IsEnabled(activeFound);
         if (activeFound)
         {
+            auto orderedSessions = _dockStore->Sessions(_dockActiveWorkspace);
+            // 仅交换活会话占用的槽位，历史位置与持久身份保持稳定。
+            std::vector<size_t> liveSlots;
+            std::vector<std::pair<uint32_t, size_t>> liveOrder;
+            for (size_t i = 0; i < orderedSessions.size(); ++i)
+            {
+                for (const auto& binding : _dockTabs)
+                {
+                    uint32_t index{};
+                    if (binding.first == orderedSessions[i].id && _tabs.IndexOf(binding.second, index))
+                    {
+                        liveSlots.push_back(i);
+                        liveOrder.emplace_back(index, i);
+                        break;
+                    }
+                }
+            }
+            std::sort(liveOrder.begin(), liveOrder.end());
+            const auto originalSessions = orderedSessions;
+            for (size_t i = 0; i < liveSlots.size(); ++i) orderedSessions[liveSlots[i]] = originalSessions[liveOrder[i].second];
             Microsoft::UI::Xaml::Controls::TreeViewNode terminals;
             terminals.Content(box_value(L"终端"));
             terminals.IsExpanded(true);
-            for (const auto& session : _dockStore->Sessions(_dockActiveWorkspace))
+            for (const auto& session : orderedSessions)
             {
                 if (session.archived || !session.clientId.empty()) continue;
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
@@ -500,7 +534,7 @@ namespace winrt::TerminalApp::implementation
                 header.Children().Append(add);
                 node.Content(header);
                 node.IsExpanded(true);
-                for (const auto& session : _dockStore->Sessions(_dockActiveWorkspace))
+                for (const auto& session : orderedSessions)
                 {
                     if (session.archived || session.clientId != client.id) continue;
                     Microsoft::UI::Xaml::Controls::TreeViewNode child;
@@ -599,6 +633,139 @@ namespace winrt::TerminalApp::implementation
         catch (...) { LOG_CAUGHT_EXCEPTION(); }
     }
 
+    // 为原生传输协议补充只在本进程登记的随机凭证。
+    // Args: data: 拖动数据；tab: 本窗口标签。Returns: 无。Raises: WinRT 错误。
+    void TerminalPage::_DockBeginDrag(const Windows::ApplicationModel::DataTransfer::DataPackage& data, const winrt::TerminalApp::Tab& tab)
+    {
+        GUID token{};
+        check_hresult(CoCreateGuid(&token));
+        const auto id = _WindowProperties.WindowId();
+        {
+            std::lock_guard lock{ dockDragMutex };
+            dockDragTickets.insert_or_assign(id, DockDragTicket{ winrt::guid{ token } });
+        }
+        _stashed.draggedTab = _GetTabImpl(tab);
+        data.Properties().Insert(L"windowId", box_value(id));
+        data.Properties().Insert(L"pid", box_value<uint32_t>(GetCurrentProcessId()));
+        data.Properties().Insert(L"agentDockDrag", box_value(winrt::guid{ token }));
+        data.RequestedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+    }
+
+    // 验证活跃随机凭证，拒绝外进程、伪造类型和已消费的数据包。
+    // Args: data: 数据视图；request: 消费凭证。Returns: 来源窗口或空。Raises: 不抛出。
+    std::optional<uint64_t> TerminalPage::_DockValidateDrag(const Windows::ApplicationModel::DataTransfer::DataPackageView& data, bool request) noexcept
+    {
+        try
+        {
+            if (!_tabDragDropEnabled()) return std::nullopt;
+            const auto props = data.Properties();
+            if (unbox_value<uint32_t>(props.Lookup(L"pid")) != GetCurrentProcessId()) return std::nullopt;
+            const auto source = unbox_value<uint64_t>(props.Lookup(L"windowId"));
+            const auto token = unbox_value<winrt::guid>(props.Lookup(L"agentDockDrag"));
+            std::lock_guard lock{ dockDragMutex };
+            const auto found = dockDragTickets.find(source);
+            if (found == dockDragTickets.end() || found->second.token != token || found->second.requested) return std::nullopt;
+            if (request) found->second.requested = true;
+            return source;
+        }
+        catch (...) { return std::nullopt; }
+    }
+
+    // 完成侧栏拖动；异步接收请求由原生发送流程释放暂存标签。
+    // Args: 无。Returns: 无。Raises: 不抛出。
+    void TerminalPage::_DockCompleteDrag() noexcept
+    {
+        try
+        {
+            bool requested = false;
+            {
+                std::lock_guard lock{ dockDragMutex };
+                const auto found = dockDragTickets.find(_WindowProperties.WindowId());
+                if (found != dockDragTickets.end())
+                {
+                    requested = found->second.requested;
+                    dockDragTickets.erase(found);
+                }
+            }
+            if (!requested) _stashed.draggedTab = nullptr;
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
+    }
+
+    // 自定义放置同时更新两个标签集合，不再留下原生完成事件的待处理重排。
+    // Args: from: 当前序号；to: 目标序号。Returns: 无。Raises: WinRT 错误。
+    void TerminalPage::_DockMoveTab(uint32_t from, int32_t to)
+    {
+        const auto wasRearranging = _rearranging;
+        const auto wasMoving = _dockMovingTab;
+        const auto tab = _tabs.GetAt(from);
+        {
+            _rearranging = true;
+            _dockMovingTab = true;
+            const auto cleanup = wil::scope_exit([&] {
+                _rearranging = wasRearranging;
+                _dockMovingTab = wasMoving;
+                _rearrangeFrom = std::nullopt;
+                _rearrangeTo = std::nullopt;
+            });
+            _TryMoveTab(from, to);
+            // 原地放置也必须同步选中项；原生移动帮助方法在序号不变时不设置选择。
+            _tabView.SelectedItem(tab.TabViewItem());
+        }
+        // 集合修改期间抑制选择回调，两个集合一致后再更新内容与焦点。
+        _UpdatedSelectedTab(tab);
+    }
+
+    // 接收侧栏放置，仅改变原生标签序号或调用原生跨窗口内容迁移。
+    // Args: target: 放置元素；tab: 目标标签或末尾。Returns: 无。Raises: WinRT 错误。
+    void TerminalPage::_DockDropTarget(const Windows::UI::Xaml::FrameworkElement& target, const winrt::TerminalApp::Tab& tab)
+    {
+        target.AllowDrop(true);
+        target.DragOver([weak = get_weak()](auto&&, const Windows::UI::Xaml::DragEventArgs& args) {
+            if (const auto self = weak.get())
+            {
+                if (self->_DockValidateDrag(args.DataView(), false))
+                {
+                    args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+                    args.Handled(true);
+                }
+            }
+        });
+        target.Drop([weak = get_weak(), weakTab = tab ? make_weak(tab) : winrt::weak_ref<winrt::TerminalApp::Tab>{}, hasTab = !!tab](auto&&, const Windows::UI::Xaml::DragEventArgs& args) {
+            try
+            {
+                const auto self = weak.get();
+                if (!self) return;
+                uint32_t index = self->_tabs.Size();
+                if (hasTab)
+                {
+                    const auto live = weakTab.get();
+                    if (!live || !self->_tabs.IndexOf(live, index)) return;
+                }
+                const auto source = self->_DockValidateDrag(args.DataView(), false);
+                if (!source) return;
+                if (*source == self->_WindowProperties.WindowId())
+                {
+                    uint32_t from{};
+                    if (!self->_stashed.draggedTab || !self->_tabs.IndexOf(*self->_stashed.draggedTab, from)) return;
+                    if (!self->_DockValidateDrag(args.DataView(), true)) return;
+                    self->_DockMoveTab(from, gsl::narrow_cast<int32_t>(index));
+                    self->_stashed.draggedTab = nullptr;
+                    self->_QueueDockRefresh();
+                }
+                else
+                {
+                    if (!self->_DockValidateDrag(args.DataView(), true)) return;
+                    const auto request = winrt::make_self<RequestReceiveContentArgs>(*source, self->_WindowProperties.WindowId(), index);
+                    self->RequestReceiveContent.raise(*self, *request);
+                }
+                args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+                args.Handled(true);
+            }
+            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+        });
+    }
+
     // 标签仅持有原生 Tab 的弱引用，菜单继续调用既有关闭、复制和移动动作。
     // Args: title: 显示名称；tab: 活标签或历史记录的空引用。
     // Returns: 带可访问名称的菜单锚点。
@@ -611,6 +778,30 @@ namespace winrt::TerminalApp::implementation
         Windows::UI::Xaml::Automation::AutomationProperties::SetName(label, displayTitle);
         if (tab)
         {
+            label.CanDrag(true);
+            _DockDropTarget(label, tab);
+            label.DragStarting([weak = get_weak(), weakTab = make_weak(tab)](auto&&, const Windows::UI::Xaml::DragStartingEventArgs& args) {
+                try
+                {
+                    if (const auto self = weak.get())
+                    {
+                        if (const auto live = weakTab.get())
+                        {
+                            uint32_t index{};
+                            if (self->_tabDragDropEnabled() && self->_tabs.IndexOf(live, index))
+                            {
+                                self->_DockBeginDrag(args.Data(), live);
+                                return;
+                            }
+                        }
+                    }
+                }
+                catch (...) { LOG_CAUGHT_EXCEPTION(); }
+                args.Cancel(true);
+            });
+            label.DropCompleted([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get()) self->_DockCompleteDrag();
+            });
             const auto token = tab.PropertyChanged([weakLabel = make_weak(label), weakTab = make_weak(tab)](auto&&, const Windows::UI::Xaml::Data::PropertyChangedEventArgs& args) {
                 try
                 {
