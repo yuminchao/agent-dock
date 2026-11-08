@@ -216,6 +216,7 @@ namespace winrt::TerminalApp::implementation
         // This kicks off TabView::SelectionChanged, in response to which
         // we'll attach the terminal's Xaml control to the Xaml root.
         _tabView.SelectedItem(tabViewItem);
+        _QueueDockRefresh();
     }
 
     // Method Description:
@@ -505,7 +506,11 @@ namespace winrt::TerminalApp::implementation
         // We use _removing flag to suppress _OnTabSelectionChanged events
         // that might get triggered while removing
         _removing = true;
-        auto unsetRemoving = wil::scope_exit([&]() noexcept { _removing = false; });
+        auto unsetRemoving = wil::scope_exit([&]() noexcept {
+            _removing = false;
+            // 移除状态恢复后排队刷新，避免树节点重建重入关闭事件。
+            _QueueDockRefresh();
+        });
 
         const auto focusedTabIndex{ _GetFocusedTabIndex() };
 

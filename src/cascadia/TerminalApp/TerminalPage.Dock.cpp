@@ -418,6 +418,7 @@ namespace winrt::TerminalApp::implementation
         list.Items().Clear();
         sidebar->AgentTree().RootNodes().Clear();
         _dockSessionNodes.clear();
+        _dockNativeNodes.clear();
         const auto workspaces = _dockStore->Workspaces();
         if (_dockActiveWorkspace.empty() && !workspaces.empty())
         {
@@ -449,7 +450,9 @@ namespace winrt::TerminalApp::implementation
             {
                 if (session.archived || !session.clientId.empty()) continue;
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
-                node.Content(box_value(hstring{ session.name }));
+                winrt::TerminalApp::Tab live{nullptr};
+                for (const auto& binding : _dockTabs) if (binding.first == session.id) live = binding.second;
+                node.Content(_DockTabLabel(hstring{session.name}, live));
                 terminals.Children().Append(node);
                 _dockSessionNodes.emplace_back(node, session.id);
             }
@@ -486,19 +489,80 @@ namespace winrt::TerminalApp::implementation
                 {
                     if (session.archived || session.clientId != client.id) continue;
                     Microsoft::UI::Xaml::Controls::TreeViewNode child;
-                    child.Content(box_value(hstring{ session.name }));
+                    winrt::TerminalApp::Tab live{nullptr};
+                    for (const auto& binding : _dockTabs) if (binding.first == session.id) live = binding.second;
+                    child.Content(_DockTabLabel(hstring{session.name}, live));
                     node.Children().Append(child);
                     _dockSessionNodes.emplace_back(child, session.id);
                 }
                 sidebar->AgentTree().RootNodes().Append(node);
             }
         }
+        Microsoft::UI::Xaml::Controls::TreeViewNode others;
+        others.Content(box_value(L"其他终端"));
+        others.IsExpanded(true);
+        for (const auto& tab : _tabs)
+        {
+            if (std::any_of(_dockTabs.begin(), _dockTabs.end(), [&](const auto& entry) { return entry.second == tab; })) continue;
+            Microsoft::UI::Xaml::Controls::TreeViewNode node;
+            node.Content(_DockTabLabel(tab.Title(), tab));
+            others.Children().Append(node);
+            _dockNativeNodes.emplace_back(node, tab);
+        }
+        if (others.Children().Size()) sidebar->AgentTree().RootNodes().Append(others);
+    }
+
+    // 排队刷新失败仅记录日志，不能从关闭清理器抛出异常。
+    // Raises: 不抛出；调度和视图错误不阻断原生标签操作。
+    void TerminalPage::_QueueDockRefresh() noexcept
+    {
+        try
+        {
+            Dispatcher().RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak = get_weak()] {
+                try { if (const auto self = weak.get()) self->_RefreshDock(); }
+                catch (...) { LOG_CAUGHT_EXCEPTION(); }
+            });
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
+    }
+
+    // 标签仅持有原生 Tab 的弱引用，菜单继续调用既有关闭、复制和移动动作。
+    // Args: title: 显示名称；tab: 活标签或历史记录的空引用。
+    // Returns: 带可访问名称的菜单锚点。
+    // Raises: Windows Runtime 或资源分配错误。
+    Windows::UI::Xaml::FrameworkElement TerminalPage::_DockTabLabel(const hstring& title, const winrt::TerminalApp::Tab& tab)
+    {
+        Windows::UI::Xaml::Controls::TextBlock label;
+        label.Text(title);
+        Windows::UI::Xaml::Automation::AutomationProperties::SetName(label, title);
+        if (tab)
+        {
+            label.RightTapped([weak = get_weak(), weakTab = make_weak(tab)](auto&& sender, auto&& args) {
+                if (const auto self = weak.get())
+                {
+                    if (const auto live = weakTab.get())
+                    {
+                        uint32_t index{};
+                        if (self->_tabs.IndexOf(live, index))
+                        {
+                            if (const auto menu = live.TabViewItem().ContextFlyout())
+                            {
+                                menu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
+                                args.Handled(true);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+        return label;
     }
 
     // 释放运行时强引用，不修改关闭或迁移标签的持久状态。
     // Args: tab: 原生流程正在移除的标签。
     void TerminalPage::_DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept
     {
+        std::erase_if(_dockNativeNodes, [&](const auto& entry) { return entry.second == tab; });
         std::erase_if(_dockTabs, [&](const auto& entry) { return get_abi(entry.second) == get_abi(tab); });
     }
 
@@ -506,6 +570,16 @@ namespace winrt::TerminalApp::implementation
     // Args: node: 用户调用的树节点。
     void TerminalPage::_DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node)
     {
+        if (_dockRefreshing) return;
+        for (const auto& entry : _dockNativeNodes)
+        {
+            uint32_t index{};
+            if (entry.first == node && _tabs.IndexOf(entry.second, index))
+            {
+                FocusTab(entry.second);
+                return;
+            }
+        }
         for (const auto& entry : _dockSessionNodes)
         {
             if (entry.first != node) continue;
