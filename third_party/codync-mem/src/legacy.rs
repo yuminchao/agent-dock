@@ -49,10 +49,15 @@ pub fn entries(conn: &Connection) -> store::Result<Option<Vec<Entry>>> {
 }
 
 /// After the entries moved: old dream runs keep the lines they added and took out, then the entries' tables go.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn finish(conn: &Connection) -> store::Result<()> {
     conn.execute_batch(
-        "INSERT INTO memory_dream_lines (dream, change, text)
-            SELECT c.dream, CASE c.change WHEN 'added' THEN 'added' ELSE 'removed' END, e.text
+        "INSERT INTO memory_dream_lines (dream, change, text, isvalid, ctime, mtime)
+            SELECT c.dream, CASE c.change WHEN 'added' THEN 'added' ELSE 'removed' END, e.text, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER)
             FROM memory_dream_changes c JOIN memory_entries e ON e.id = c.entry ORDER BY c.rowid;
          DROP TABLE memory_dream_changes;
          DROP TABLE memory_entries;",

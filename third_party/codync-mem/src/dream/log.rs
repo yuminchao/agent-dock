@@ -39,24 +39,39 @@ pub struct Change {
 }
 
 /// Starts logging a run of `bot`'s dreaming.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn begin(conn: &Connection, bot: &str, now: i64) -> store::Result<i64> {
-    conn.execute("INSERT INTO memory_dreams (bot, at) VALUES (?1, ?2)", params![bot, now])?;
+    conn.execute("INSERT INTO memory_dreams (bot, at, isvalid, ctime, mtime) VALUES (?1, ?2, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))", params![bot, now])?;
     Ok(conn.last_insert_rowid())
 }
 
 /// Logs a line the run added to a `MEMORY.md` (`added`) or took out of one.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn record_line(conn: &Connection, dream: i64, added: bool, text: &str) -> store::Result<()> {
     let change = if added { "added" } else { "removed" };
     conn.execute(
-        "INSERT INTO memory_dream_lines (dream, change, text) VALUES (?1, ?2, ?3)",
+        "INSERT INTO memory_dream_lines (dream, change, text, isvalid, ctime, mtime) VALUES (?1, ?2, ?3, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
         params![dream, change, text],
     )?;
     Ok(())
 }
 
 /// Logs a file version the run wrote.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn record_file(conn: &Connection, dream: i64, version: i64) -> store::Result<()> {
-    conn.execute("INSERT INTO memory_dream_files (dream, version) VALUES (?1, ?2)", params![dream, version])?;
+    conn.execute("INSERT INTO memory_dream_files (dream, version, isvalid, ctime, mtime) VALUES (?1, ?2, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))", params![dream, version])?;
     Ok(())
 }
 

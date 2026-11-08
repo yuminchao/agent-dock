@@ -77,10 +77,15 @@ pub fn facts_of(conn: &Connection, bot: Option<&str>) -> Result<Vec<Fact>> {
 }
 
 /// Says who wrote a fact of a layer's `MEMORY.md`, and when, over what the change that brought it in recorded.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn set_origin(conn: &Connection, bot: Option<&str>, fact: &Fact) -> Result<()> {
     conn.execute(
-        "INSERT INTO memory_facts (bot, fingerprint, author, author_bot, message, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT (bot, fingerprint) DO UPDATE SET author = ?3, author_bot = ?4, message = ?5, at = ?6",
+        "INSERT INTO memory_facts (bot, fingerprint, author, author_bot, message, at, isvalid, ctime, mtime) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+         ON CONFLICT (bot, fingerprint) DO UPDATE SET mtime = CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), author = ?3, author_bot = ?4, message = ?5, at = ?6",
         params![key(bot), fingerprint(&fact.text), author_name(fact.author), fact.author_bot, fact.message, fact.at],
     )?;
     Ok(())
@@ -88,6 +93,11 @@ pub fn set_origin(conn: &Connection, bot: Option<&str>, fact: &Fact) -> Result<(
 
 /// Before a change to `MEMORY.md` is recorded: the facts it adds are the change's writer's, and the ones it removes
 /// are no one's.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub(super) fn track(conn: &Connection, change: &Change<'_>, now: i64) -> Result<()> {
     let before = current(conn, change.bot, MAIN)?.unwrap_or_default();
     let before: HashSet<String> = facts(&before).into_iter().map(fingerprint).collect();
@@ -97,8 +107,8 @@ pub(super) fn track(conn: &Connection, change: &Change<'_>, now: i64) -> Result<
     }
     for new in after.difference(&before) {
         conn.execute(
-            "INSERT OR IGNORE INTO memory_facts (bot, fingerprint, author, author_bot, message, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT OR IGNORE INTO memory_facts (bot, fingerprint, author, author_bot, message, at, isvalid, ctime, mtime)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
             params![key(change.bot), new, author_name(change.author), change.author_bot, change.message, now],
         )?;
     }

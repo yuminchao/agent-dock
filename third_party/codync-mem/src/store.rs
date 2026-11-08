@@ -79,10 +79,15 @@ pub fn spent(conn: &Connection, bot: &str, message: &str) -> Result<bool> {
 }
 
 /// Leaves marks in a layer: tombstones, or notes dreaming keeps for itself.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub(crate) fn mark(conn: &Connection, bot: Option<&str>, marks: impl Iterator<Item = String>) -> Result<()> {
     for mark in marks {
         conn.execute(
-            "INSERT OR IGNORE INTO memory_tombstones (scope, hash) VALUES (?1, ?2)",
+            "INSERT OR IGNORE INTO memory_tombstones (scope, hash, isvalid, ctime, mtime) VALUES (?1, ?2, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
             params![scope(bot), mark],
         )?;
     }

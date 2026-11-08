@@ -228,14 +228,19 @@ pub fn layer(conn: &Connection, bot: Option<&str>) -> Result<Vec<File>> {
 }
 
 /// Records a change as the file's newest version; for `MEMORY.md`, also who wrote the facts it adds.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn record(conn: &Connection, change: &Change<'_>, now: i64, rev: i64) -> Result<Version> {
     if change.name == MAIN {
         facts::track(conn, change, now)?;
     }
     let bot = key(change.bot);
     conn.execute(
-        "INSERT INTO memory_file_versions (bot, name, content, author, author_bot, cause, at, rev)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO memory_file_versions (bot, name, content, author, author_bot, cause, at, rev, isvalid, ctime, mtime)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))",
         params![
             bot,
             change.name,
@@ -251,9 +256,9 @@ pub fn record(conn: &Connection, change: &Change<'_>, now: i64, rev: i64) -> Res
     let content = change.content.unwrap_or_default();
     let digest = change.content.map(hash).unwrap_or_default();
     conn.execute(
-        "INSERT INTO memory_files (bot, name, hash, size, mtime, description, tokens, version, updated_at, rev)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
-         ON CONFLICT (bot, name) DO UPDATE SET hash = ?3, size = ?4, mtime = ?5, description = ?6, tokens = ?7,
+        "INSERT INTO memory_files (bot, name, hash, size, observed_mtime, description, tokens, version, updated_at, rev, isvalid, ctime, mtime)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER))
+         ON CONFLICT (bot, name) DO UPDATE SET mtime = CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), hash = ?3, size = ?4, observed_mtime = ?5, description = ?6, tokens = ?7,
              version = ?8, updated_at = ?9, rev = ?10",
         params![
             bot,
@@ -272,9 +277,14 @@ pub fn record(conn: &Connection, change: &Change<'_>, now: i64, rev: i64) -> Res
 }
 
 /// The file on disk has new times or size but the same content.
+/// 显式记录真实 UTC 毫秒管理时间；已有记录的创建时间保持不变。
+///
+/// Args: conn: SQLite 连接；其余参数为原业务记录及来源，不用作管理时间。
+/// Returns: 写入的业务结果。
+/// Raises: 数据库写入失败时返回 SQLite 错误。
 pub fn observed(conn: &Connection, bot: Option<&str>, name: &str, mtime: i64, size: u64) -> Result<()> {
     conn.execute(
-        "UPDATE memory_files SET mtime = ?3, size = ?4 WHERE bot = ?1 AND name = ?2",
+        "UPDATE memory_files SET mtime = CAST(strftime('%s','now') AS INTEGER)*1000 + CAST(substr(strftime('%f','now'),4,3) AS INTEGER), observed_mtime = ?3, size = ?4 WHERE bot = ?1 AND name = ?2",
         params![key(bot), name, mtime, i64::try_from(size).unwrap_or(i64::MAX)],
     )?;
     Ok(())
@@ -385,7 +395,7 @@ fn layer_of(key: String) -> Option<String> {
 }
 
 const SELECT: &str =
-    "SELECT bot, name, hash, size, mtime, description, tokens, version, updated_at, rev FROM memory_files";
+    "SELECT bot, name, hash, size, observed_mtime, description, tokens, version, updated_at, rev FROM memory_files";
 
 fn file(row: &Row<'_>) -> rusqlite::Result<File> {
     let hash: String = row.get(2)?;
