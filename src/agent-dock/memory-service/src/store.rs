@@ -24,6 +24,7 @@ pub struct Document {
 pub struct Store {
     root: PathBuf,
     conn: Connection,
+    budget_failure: Option<crate::opening::BudgetFailure>,
     _root_guards: Vec<File>,
     _db_guards: Vec<File>,
 }
@@ -141,6 +142,9 @@ pub(crate) fn disk(path: &Path) -> Result<Option<String>> {
             }
             let mut f = open_regular(path, false, false, false)?;
             let mut text = String::new();
+            if f.metadata().map_err(err)?.len() > 1048576 {
+                return Err(MemoryError::InvalidDocument);
+            }
             f.read_to_string(&mut text).map_err(err)?;
             Ok(Some(text))
         }
@@ -191,6 +195,7 @@ impl Store {
         Ok(Self {
             root,
             conn,
+            budget_failure: None,
             _root_guards: _g,
             _db_guards: db_guards,
         })
@@ -380,8 +385,47 @@ impl Store {
         source: Option<&str>,
     ) -> Result<Document> {
         let _l = lock(&self.root)?;
+        self.change_locked(ctx, scope, name, expected, content, cause, source)
+    }
+    /// 在已持有写锁时提交，避免 ADR 分配后重复获取锁。
+    /// Args: 参数同 change。
+    /// Returns: 已提交文档。
+    /// Raises: 校验、权限或持久化错误。
+    #[allow(clippy::too_many_arguments)]
+    fn change_locked(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        content: Option<&str>,
+        cause: Cause,
+        source: Option<&str>,
+    ) -> Result<Document> {
         reconcile::recover(&self.root, &self.conn)?;
         let (bot, directory, path, _guards) = self.target(ctx, &scope, name)?;
+        if name.starts_with("adr/") {
+            let number = adr_number(name)?;
+            let (_, base) = scope.resolve(ctx)?;
+            let _g = guard(&self.root, &format!("{base}/adr"))?;
+            let mut names = Vec::new();
+            inventory(&self.root.join(base).join("adr"), "adr/", &mut names)?;
+            // 历史编号与名称绑定，即使正文已删除，也不能换 slug 重新使用。
+            let mut statement = self.conn.prepare(
+                "SELECT DISTINCT name FROM memory_file_versions WHERE bot IS ?1 AND name LIKE 'adr/%'"
+            ).map_err(err)?;
+            let historical = statement
+                .query_map([bot.as_deref()], |r| r.get::<_, String>(0))
+                .map_err(err)?;
+            for other in historical {
+                names.push(other.map_err(err)?);
+            }
+            for other in names {
+                if other != name && adr_number(&other)? == number {
+                    return Err(MemoryError::Conflict);
+                }
+            }
+        }
         let before = self.observe(bot.as_deref(), name, &path)?;
         if before.version != expected {
             return Err(MemoryError::Conflict);
@@ -401,6 +445,29 @@ impl Store {
                 let blocked:bool=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))",params![bot.as_deref().unwrap_or(""),fingerprint(fact),source.unwrap_or("")],|r|r.get(0)).map_err(err)?;
                 if blocked {
                     return Err(MemoryError::Forbidden);
+                }
+            }
+        }
+        self.budget_failure = None;
+        if let Some(text) = content {
+            if let Some(failure) = crate::opening::measure(&scope, name, text) {
+                self.budget_failure = Some(failure);
+                return Err(MemoryError::OverBudget);
+            }
+            let metadata = crate::opening::metadata(text)?;
+            if name.starts_with("adr/") {
+                let state = metadata
+                    .get("status")
+                    .map(String::as_str)
+                    .unwrap_or("proposed");
+                if !["proposed", "accepted", "deprecated", "superseded"].contains(&state) {
+                    return Err(MemoryError::InvalidDocument);
+                }
+                if ctx.actor != Actor::User && state != "proposed" {
+                    return Err(MemoryError::Forbidden);
+                }
+                if state == "superseded" && !metadata.contains_key("replacement") {
+                    return Err(MemoryError::InvalidDocument);
                 }
             }
         }
@@ -654,4 +721,164 @@ pub(crate) fn open_regular(
     let file = options.open(path).map_err(err)?;
     check_regular(&file)?;
     Ok(file)
+}
+impl Store {
+    /// 读取最近一次超预算测量及完整未提交草稿。
+    /// Args: 无。
+    /// Returns: 最近失败信息。
+    /// Raises: 无。
+    pub fn budget_failure(&self) -> Option<&crate::opening::BudgetFailure> {
+        self.budget_failure.as_ref()
+    }
+    /// 正式主题写入入口，强制 description；write 仅供旧文件迁移兼容。
+    /// Args: ctx/scope/name/expected/content: 同 write。
+    /// Returns: 新版本。
+    /// Raises: InvalidDocument、OverBudget 或事务错误。
+    pub fn write_note(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        content: &str,
+    ) -> Result<Document> {
+        crate::opening::description(name, content)?;
+        self.write(ctx, scope, name, expected, content)
+    }
+    /// 在单写者锁内核对磁盘并生成完整索引，无上游二十条限制。
+    /// Args: ctx: 连接身份。
+    /// Returns: 只含摘要和主题描述的开场信息。
+    /// Raises: 缺 description 或超限时暂停开场，不修改正文。
+    pub(crate) fn opening_snapshot(&mut self, ctx: &Context) -> Result<crate::opening::Opening> {
+        let _l = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        let mut result = crate::opening::Opening {
+            personal_summary: String::new(),
+            project_summary: String::new(),
+            notes: Vec::new(),
+        };
+        for scope in [Scope::Personal, Scope::Project(ctx.workspace_id.clone())] {
+            let (_, dir) = scope.resolve(ctx)?;
+            let _g = guard(&self.root, &dir)?;
+            let mut names = Vec::new();
+            inventory(&self.root.join(&dir), "", &mut names)?;
+            names.sort();
+            for name in names {
+                let (bot, _, path, _g) = self.target(ctx, &scope, &name)?;
+                let doc = self.observe(bot.as_deref(), &name, &path)?;
+                if let Some(mut failure) = crate::opening::measure(&scope, &name, &doc.content) {
+                    failure.draft = None;
+                    self.budget_failure = Some(failure);
+                    return Err(MemoryError::OverBudget);
+                }
+                if name == "MEMORY.md" {
+                    if scope == Scope::Personal {
+                        result.personal_summary = doc.content
+                    } else {
+                        result.project_summary = doc.content
+                    }
+                } else {
+                    let description = crate::opening::description(&name, &doc.content)?;
+                    result.notes.push(crate::opening::NoteIndex {
+                        scope: scope.clone(),
+                        name,
+                        description,
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+}
+/// 递归枚举合法 Markdown 文件；拒绝重解析目录，忽略非 Markdown 管理文件。
+/// Args: path: 已固定目录；prefix: 相对前缀；names: 输出集合。
+/// Returns: 完整名称集合。
+/// Raises: 路径或存储错误。
+fn inventory(path: &Path, prefix: &str, names: &mut Vec<String>) -> Result<()> {
+    let _g = open_dir(path)?;
+    for entry in fs::read_dir(path).map_err(err)? {
+        let entry = entry.map_err(err)?;
+        let part = entry.file_name().into_string().map_err(err)?;
+        let name = format!("{prefix}{part}");
+        let m = fs::symlink_metadata(entry.path()).map_err(err)?;
+        if m.is_dir() {
+            if prefix.matches('/').count() > 32 {
+                return Err(MemoryError::InvalidPath);
+            }
+            inventory(&entry.path(), &format!("{name}/"), names)?;
+        } else if name.ends_with(".md") {
+            if !valid_name(&name) {
+                return Err(MemoryError::InvalidPath);
+            }
+            names.push(name);
+        }
+    }
+    Ok(())
+}
+/// 校验 ADR ASCII 编号及 slug。
+/// Args: name: ADR 文件名。
+/// Returns: 正整数编号。
+/// Raises: InvalidPath。
+fn adr_number(name: &str) -> Result<u32> {
+    let file = name
+        .strip_prefix("adr/")
+        .and_then(|s| s.strip_suffix(".md"))
+        .ok_or(MemoryError::InvalidPath)?;
+    let (number, slug) = file.split_once('-').ok_or(MemoryError::InvalidPath)?;
+    if slug.is_empty()
+        || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || !number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return Err(MemoryError::InvalidPath);
+    }
+    number
+        .parse::<u32>()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(MemoryError::InvalidPath)
+}
+impl Store {
+    /// 在同一写锁内分配未使用编号并创建提议 ADR，不复用历史删除编号。
+    /// Args: ctx: 绑定身份；scope: 作用域；slug: ASCII 名称；title: 中文标题。
+    /// Returns: 分配的文件名和新文档。
+    /// Raises: InvalidPath、Conflict、OverBudget 或存储错误。
+    pub fn create_adr(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        slug: &str,
+        title: &str,
+    ) -> Result<(String, Document)> {
+        if slug.is_empty() || !slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+            return Err(MemoryError::InvalidPath);
+        }
+        let _l = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        let (bot, base) = scope.resolve(ctx)?;
+        let _g = guard(&self.root, &format!("{base}/adr"))?;
+        let mut names = Vec::new();
+        inventory(&self.root.join(base).join("adr"), "adr/", &mut names)?;
+        let mut statement=self.conn.prepare("SELECT DISTINCT name FROM memory_file_versions WHERE bot IS ?1 AND name LIKE 'adr/%'").map_err(err)?;
+        let historical = statement
+            .query_map([bot.as_deref()], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        for name in historical {
+            names.push(name.map_err(err)?)
+        }
+        drop(statement);
+        let number = names
+            .iter()
+            .map(|n| adr_number(n))
+            .collect::<Result<Vec<_>>>()?
+            .into_iter()
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or(MemoryError::Conflict)?;
+        let name = format!("adr/{number:04}-{slug}.md");
+        let content = crate::templates::adr(number, title);
+        let document =
+            self.change_locked(ctx, scope, &name, 0, Some(&content), Cause::Edit, None)?;
+        Ok((name, document))
+    }
 }
