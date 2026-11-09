@@ -1,5 +1,23 @@
 # 记忆服务可信协议层
 
+## Windows 生产传输
+
+`memory-service.exe --directory ROOT --pipe NAME --host-pid PID` 使用共享 `local-transport` Win32 实现。ROOT 由宿主先创建；服务持有独立 memory-service.lock 至退出。校验真实父 PID、父子创建时间、当前用户 SID、连接客户端 PID；管道当前用户 ACL、禁止远程、首实例独占。32 字节 bootstrap 仅从继承匿名 stdin 读取，不能经 argv/环境传递；公共 NAME 必须由宿主独立 CSPRNG 生成，不得由凭据派生。
+
+仅父宿主持有单一管理连接，同进程多窗口复用。JSONL 单帧上限 1 MiB；启动和请求生命周期上限12秒，帧及发送10秒，SQLite十秒 interrupt 后两秒未结束则退出，排空五秒，父退出三秒最终兜底。已认证无数据空闲允许超过十秒；首字节到达后才计帧截止时间。精确 `{"shutdown":true}` 关闭。其余请求为下列严格管理信封，未知/重复字段拒绝；内层保留原始 JSON 供 RPC 严格校验。响应仅为 JSON 文本。
+
+| 方法 | 字段 | 结果 |
+|---|---|---|
+| host.bind | connection_id、workspace_id、actor(User/Agent/Organizer) | channel |
+| host.dispatch | channel、request(内层 Memory RPC) | 原内层响应 |
+| host.capture | channel(Organizer) | ticket |
+| host.dispatch_captured | channel、ticket、request | 原内层响应 |
+| host.release | channel | released |
+
+channel/ticket 是当前服务会话的不透明标识，不作为 OS 认证凭据；各注册表最多256项。绑定期间 connection_id 唯一，身份不可修改。release 清理其票据。ticket 归属捕获时确切 channel，因此固定 workspace/actor，不能跨 channel 使用（即便同项目）；提交单次消耗，Service 继续校验 enabled/generation。跨 channel 拒绝不消耗原票。关闭重开不能复活旧票，宿主不得用新票包装旧输入。
+
+管理通道有绑定 User 的能力，禁止直接暴露给模型或 Agent/MCP，也禁止直接转发任意模型 outerEnvelope。C++ 可信宿主必须从真实窗口/工作区绑定身份并覆盖 channel，仅将内层 Memory RPC 交给模型适配器。Agent/MCP 不持 bootstrap/管道。User 在关闭时仍能管理；Agent/Organizer 受 enabled 和票据限制。C++/UI/CLI 集成属于后续子任务；下文同步层说明不承担 OS 认证。
+
 本协议层不构成操作系统认证边界，不启动 TCP、stdio 或命名管道。未来传输只能从宿主 bootstrap 的授权结果调用 `Service::bind(Context)`；严禁把模型 JSON 转成 Context。绑定 actor 为 User（宿主管理用户）、Agent 或 Organizer，项目由绑定 workspace_id 决定。JSON 不接受 actor、workspace_id、context、来源 ID 或任意项目 ID。
 
 请求为 `{"id":1,"method":"memory.read","params":{"scope":"project","name":"notes/topic.md"}}`。ID 为整数或字符串；请求 UTF-8 上限 1 MiB。顶层与 params 拒未知及重复字段。scope 只有 personal/project。响应为 `{"id":1,"result":...}` 或 `{"id":1,"error":{"code":"Disabled","details":null}}`。错误不包含底层 SQL、磁盘路径或密钥；格式损坏请求 ID 为 null。正文只作为文本数据输出，服务不执行内容里的指令。
@@ -25,4 +43,4 @@ Organizer 的普通 dispatch 禁止 write/delete/restore/set_enabled，变更必
 
 settings.json 独立于记忆及历史 SQLite；临时文件由 tempfile::NamedTempFile 在同目录随机命名、create_new、写入并 fsync，RAII 在写入、同步或替换失败时清理本调用拥有的文件；旧孤立临时文件保留但不阻断新开关保存，再在 Windows 使用 MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH) 替换。成功后才发布内存状态。成功关闭同时清空服务最近失败草稿缓存，响应中已交付调用者的 draft 不受影响；保存失败不清缓存。失败不改变代数或 enabled，计数溢出返回 Unavailable，损坏文件启动拒绝且不覆盖。既有 settings 拒绝重解析点及多硬链接，读取最多 4097 字节。
 
-本任务不包含传输、OS ACL、连接鉴权、十秒客户端超时、后台模型、适配器来源注入或导出文件选择。来源字段不接受模型自报；可信适配器来源接口留待整理器任务。production 传输必须保持绑定身份，不暴露宿主管理权限。
+上述同步协议层本身不提供传输或操作系统鉴权；本文件开头的 Windows 生产传输章节规定独立进程的 ACL、宿主认证及超时。后台模型、适配器来源注入和导出文件选择尚未接入；来源字段不接受模型自报，可信适配器来源接口留待整理器任务。宿主必须保持绑定身份，不向 agent 暴露管理权限。

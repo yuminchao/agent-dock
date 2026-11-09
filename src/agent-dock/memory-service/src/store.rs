@@ -168,6 +168,11 @@ pub(crate) fn valid_name(name: &str) -> bool {
     files::valid_name(name) && name.split('/').all(|part| !windows_device_name(part))
 }
 impl Store {
+    /// 获取只用于截止时间取消的 SQLite 句柄。
+    /// Args: 无。Returns: 可跨线程调用的中断句柄。Raises: 无。
+    pub(crate) fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
+        self.conn.get_interrupt_handle()
+    }
     /// 打开宿主提供的隔离根目录并恢复未完成事务。
     /// Args: root: 应用提供的绝对根目录。
     /// Returns: 文件记忆服务。

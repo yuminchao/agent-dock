@@ -3,9 +3,18 @@
 version = 4
 
 [[package]]
+name = "agent-dock-local-transport"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "windows-sys",
+]
+
+[[package]]
 name = "agent-dock-memory"
 version = "0.1.0"
 dependencies = [
+ "agent-dock-local-transport",
  "codync-mem",
  "rusqlite",
  "serde",

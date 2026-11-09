@@ -62,6 +62,14 @@ enum WireScope {
     Project,
 }
 impl Service {
+    /// 获取执行截止时间取消句柄，不暴露存储或管理能力。
+    /// Args: 无。Returns: 当前 SQLite 中断句柄。Raises: 锁不可用时返回 None。
+    pub(crate) fn interrupt_handle(&self) -> Option<rusqlite::InterruptHandle> {
+        self.state
+            .try_lock()
+            .ok()
+            .map(|state| state.store.interrupt_handle())
+    }
     /// 初始化独立记忆目录与开关；损坏设置不覆盖。
     /// Args: root: 宿主提供的专用目录。Returns: 服务。Raises: 设置或存储错误。
     pub fn new(root: PathBuf) -> Result<Self, MemoryError> {

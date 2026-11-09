@@ -33,6 +33,21 @@ try {
         }
         $env:VCPKG_ROOT = (Resolve-Path -LiteralPath $VcpkgRoot).Path
     }
+    # Rust 服务与原生宿主一起交付，分别持有数据库和设置。
+    $cargoCommand = Get-Command cargo.exe -ErrorAction SilentlyContinue
+    if ($cargoCommand) {
+        $cargoExecutable = $cargoCommand.Source
+    } else {
+        $cargoExecutable = Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'
+        if (!(Test-Path -LiteralPath $cargoExecutable -PathType Leaf)) {
+            throw '未找到 Cargo，请安装 Rust 工具链或配置 PATH'
+        }
+        $env:PATH = (Split-Path $cargoExecutable -Parent) + [IO.Path]::PathSeparator + $env:PATH
+    }
+    foreach ($service in @('history-service', 'memory-service')) {
+        & $cargoExecutable build --locked --release --manifest-path "src/agent-dock/$service/Cargo.toml"
+        if ($LASTEXITCODE -ne 0) { throw "$service 构建失败，退出码 $LASTEXITCODE" }
+    }
     Import-Module ./tools/OpenConsole.psm1 -Force
     Set-MsbuildDevEnvironment
     # Build 不会在命令行自动生成可直接运行的 XAML 布局，必须显式执行上游准备目标。
@@ -45,6 +60,9 @@ try {
         if (!(Test-Path -LiteralPath (Join-Path $outputDirectory $requiredFile) -PathType Leaf)) {
             throw "运行布局缺少 $requiredFile"
         }
+    }
+    foreach ($service in @('history-service', 'memory-service')) {
+        Copy-Item -LiteralPath (Join-Path $repository "src/agent-dock/$service/target/release/$service.exe") -Destination $outputDirectory
     }
     if ($Portable) {
         $marker = Join-Path $outputDirectory '.portable'
