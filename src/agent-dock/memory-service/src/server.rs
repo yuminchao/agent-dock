@@ -54,6 +54,9 @@ struct Params {
     expected: Option<u64>,
     version: Option<u64>,
     enabled: Option<bool>,
+    kind: Option<String>,
+    title: Option<String>,
+    slug: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -194,7 +197,12 @@ impl Connection<'_> {
         let p = &request.params;
         if matches!(
             request.method.as_str(),
-            "memory.status" | "memory.set_enabled" | "memory.export"
+            "memory.status"
+                | "memory.set_enabled"
+                | "memory.export"
+                | "memory.inventory"
+                | "memory.templates"
+                | "memory.create_adr"
         ) && self.context.actor != Actor::User
         {
             return Err(MemoryError::Forbidden);
@@ -203,6 +211,15 @@ impl Connection<'_> {
             return Ok(
                 json!({"enabled":state.settings.enabled,"generation":state.settings.generation}),
             );
+        }
+        if request.method == "memory.templates" {
+            let content = match p.kind.as_deref() {
+                Some("lesson") => crate::templates::lesson(),
+                Some("adr") => crate::templates::adr(0, p.title.as_deref().unwrap_or("决策标题"))
+                    .replace("# ADR-0000 ", "# ADR（创建时分配编号） "),
+                _ => return Err(MemoryError::InvalidDocument),
+            };
+            return Ok(json!({"content":content}));
         }
         if request.method == "memory.set_enabled" {
             let enabled = p.enabled.ok_or(MemoryError::InvalidDocument)?;
@@ -235,6 +252,20 @@ impl Connection<'_> {
             WireScope::Personal => Scope::Personal,
             WireScope::Project => Scope::Project(self.context.workspace_id.clone()),
         };
+        if request.method == "memory.inventory" {
+            return Ok(
+                json!({"documents":state.store.management_inventory(&self.context, scope)?}),
+            );
+        }
+        if request.method == "memory.create_adr" {
+            let (name, document) = state.store.create_adr(
+                &self.context,
+                scope,
+                p.slug.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                p.title.as_deref().ok_or(MemoryError::InvalidDocument)?,
+            )?;
+            return Ok(json!({"name":name,"content":document.content,"version":document.version}));
+        }
         let name = p.name.as_deref().ok_or(MemoryError::InvalidDocument)?;
         let store = &mut state.store;
         let document = match request.method.as_str() {

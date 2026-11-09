@@ -34,6 +34,11 @@ channel/ticket 是当前服务会话的不透明标识，不作为 OS 认证凭�
 | memory.export | scope/name | content；保存位置由宿主选择和校验 |
 | memory.status | 无 | enabled/generation |
 | memory.set_enabled | enabled | enabled/generation |
+| memory.inventory | scope | documents(name/version/description/invalid_reason)，不返回正文 |
+| memory.templates | kind: lesson 或 adr；可选 title | content；ADR 编号仅为创建时分配的说明 |
+| memory.create_adr | scope/title/slug | name/content/version，使用原子历史编号分配 |
+
+上述三项管理方法也仅 User 可用，关闭记忆后仍可使用。inventory 对缺描述、非法 frontmatter 或正常预算超限返回可见条目及固定原因，供用户修复；不放松 agent opening/list 的严格规则。超过既有 1 MiB 物理读取限额或非 UTF-8 文件仍明确报错，不自动覆盖或截断原文件。
 
 status/set_enabled/export 仅 User 可用。关闭时 User 仍可完整管理，Agent 与 Organizer 的所有调用返回 Disabled。write/restore 正式入口强制主题 description，并保留 Store 的 ADR 权限、预算、CAS、遗忘与敏感信息检查。OverBudget 的 details 包含 measured、budget、完整 draft（开场预算失败无候选 draft），不会写入超限正文。
 

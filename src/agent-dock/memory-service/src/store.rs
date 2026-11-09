@@ -21,6 +21,13 @@ pub struct Document {
     pub content: String,
     pub version: u64,
 }
+#[derive(Serialize)]
+pub struct InventoryDocument {
+    pub name: String,
+    pub version: u64,
+    pub description: Option<String>,
+    pub invalid_reason: Option<&'static str>,
+}
 pub struct Store {
     root: PathBuf,
     conn: Connection,
@@ -168,6 +175,46 @@ pub(crate) fn valid_name(name: &str) -> bool {
     files::valid_name(name) && name.split('/').all(|part| !windows_device_name(part))
 }
 impl Store {
+    /// 在单写者快照中核对磁盘，仅返回用户管理所需的元数据。
+    /// Args: ctx: 可信用户身份；scope: 绑定的个人或项目作用域。
+    /// Returns: 包含无效旧文档的完整管理目录，不包含正文。
+    /// Raises: Forbidden、InvalidPath、Busy 或存储错误。
+    pub fn management_inventory(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+    ) -> Result<Vec<InventoryDocument>> {
+        if ctx.actor != Actor::User {
+            return Err(MemoryError::Forbidden);
+        }
+        let _l = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        let (_, dir) = scope.resolve(ctx)?;
+        let _g = guard(&self.root, &dir)?;
+        let mut names = Vec::new();
+        inventory(&self.root.join(&dir), "", &mut names)?;
+        names.sort();
+        let mut result = Vec::new();
+        for name in names {
+            let (bot, _, path, _guards) = self.target(ctx, &scope, &name)?;
+            let doc = self.observe(bot.as_deref(), &name, &path)?;
+            let description = crate::opening::description(&name, &doc.content).ok();
+            let invalid_reason = if crate::opening::measure(&scope, &name, &doc.content).is_some() {
+                Some("OverBudget")
+            } else if description.is_none() {
+                Some("InvalidDocument")
+            } else {
+                None
+            };
+            result.push(InventoryDocument {
+                name,
+                version: doc.version,
+                description,
+                invalid_reason,
+            });
+        }
+        Ok(result)
+    }
     /// 获取只用于截止时间取消的 SQLite 句柄。
     /// Args: 无。Returns: 可跨线程调用的中断句柄。Raises: 无。
     pub(crate) fn interrupt_handle(&self) -> rusqlite::InterruptHandle {
