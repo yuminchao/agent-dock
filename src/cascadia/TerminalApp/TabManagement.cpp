@@ -266,6 +266,14 @@ namespace winrt::TerminalApp::implementation
     // - Handle changes in tab layout.
     void TerminalPage::_UpdateTabView()
     {
+        // 左侧导航接管会话入口，保留原生集合和行为；登记加载失败仍使用顶部回退。
+        if (_dockStore)
+        {
+            DockNavigation().Visibility(!_isInFocusMode && (!_isFullscreen || _showTabsFullscreen) ? Visibility::Visible : Visibility::Collapsed);
+            if (_tabView) _tabView.Visibility(Visibility::Collapsed);
+            if (_tabRow) _tabRow.Height(0);
+            return;
+        }
         // The tab row should only be visible if:
         // - we're not in focus mode
         // - we're not in full screen, or the user has enabled fullscreen tabs

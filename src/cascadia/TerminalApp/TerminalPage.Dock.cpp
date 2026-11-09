@@ -42,6 +42,13 @@ namespace winrt::TerminalApp::implementation
                     self->_newTabButton.Flyout().ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
             }
         });
+        // 文件和目录拖入菜单按钮时沿用原生新终端流程，项目尚未登记时也可使用。
+        sidebar->NativeMenuButton().AllowDrop(true);
+        sidebar->NativeMenuButton().DragOver([](auto&&, const Windows::UI::Xaml::DragEventArgs& args) {
+            if (args.DataView().Contains(Windows::ApplicationModel::DataTransfer::StandardDataFormats::StorageItems()))
+                args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Copy);
+        });
+        sidebar->NativeMenuButton().Drop({ get_weak(), &TerminalPage::_NewTerminalByDrop });
         sidebar->WindowLayoutButton().Click([weak = get_weak()](const auto& sender, auto&&) {
             if (const auto self = weak.get())
             {

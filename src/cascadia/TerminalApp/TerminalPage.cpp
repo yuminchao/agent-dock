@@ -479,6 +479,8 @@ namespace winrt::TerminalApp::implementation
         if (const auto theme = _settings.GlobalSettings().CurrentTheme(_currentWindowSettings()))
         {
             _tabRow.ShowWorkspacesButton(theme.Window() ? theme.Window().ShowWorkspacesButton() : true);
+            get_self<implementation::DockSidebar>(DockNavigation())->WindowLayoutButton().Visibility(
+                _tabRow.ShowWorkspacesButton() ? Visibility::Visible : Visibility::Collapsed);
         }
 
         _adjustProcessPriorityThrottled = std::make_shared<ThrottledFunc<>>(
@@ -4235,6 +4237,8 @@ namespace winrt::TerminalApp::implementation
         if (const auto theme = _settings.GlobalSettings().CurrentTheme(_currentWindowSettings()))
         {
             _tabRow.ShowWorkspacesButton(theme.Window() ? theme.Window().ShowWorkspacesButton() : true);
+            get_self<implementation::DockSidebar>(DockNavigation())->WindowLayoutButton().Visibility(
+                _tabRow.ShowWorkspacesButton() ? Visibility::Visible : Visibility::Collapsed);
         }
 
         Media::SolidColorBrush transparent{ Windows::UI::Colors::Transparent() };
