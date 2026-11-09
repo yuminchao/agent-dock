@@ -103,6 +103,7 @@
   <ItemGroup>
     <ClCompile Include="DockClientProbeTests.cpp" />
     <ClCompile Include="DockProcessRunnerTests.cpp" />
+    <ClCompile Include="DockMemoryHostTests.cpp" />
     <ClCompile Include="DockHistoryHostTests.cpp" />
     <ClCompile Include="DockStoreTests.cpp" />
   </ItemGroup>

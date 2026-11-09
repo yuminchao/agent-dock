@@ -3,6 +3,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <functional>
 class DockHistoryHostTests;
 #include <string>
 namespace agent_dock
@@ -39,6 +40,11 @@ namespace agent_dock
         // Args: 无。 Returns: 存活状态。 Raises: 无。
         bool IsRunning() const noexcept;
     private:
+        friend class DockMemoryHost;
+        // 在共用有界传输内核中校验指定协议响应；仅可信包装器可调用。
+        // Args: request: 管理信封；timeoutMs: 总期限；validate: 响应契约。
+        // Returns: 响应或固定传输错误。 Raises: 内存分配失败。
+        HistoryHostResult ExchangeValidated(const Json::Value& request, unsigned timeoutMs, const std::function<bool(const Json::Value&)>& validate);
         friend class ::DockHistoryHostTests;
         // 仅供 friend 测试夹具接管管道，不建立生产服务入口。
         // Args: pipe: 转移所有权的本机管道句柄。 Returns: 无。 Raises: 内存分配失败。

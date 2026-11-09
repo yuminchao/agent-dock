@@ -1,0 +1,72 @@
+#pragma once
+#include "DockHistoryHost.h"
+namespace agent_dock
+{
+    enum class MemoryActor { User, Agent, Organizer };
+    class DockMemoryHost;
+    // 能力仅由可信 C++ 宿主构造，不提供 JSON 或字符串转换。
+    class MemoryChannel final
+    {
+        friend class DockMemoryHost;
+        struct Session { std::atomic<bool> active{true}; };
+        std::shared_ptr<Session> _session;
+        std::string _wire;
+        std::string _workspace;
+        MemoryActor _actor;
+        std::atomic<bool> _active{true};
+        // 固化实例和上下文。 Args: session/wire/workspace/actor: 可信绑定。 Returns: 能力。 Raises: 内存分配失败。
+        MemoryChannel(std::shared_ptr<Session> session, std::string wire, std::string workspace, MemoryActor actor) : _session(std::move(session)), _wire(std::move(wire)), _workspace(std::move(workspace)), _actor(actor) {}
+    };
+    class MemoryTicket final
+    {
+        friend class DockMemoryHost;
+        std::shared_ptr<MemoryChannel> _channel;
+        std::string _wire;
+        std::atomic<bool> _active{true};
+        MemoryTicket(std::shared_ptr<MemoryChannel> channel, std::string wire) : _channel(std::move(channel)), _wire(std::move(wire)) {}
+    };
+    struct MemoryBindResult { HistoryHostResult result; std::shared_ptr<MemoryChannel> channel; };
+    struct MemoryCaptureResult { HistoryHostResult result; std::shared_ptr<MemoryTicket> ticket; };
+    // 仅可信窗口/适配器持有本实例；模型只能获得预绑定 Agent 能力和内层 RPC。
+    class DockMemoryHost final
+    {
+    public:
+        // 创建独立记忆宿主。 Args: 无。 Returns: 宿主。 Raises: 内存分配失败。
+        DockMemoryHost() = default;
+        // 终止 Job 并撤销能力。 Args: 无。 Returns: 无。 Raises: 无。
+        ~DockMemoryHost();
+        // 启动固定应用目录的 memory-service.exe；数据目录必须独立于历史目录且已创建。
+        // Args: applicationDirectory: 可信应用目录；memoryRoot: 独立记忆根目录。
+        // Returns: 启动结果。 Raises: 内存分配失败。
+        HistoryHostResult Start(const std::wstring& applicationDirectory, const std::wstring& memoryRoot);
+        // 并发撤销当前实例能力并终止服务。 Args: 无。 Returns: 无。 Raises: 无。
+        void Stop() noexcept;
+        // 从真实宿主身份建立不可重绑定能力；不得从模型 JSON 推导参数。
+        // Args: workspace: 真实项目；actor: 可信身份。 Returns: 绑定结果。 Raises: 内存分配失败。
+        MemoryBindResult Bind(const std::string& workspace, MemoryActor actor);
+        // 发送内层 RPC，始终覆盖外层身份。
+        // Args: channel: 预绑定能力；request: 内层 RPC；timeoutMs: 总期限。
+        // Returns: 相关响应或固定错误。 Raises: 内存分配失败。
+        HistoryHostResult Call(const std::shared_ptr<MemoryChannel>& channel, const Json::Value& request, unsigned timeoutMs = 10000);
+        // 为 Organizer 当前输入采集一次性票据。
+        // Args: channel: Organizer 能力。 Returns: 票据或错误。 Raises: 内存分配失败。
+        MemoryCaptureResult Capture(const std::shared_ptr<MemoryChannel>& channel);
+        // 单次提交采集输入；不得以新票重放旧输入。
+        // Args: ticket: 原始票据；request: 内层 RPC；timeoutMs: 总期限。
+        // Returns: 相关响应或固定错误。 Raises: 内存分配失败。
+        HistoryHostResult CallCaptured(const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& request, unsigned timeoutMs = 10000);
+        // 撤销绑定及所属票据，即使服务释放失败也不可重用本地能力。
+        // Args: channel: 原始能力。 Returns: 释放结果。 Raises: 内存分配失败。
+        HistoryHostResult Release(const std::shared_ptr<MemoryChannel>& channel);
+    private:
+        // 核对本实例存活代及释放状态。 Args: channel: 能力。 Returns: 是否有效。 Raises: 无。
+        bool Valid(const std::shared_ptr<MemoryChannel>& channel) const noexcept;
+        // 持锁派发内层协议。 Args: channel/ticket: 能力；request: RPC；timeoutMs: 期限。
+        // Returns: 相关响应。 Raises: 内存分配失败。
+        HistoryHostResult Dispatch(const std::shared_ptr<MemoryChannel>& channel, const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& request, unsigned timeoutMs);
+        DockHistoryHost _transport;
+        std::atomic<std::shared_ptr<MemoryChannel::Session>> _session;
+        std::mutex _requests;
+        unsigned long long _next{};
+    };
+}

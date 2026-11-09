@@ -44,3 +44,11 @@ Organizer 的普通 dispatch 禁止 write/delete/restore/set_enabled，变更必
 settings.json 独立于记忆及历史 SQLite；临时文件由 tempfile::NamedTempFile 在同目录随机命名、create_new、写入并 fsync，RAII 在写入、同步或替换失败时清理本调用拥有的文件；旧孤立临时文件保留但不阻断新开关保存，再在 Windows 使用 MoveFileExW(REPLACE_EXISTING|WRITE_THROUGH) 替换。成功后才发布内存状态。成功关闭同时清空服务最近失败草稿缓存，响应中已交付调用者的 draft 不受影响；保存失败不清缓存。失败不改变代数或 enabled，计数溢出返回 Unavailable，损坏文件启动拒绝且不覆盖。既有 settings 拒绝重解析点及多硬链接，读取最多 4097 字节。
 
 上述同步协议层本身不提供传输或操作系统鉴权；本文件开头的 Windows 生产传输章节规定独立进程的 ACL、宿主认证及超时。后台模型、适配器来源注入和导出文件选择尚未接入；来源字段不接受模型自报，可信适配器来源接口留待整理器任务。宿主必须保持绑定身份，不向 agent 暴露管理权限。
+
+## C++ 可信包装器
+
+`DockMemoryHost` 复用 `DockHistoryHost` 私有的进程、Job、bootstrap 和有界逐帧交换内核；history 的公开 Request 仍严格要求字符串 request_id。记忆包装器仅接受应用目录并拼接固定 memory-service.exe。调用方须先创建独立 memoryRoot，不得使用 historyRoot：两个服务拥有各自锁和数据库，不能指向同一数据目录。
+
+Bind 只能由可信 C++ 业务依据实际窗口项目和 MemoryActor 调用。MemoryChannel/MemoryTicket 无公开构造器，不提供 JSON 转换。模型适配器未来只能持预绑定 Agent handle 并调用内层 Call，不能获得宿主实例、Bind/Capture 或任意外层信封入口。管理成功响应严格匹配 channel/ticket/released；正常内层响应严格匹配字符串或整数 id，解析拒绝仅允许固定 id:null InvalidRequest 形状。业务 OverBudget details/draft 原样保留。
+
+每个能力持有当前服务实例身份和撤销状态；Stop/restart 撤销旧实例，Release 撤销通道及所有关联票据。票据绑定确切通道，调用方无法换项目或换通道提交；一次派发后不可重复使用，服务继续核对 generation/enabled。Stop 不等待包装器请求锁，沿共用内核取消在途 I/O 和终止 Job。启动失败仅返回错误，普通终端功能不依赖此服务。本包装器未接入真实模型、UI 或 CLI；不宣称完成这些适配器的身份绑定。

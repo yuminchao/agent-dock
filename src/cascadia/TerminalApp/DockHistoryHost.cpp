@@ -230,13 +230,18 @@ namespace agent_dock
     }
     HistoryHostResult DockHistoryHost::Request(const Json::Value& request, unsigned timeoutMs)
     {
+        if (!request.isObject() || !request["request_id"].isString() || request["request_id"].asString().empty()) return Failure(HistoryHostError::InvalidFrame);
+        return ExchangeValidated(request, timeoutMs, [&](const Json::Value& response) { return response["request_id"] == request["request_id"]; });
+    }
+    HistoryHostResult DockHistoryHost::ExchangeValidated(const Json::Value& request, unsigned timeoutMs, const std::function<bool(const Json::Value&)>& validate)
+    {
         std::unique_lock lock{_requests, std::try_to_lock};
         if (!lock.owns_lock()) return Failure(HistoryHostError::Busy);
         auto state = _state.load();
         if (!state || state->stopped) return Failure(HistoryHostError::Unavailable);
-        if (!timeoutMs || timeoutMs > 10000 || !request.isObject() || !request["request_id"].isString() || request["request_id"].asString().empty()) return Failure(HistoryHostError::InvalidFrame);
+        if (!timeoutMs || timeoutMs > 10000 || !request.isObject()) return Failure(HistoryHostError::InvalidFrame);
         auto result = state->Exchange(request, GetTickCount64() + timeoutMs);
-        if (result.ok() && result.response["request_id"] != request["request_id"]) result = Failure(HistoryHostError::InvalidFrame);
+        if (result.ok() && !validate(result.response)) result = Failure(HistoryHostError::InvalidFrame);
         if (!result.ok()) { state->stopped = true; TerminateJobObject(state->job.get(), 1); _state.store({}); }
         return result;
     }
