@@ -5,6 +5,7 @@
 #include "Remoting.h"
 #include "DockClientProbe.h"
 #include "DockLifecycle.h"
+#include "DockHistoryView.h"
 #include <filesystem>
 #include <shlobj.h>
 #include <mutex>
@@ -32,6 +33,9 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_InitializeDock()
     {
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        sidebar->HistoryButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get()) self->_DockShowHistory();
+        });
         sidebar->AddWorkspaceButton().IsEnabled(false);
         sidebar->AddAgentButton().IsEnabled(false);
         sidebar->NewTerminalButton().IsEnabled(false);
@@ -1535,5 +1539,67 @@ namespace winrt::TerminalApp::implementation
         const auto item = sidebar->WorkspaceList().SelectedItem().try_as<Windows::UI::Xaml::Controls::ListViewItem>();
         _dockActiveWorkspace = item ? std::wstring{ unbox_value<hstring>(item.Tag()) } : std::wstring{};
         _RefreshDock();
+    }
+}
+
+namespace winrt::TerminalApp::implementation
+{
+    // 显示原生聊天历史；服务请求全部位于工作线程。
+    // Args: 无。 Returns: 对话框异步完成。 Raises: 错误显示于侧栏。
+    safe_void_coroutine TerminalPage::_DockShowHistory()
+    {
+        const auto lifetime = get_strong();
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            std::vector<std::pair<std::string, std::wstring>> clients;
+            if (const auto snapshot = _DockSnapshot())
+                for (const auto& workspace : snapshot->Workspaces())
+                    for (const auto& client : snapshot->Clients(workspace.id))
+                        clients.emplace_back(to_string(hstring{ client.id }), workspace.name + L" / " + std::filesystem::path{ client.executable }.filename().wstring());
+            const auto view = agent_dock::history_ui::View::Create(to_string(hstring{ _dockActiveWorkspace }), clients,
+                [weak = get_weak()](const auto& workspace, const auto& session) {
+                    if (const auto self = weak.get()) return self->_DockLocateHistorySession(to_hstring(workspace), to_hstring(session));
+                    return false;
+                });
+            co_await presenter.ShowDialog(view->dialog);
+            view->closed = true;
+            ++view->generation;
+        }
+        catch (...) { get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"聊天历史界面不可用，请重试"); }
+    }
+    // 仅定位本窗口真实绑定及其窗格，不恢复或重新创建会话。
+    // Args: workspace: 历史项目身份；session: 会话身份。 Returns: 是否定位成功。 Raises: 无。
+    bool TerminalPage::_DockLocateHistorySession(const hstring& workspace, const hstring& session) noexcept
+    {
+        try
+        {
+            for (const auto& live : _dockTabs)
+            {
+                uint32_t index{};
+                if (live.first != std::wstring{ session } || !_tabs.IndexOf(live.second, index)) continue;
+                const auto impl = _GetTabImpl(live.second);
+                if (!impl) return false;
+                std::optional<uint32_t> paneId;
+                impl->GetRootPane()->WalkTree([&](const auto& pane) {
+                    if (const auto control = pane->GetTerminalControl())
+                    {
+                        std::lock_guard lock{ dockStateMutex };
+                        const auto owner = dockContents.find(control.ContentId());
+                        if (!paneId && owner != dockContents.end() && owner->second.session == std::wstring{ session }) paneId = pane->Id();
+                    }
+                });
+                if (!paneId) return false;
+                _dockActiveWorkspace = workspace;
+                _RefreshDock();
+                FocusTab(live.second);
+                impl->FocusPane(*paneId);
+                _DockSyncSelectedTab(live.second, true, true);
+                return true;
+            }
+        }
+        catch (...) {}
+        return false;
     }
 }

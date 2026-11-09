@@ -532,6 +532,9 @@
     <ClInclude Include="DockMemoryHost.h" />
     <ClCompile Include="DockMemoryHost.cpp" />
     <ClInclude Include="DockHistoryHost.h" />
+    <ClInclude Include="DockHistoryQuery.h" />
+    <ClInclude Include="DockHistoryFilters.h" />
+    <ClInclude Include="DockHistoryView.h" />
     <ClCompile Include="DockHistoryHost.cpp" />
     <ClCompile Include="DockProcessRunner.cpp" />
     <ClInclude Include="DockTypes.h" />

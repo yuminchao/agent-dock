@@ -338,6 +338,10 @@ namespace winrt::TerminalApp::implementation
         // 显示项目登记对话框，保存成功后发布工作区快照。
         // Returns: 异步完成；输入或保存错误在侧栏显示。
         safe_void_coroutine _DockAddWorkspace();
+        // 打开本地聊天历史。Args: 无。 Returns: 异步完成。 Raises: 错误显示于侧栏。
+        safe_void_coroutine _DockShowHistory();
+        // 定位本窗口运行会话。Args: workspace: 项目；session: 会话。 Returns: 是否找到。 Raises: 无。
+        bool _DockLocateHistorySession(const hstring& workspace, const hstring& session) noexcept;
         // 编辑捕获的项目或历史会话。Args: workspaceId: 项目；sessionId: 会话；remove: 移除或归档。
         // Returns: 异步完成。Raises: 错误显示在侧栏。
         safe_void_coroutine _DockEditMetadata(std::wstring workspaceId, std::wstring sessionId, bool remove);
