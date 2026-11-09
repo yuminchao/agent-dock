@@ -90,7 +90,7 @@ pub struct SearchRequest {
     pub offset: u32,
     pub limit: u32,
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SearchHit {
     pub message_row_id: i64,
     pub workspace_id: String,

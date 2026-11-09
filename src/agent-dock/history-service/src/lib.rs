@@ -7,6 +7,7 @@ pub use store::History;
 
 mod search;
 pub use model::{SearchHit, SearchRequest};
+pub mod dispatcher;
 pub mod protocol;
 pub mod queue;
 pub mod server;

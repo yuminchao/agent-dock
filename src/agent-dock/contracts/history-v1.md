@@ -1,6 +1,6 @@
 # 历史存储协议 v1
 
-本协议仅规定本地存储库；IPC、UI 和采集队列调度留给后续任务。
+本协议规定本地存储库、纯 codec 与可信宿主分派；生产 IPC、UI 和 CLI 采集留给后续任务。
 
 ## 纯库协议 codec（独立子交付）
 
@@ -17,13 +17,19 @@
 | context | message_row_id：正 i64；before/after：0—50 的 u32 |
 | status | 空对象 |
 | set_recording | enabled：布尔值 |
-| list_sessions | 空对象；仅识别方法，尚无分派和存储实现，后续必须明确返回 Unsupported，不能伪造空列表 |
+| list_sessions | 空对象；分派明确返回 Unsupported，尚无存储列表实现 |
 
 `decode_request(&[u8]) -> Result<Request, ErrorResponse>` 校验直接调用的字节上限。`read_request_line(&mut impl BufRead)` 返回 `io::Result<Option<Result<Vec<u8>, ErrorResponse>>>`：无剩余数据为 None；行读取成功后仍需调用 decode_request；空行交由解码器拒绝。每行 JSON 最多 1 MiB（1,048,576 UTF-8 字节），LF 或 CRLF 不计入，EOF 前无换行的最后一行也接受。超限行排空到下一 LF 或 EOF，只保留至多上限加1字节的内容，随后返回 InvalidParams；不会把超限行尾部当作新请求。调用方负责 reader 内部缓冲及读取超时；排空本身同步，不能声称具备时间上限。io::Error 后边界可能丢失，应关闭流，不尝试盲目恢复。
 
 成功响应模型 `SuccessResponse<T>` 仅含 request_id/result，由后续分派取得真实结果后构造；错误响应 `ErrorResponse` 仅含 request_id/error{code,message}。错误码集合为 InvalidParams、Disabled、Stale、Busy、Unavailable、Cancelled、Timeout、Unsupported。codec 只生成固定中文信息的 InvalidParams，不回显正文或底层错误。JSON 可解析且 request_id 为字符串时，参数/方法错误带回该 ID；无效 JSON、无字符串 ID 或超限行返回 null。每次解析独立，不保留上次请求 ID。响应序列化后由后续传输添加 LF，当前没有发送 API。
 
-本子交付不实现 Dispatcher、收据 wait_timeout、ingest 实际提交结果映射、生命周期测试、命中附近 snippet 或 Task2 Minor 测试补齐。后续 ingest 必须消费 WriteQueue 的真实收据；Timeout 必须表示结果未知（可能已经保存），不能表示未保存；同 event 幂等重试。关闭录制后管理查询仍须可用。
+## 可信宿主 Dispatcher
+
+`Dispatcher::open(directory, timeout)` 打开同目录 history.db 与独立设置，内部独占一个 Arc<Service>、一个 WriteQueue 和管理连接；同一目录不得建立第二个协调实例。`dispatch_bytes` 解码并执行真实操作，返回 JSON Value，由传输序列化并追加 LF。本层不是鉴权边界，不接受 actor 权限声明；调用者必须是可信宿主，未来传输负责当前用户 ACL、宿主 bootstrap、workspace 绑定与授权，不得向 agent 暴露管理入口。没有生产监听器或 Windows 命名管道实现。
+
+成功 result：register 为 `{registered:true}`；ingest 为 `{outcome:"Saved"}` 或 `{outcome:"Duplicate"}`；messages/context 为 `{messages:[Message...]}`；search 为 `{hits:[SearchHit...]}`；delete_session 为 `{deleted:true}`；status/set_recording 为 `{enabled:bool,generation:u64}`。Message 与 SearchHit 字段对应公开 Rust 模型。Saved 仅在真实收据确认 Applied 后返回。旧代数/墓碑映射 Stale，禁用映射 Disabled，版本缺口或身份冲突映射 InvalidParams；Busy、Cancelled、Unavailable 分别保留，固定中文错误不泄露正文、路径或 SQL。
+
+ingest 使用唯一队列的 try_submit 和真实收据 wait_timeout；Timeout 表示结果未知（可能已经保存），可以同 event 幂等重试。等待上限由宿主配置，不包含同步解码、捕获或管理操作耗时，不能宣称所有调用均有端到端时间上限。关闭录制只阻止采集，已有记录仍可查询和删除；重新开启不补采。delete_session 通过 Service 同锁删除并推进代数。宿主可以使用 Dispatcher::interrupt_handle 从其他线程取消管理连接当前查询；传输层仍须实现请求生命周期和十秒读查询中断。
 
 ## 捕获与删除
 
