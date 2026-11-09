@@ -8,6 +8,8 @@ namespace TerminalApp
 
     [default_interface] runtimeclass TabHeaderControl : Windows.UI.Xaml.Controls.UserControl, Windows.UI.Xaml.Data.INotifyPropertyChanged
     {
+        Boolean NavigationMode { get; set; };
+        Windows.UI.Xaml.Controls.IconElement NavigationIcon { get; set; };
         String Title { get; set; };
         Double RenamerMaxWidth { get; set; };
 

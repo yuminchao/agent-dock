@@ -273,6 +273,9 @@ namespace winrt::TerminalApp::implementation
         // 同步原生标签到侧栏；仅实际切换标签时跟随所属项目。
         // Args: tab: 当前标签；followWorkspace: 是否由原生选择事件触发。
         // Returns: 无。Raises: 不抛出；侧栏失败不阻断原生功能。
+        // 显式重命名时揭示节点，展开祖先并滚动到编辑器。
+        // Args: tab: 目标标签。Returns: 无。Raises: 不抛出，错误记录日志。
+        bool _DockRevealNavigationHeader(const winrt::TerminalApp::Tab& tab) noexcept;
         void _DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace) noexcept;
         std::vector<std::pair<std::wstring, winrt::TerminalApp::Tab>> _dockTabs;
         std::vector<std::pair<winrt::weak_ref<winrt::TerminalApp::Tab>, winrt::event_token>> _dockTitleTokens;

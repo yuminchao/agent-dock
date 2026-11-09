@@ -14,8 +14,18 @@
              MinHeight="16"
              mc:Ignorable="d">
 
-    <StackPanel x:Name="HeaderStackPanel"
-                Orientation="Horizontal">
+    <Grid x:Name="HeaderStackPanel">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+        <StackPanel Orientation="Horizontal">
+        <StackPanel Orientation="Horizontal" Visibility="{x:Bind NavigationMode, Mode=OneWay}">
+        <Rectangle Width="3" Margin="0,0,4,0">
+            <Rectangle.Fill><SolidColorBrush Color="{x:Bind TabStatus.TabColorIndicator, Mode=OneWay}" /></Rectangle.Fill>
+        </Rectangle>
+        <ContentControl Content="{x:Bind NavigationIcon, Mode=OneWay}" Width="16" Margin="0,0,4,0" />
+        </StackPanel>
         <mux:ProgressRing x:Name="HeaderProgressRing"
                           Width="15"
                           Height="15"
@@ -56,10 +66,11 @@
                   FontSize="12"
                   Glyph="&#xEC05;"
                   Visibility="{x:Bind TabStatus.IsInputBroadcastActive, Mode=OneWay}" />
-        <TextBlock x:Name="HeaderTextBlock"
+        </StackPanel>
+        <TextBlock x:Name="HeaderTextBlock" Grid.Column="1" TextTrimming="CharacterEllipsis"
                    Text="{x:Bind Title, Mode=OneWay}"
                    Visibility="Visible" />
-        <TextBox x:Name="HeaderRenamerTextBox"
+        <TextBox x:Name="HeaderRenamerTextBox" Grid.Column="1"
                  Height="24"
                  MinHeight="0"
                  MaxWidth="{x:Bind RenamerMaxWidth, Mode=OneWay}"
@@ -73,5 +84,5 @@
                 <mtu:TextMenuFlyout />
             </TextBox.ContextFlyout>
         </TextBox>
-    </StackPanel>
+    </Grid>
 </UserControl>

@@ -70,6 +70,7 @@ namespace TerminalAppLocalTests
         TEST_METHOD(TryCreateXamlObjects);
 
         TEST_METHOD(TryInitializePage);
+        TEST_METHOD(NavigationHeaderSharesNativeStatus);
 
         TEST_METHOD(CreateSimpleTerminalXamlType);
         TEST_METHOD(CreateTerminalMuxXamlType);
@@ -120,6 +121,31 @@ namespace TerminalAppLocalTests
     {
         const auto result = RunOnUIThread(function);
         VERIFY_SUCCEEDED(result);
+    }
+
+    // 验证两个原生标题共享状态模型，重命名仅打开导航控件。
+    // Args: 无。Returns: 无。Raises: 测试断言失败。
+    void TabTests::NavigationHeaderSharesNativeStatus()
+    {
+        TestOnUIThread([] {
+            winrt::TerminalApp::TerminalTabStatus status;
+            winrt::TerminalApp::TabHeaderControl original;
+            winrt::TerminalApp::TabHeaderControl navigation;
+            original.TabStatus(status);
+            navigation.TabStatus(status);
+            navigation.Title(L"会话标题");
+            status.IsReadOnlyActive(true);
+            status.BellIndicator(true);
+            status.IsProgressRingActive(true);
+            status.ProgressValue(42);
+            VERIFY_IS_TRUE(original.TabStatus() == navigation.TabStatus());
+            VERIFY_IS_TRUE(navigation.TabStatus().IsReadOnlyActive());
+            VERIFY_IS_TRUE(navigation.TabStatus().BellIndicator());
+            VERIFY_ARE_EQUAL(42u, navigation.TabStatus().ProgressValue());
+            navigation.BeginRename();
+            VERIFY_IS_TRUE(navigation.InRename());
+            VERIFY_IS_FALSE(original.InRename());
+        });
     }
 
     void TabTests::EnsureTestsActivate()

@@ -81,6 +81,24 @@ namespace winrt::TerminalApp::implementation
         HeaderRenamerTextBox().Text(Title());
         HeaderRenamerTextBox().SelectAll();
         HeaderRenamerTextBox().Focus(Windows::UI::Xaml::FocusState::Programmatic);
+        // 导航切换可能刚刚重建标题，等待 Loaded 后才能把键盘焦点交给编辑框。
+        if (!IsLoaded())
+        {
+            if (!_pendingRename)
+            {
+                _pendingRename = true;
+                const auto token = std::make_shared<winrt::event_token>();
+                *token = Loaded([weak = get_weak(), token](auto&&, auto&&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->Loaded(*token);
+                        self->_pendingRename = false;
+                        if (self->InRename()) self->HeaderRenamerTextBox().Focus(Windows::UI::Xaml::FocusState::Programmatic);
+                    }
+                });
+            }
+        }
+
 
         TraceLoggingWrite(
             g_hTerminalAppProvider, // handle to TerminalApp tracelogging provider

@@ -430,12 +430,16 @@ namespace winrt::TerminalApp::implementation
             // The TabViewItem Icon needs MUX while the IconSourceElement in the CommandPalette needs WUX...
             Icon({});
             TabViewItem().IconSource(IconSource{ nullptr });
+            for (const auto& weak : _navigationHeaders)
+                if (const auto header = weak.get()) header.NavigationIcon(NavigationIcon());
         }
         else
         {
             Icon(_lastIconPath);
             bool isMonochrome = iconStyle == IconStyle::Monochrome;
             TabViewItem().IconSource(Microsoft::Terminal::UI::IconPathConverter::IconSourceMUX(_lastIconPath, isMonochrome));
+            for (const auto& weak : _navigationHeaders)
+                if (const auto header = weak.get()) header.NavigationIcon(NavigationIcon());
         }
     }
 
@@ -454,11 +458,15 @@ namespace winrt::TerminalApp::implementation
             {
                 Icon({});
                 TabViewItem().IconSource(IconSource{ nullptr });
+            for (const auto& weak : _navigationHeaders)
+                if (const auto header = weak.get()) header.NavigationIcon(NavigationIcon());
             }
             else
             {
                 Icon(_lastIconPath);
                 TabViewItem().IconSource(Microsoft::Terminal::UI::IconPathConverter::IconSourceMUX(_lastIconPath, _lastIconStyle == IconStyle::Monochrome));
+            for (const auto& weak : _navigationHeaders)
+                if (const auto header = weak.get()) header.NavigationIcon(NavigationIcon());
             }
             _iconHidden = hide;
         }
@@ -1035,10 +1043,44 @@ namespace winrt::TerminalApp::implementation
     // - <none>
     // Return Value:
     // - <none>
+    // 为导航标题接入原生命名与焦点恢复事件；重复选择不重复订阅。
+    // Args: header: 活导航标题。Returns: 无。Raises: WinRT 错误。
+    winrt::Windows::UI::Xaml::Controls::IconElement Tab::NavigationIcon()
+    {
+        if (!TabViewItem().IconSource()) return nullptr;
+        const auto icon = Microsoft::Terminal::UI::IconPathConverter::IconWUX(_lastIconPath);
+        if (const auto sourceElement = icon.try_as<Windows::UI::Xaml::Controls::IconSourceElement>())
+            if (const auto bitmap = sourceElement.IconSource().try_as<Windows::UI::Xaml::Controls::BitmapIconSource>())
+                bitmap.ShowAsMonochrome(_lastIconStyle == IconStyle::Monochrome);
+        return icon;
+    }
+
+    void Tab::NavigationHeader(const winrt::TerminalApp::TabHeaderControl& header)
+    {
+        header.NavigationIcon(NavigationIcon());
+        _navigationHeader = make_weak(header);
+        std::erase_if(_navigationHeaders, [](const auto& weak) { return !weak.get(); });
+        for (const auto& weak : _navigationHeaders)
+            if (weak.get() == header) return;
+        _navigationHeaders.emplace_back(make_weak(header));
+        header.TitleChangeRequested([weak = get_weak()](const auto& title) {
+            if (const auto tab = weak.get()) tab->SetTabText(title);
+        });
+        header.RenameEnded([weak = get_weak()](auto&&, auto&&) {
+            if (const auto tab = weak.get()) tab->RequestFocusActiveControl.raise();
+        });
+    }
+
     void Tab::ActivateTabRenamer()
     {
         ASSERT_UI_THREAD();
 
+        const auto navigationRevealed = RevealNavigationHeader && RevealNavigationHeader();
+        if (const auto header = navigationRevealed ? _navigationHeader.get() : nullptr)
+        {
+            header.BeginRename();
+            return;
+        }
         _headerControl.BeginRename();
     }
 
@@ -1840,7 +1882,11 @@ namespace winrt::TerminalApp::implementation
                 // If we're
                 // * NOT in a rename
                 // * AND (the content isn't a TermControl, OR the term control doesn't have focus in the search box)
-                if (!tab->_headerControl.InRename() &&
+                const auto navigationRenaming = std::any_of(tab->_navigationHeaders.begin(), tab->_navigationHeaders.end(), [](const auto& weak) {
+                    const auto header = weak.get();
+                    return header && header.InRename();
+                });
+                if (!tab->_headerControl.InRename() && !navigationRenaming &&
                     (terminalControl == nullptr || !terminalControl.SearchBoxEditInFocus()))
                 {
                     tab->RequestFocusActiveControl.raise();

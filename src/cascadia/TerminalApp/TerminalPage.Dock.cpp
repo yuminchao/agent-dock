@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "TerminalPage.h"
 #include "DockSidebar.h"
+#include "TabHeaderControl.h"
 #include "Remoting.h"
 #include "DockClientProbe.h"
 #include "DockLifecycle.h"
@@ -58,6 +59,34 @@ namespace winrt::TerminalApp::implementation
         sidebar->AgentTree().ItemInvoked([weak = get_weak()](auto&&, auto&& args) {
             if (const auto self = weak.get())
                 self->_DockSessionInvoked(args.InvokedItem().template try_as<Microsoft::UI::Xaml::Controls::TreeViewNode>());
+        });
+        // 键盘上下文菜单事件由树项接收，不能仅依赖标题子元素的指针事件。
+        sidebar->AgentTree().ContextRequested([weak = get_weak()](auto&&, auto&& args) {
+            if (const auto self = weak.get())
+            {
+                const auto tree = get_self<implementation::DockSidebar>(self->DockNavigation())->AgentTree();
+                const auto node = tree.SelectedNode();
+                if (!node) return;
+                winrt::TerminalApp::Tab target{ nullptr };
+                for (const auto& entry : self->_dockNativeNodes)
+                    if (entry.first == node) target = entry.second;
+                for (const auto& entry : self->_dockSessionNodes)
+                    if (entry.first == node)
+                        for (const auto& live : self->_dockTabs)
+                            if (live.first == entry.second) target = live.second;
+                uint32_t index{};
+                if (!target || !self->_tabs.IndexOf(target, index)) return;
+                self->_DockSessionInvoked(node);
+                const auto anchor = node.Content().try_as<Windows::UI::Xaml::FrameworkElement>();
+                if (!anchor) return;
+                if (const auto impl = self->_GetTabImpl(target))
+                    impl->NavigationHeader(anchor.as<winrt::TerminalApp::TabHeaderControl>());
+                if (const auto menu = target.TabViewItem().ContextFlyout())
+                {
+                    menu.ShowAt(anchor);
+                    args.Handled(true);
+                }
+            }
         });
         try
         {
@@ -620,6 +649,29 @@ namespace winrt::TerminalApp::implementation
     // Args: tab: 当前标签（可空）；followWorkspace: 原生选择事件允许跟随项目。
     // Returns: 无。
     // Raises: 不抛出；视图错误仅记录日志。
+    bool TerminalPage::_DockRevealNavigationHeader(const winrt::TerminalApp::Tab& tab) noexcept
+    {
+        try
+        {
+            _DockSyncSelectedTab(tab, true);
+            const auto tree = get_self<implementation::DockSidebar>(DockNavigation())->AgentTree();
+            const auto node = tree.SelectedNode();
+            if (!node) return false;
+            for (auto parent = node.Parent(); parent; parent = parent.Parent()) parent.IsExpanded(true);
+            if (const auto header = node.Content().try_as<winrt::TerminalApp::TabHeaderControl>())
+            {
+                if (const auto impl = _GetTabImpl(tab)) impl->NavigationHeader(header);
+                header.StartBringIntoView();
+                Dispatcher().RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak = make_weak(header)] {
+                    if (const auto visible = weak.get()) visible.StartBringIntoView();
+                });
+                return true;
+            }
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
+        return false;
+    }
+
     void TerminalPage::_DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace) noexcept
     {
         try
@@ -675,6 +727,9 @@ namespace winrt::TerminalApp::implementation
                     if (entry.second == tab) selected = entry.first;
             }
             get_self<implementation::DockSidebar>(DockNavigation())->AgentTree().SelectedNode(selected);
+            if (selected)
+                if (const auto header = selected.Content().try_as<winrt::TerminalApp::TabHeaderControl>())
+                    if (const auto impl = _GetTabImpl(tab)) impl->NavigationHeader(header);
         }
         catch (...) { LOG_CAUGHT_EXCEPTION(); }
     }
@@ -832,9 +887,36 @@ namespace winrt::TerminalApp::implementation
     // Raises: Windows Runtime 或资源分配错误。
     Windows::UI::Xaml::FrameworkElement TerminalPage::_DockTabLabel(const hstring& title, const winrt::TerminalApp::Tab& tab)
     {
-        Windows::UI::Xaml::Controls::TextBlock label;
+        Windows::UI::Xaml::FrameworkElement label{ nullptr };
+        winrt::TerminalApp::TabHeaderControl header{ nullptr };
+        if (tab)
+        {
+            header = winrt::TerminalApp::TabHeaderControl{};
+            header.NavigationMode(true);
+            header.Title(tab.Title());
+            header.Width(210);
+            header.RenamerMaxWidth(125);
+            if (tab.TabViewItem().IconSource())
+                header.NavigationIcon(Microsoft::Terminal::UI::IconPathConverter::IconWUX(tab.Icon()));
+            header.TabStatus(tab.TabStatus());
+            if (const auto impl = _GetTabImpl(tab))
+            {
+                impl->NavigationHeader(header);
+                impl->RevealNavigationHeader = [weak = get_weak(), weakTab = make_weak(tab)] {
+                    if (const auto self = weak.get())
+                        if (const auto live = weakTab.get()) return self->_DockRevealNavigationHeader(live);
+                    return false;
+                };
+            }
+            label = header;
+        }
+        else
+        {
+            Windows::UI::Xaml::Controls::TextBlock text;
+            text.Text(title);
+            label = text;
+        }
         const auto displayTitle = tab ? tab.Title() : title;
-        label.Text(displayTitle);
         Windows::UI::Xaml::Automation::AutomationProperties::SetName(label, displayTitle);
         if (tab)
         {
@@ -865,13 +947,18 @@ namespace winrt::TerminalApp::implementation
             const auto token = tab.PropertyChanged([weakLabel = make_weak(label), weakTab = make_weak(tab)](auto&&, const Windows::UI::Xaml::Data::PropertyChangedEventArgs& args) {
                 try
                 {
-                    if (!args.PropertyName().empty() && args.PropertyName() != L"Title") return;
+                    if (!args.PropertyName().empty() && args.PropertyName() != L"Title" && args.PropertyName() != L"Icon") return;
                     if (const auto target = weakLabel.get())
                     {
                         if (const auto live = weakTab.get())
                         {
                             const auto currentTitle = live.Title();
-                            target.Text(currentTitle);
+                            const auto nativeHeader = target.as<winrt::TerminalApp::TabHeaderControl>();
+                            nativeHeader.Title(currentTitle);
+                            if (const auto impl = _GetTabImpl(live))
+                                nativeHeader.NavigationIcon(impl->NavigationIcon());
+                            else
+                                nativeHeader.NavigationIcon(live.TabViewItem().IconSource() ? Microsoft::Terminal::UI::IconPathConverter::IconWUX(live.Icon()) : nullptr);
                             Windows::UI::Xaml::Automation::AutomationProperties::SetName(target, currentTitle);
                         }
                     }
@@ -880,7 +967,7 @@ namespace winrt::TerminalApp::implementation
             });
             try { _dockTitleTokens.emplace_back(make_weak(tab), token); }
             catch (...) { tab.PropertyChanged(token); throw; }
-            label.RightTapped([weak = get_weak(), weakTab = make_weak(tab)](auto&& sender, auto&& args) {
+            label.ContextRequested([weak = get_weak(), weakTab = make_weak(tab)](auto&& sender, auto&& args) {
                 if (const auto self = weak.get())
                 {
                     if (const auto live = weakTab.get())
@@ -888,6 +975,13 @@ namespace winrt::TerminalApp::implementation
                         uint32_t index{};
                         if (self->_tabs.IndexOf(live, index))
                         {
+                            const auto anchor = sender.template as<Windows::UI::Xaml::FrameworkElement>();
+                            for (const auto& entry : self->_dockSessionNodes)
+                                if (entry.first.Content() == anchor) { self->_DockSessionInvoked(entry.first); break; }
+                            for (const auto& entry : self->_dockNativeNodes)
+                                if (entry.first.Content() == anchor) { self->_DockSessionInvoked(entry.first); break; }
+                            if (const auto impl = self->_GetTabImpl(live))
+                                impl->NavigationHeader(anchor.as<winrt::TerminalApp::TabHeaderControl>());
                             if (const auto menu = live.TabViewItem().ContextFlyout())
                             {
                                 menu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
@@ -1128,6 +1222,8 @@ namespace winrt::TerminalApp::implementation
             if (entry.first == node && _tabs.IndexOf(entry.second, index))
             {
                 FocusTab(entry.second);
+                if (const auto header = node.Content().try_as<winrt::TerminalApp::TabHeaderControl>())
+                    if (const auto impl = _GetTabImpl(entry.second)) impl->NavigationHeader(header);
                 return;
             }
         }
@@ -1156,6 +1252,8 @@ namespace winrt::TerminalApp::implementation
                         if (paneId) impl->FocusPane(*paneId);
                     }
                     _DockSyncSelectedTab(target, true);
+                    if (const auto header = node.Content().try_as<winrt::TerminalApp::TabHeaderControl>())
+                        if (const auto impl = _GetTabImpl(target)) impl->NavigationHeader(header);
                     return;
                 }
             }

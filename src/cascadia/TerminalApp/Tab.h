@@ -70,6 +70,15 @@ namespace winrt::TerminalApp::implementation
         winrt::hstring GetTabText() const;
         void ResetTabText();
         void ActivateTabRenamer();
+        // 注册或选择可见导航标题；仅保存弱引用。
+        // Args: header: 导航标题。Returns: 无。Raises: WinRT 错误。
+        void NavigationHeader(const winrt::TerminalApp::TabHeaderControl& header);
+        // 创建独立的导航图标，遵循当前图标可见性和单色配置。
+        // Args: 无。Returns: 新图标或空值。Raises: WinRT 图标转换错误。
+        winrt::Windows::UI::Xaml::Controls::IconElement NavigationIcon();
+        // 显式重命名前揭示当前标签的导航位置。
+        std::function<bool()> RevealNavigationHeader;
+
 
         std::optional<winrt::Windows::UI::Color> GetTabColor();
         void SetRuntimeTabColor(const winrt::Windows::UI::Color& color);
@@ -173,6 +182,9 @@ namespace winrt::TerminalApp::implementation
         winrt::hstring _lastIconPath{};
         std::optional<winrt::Windows::UI::Color> _runtimeTabColor{};
         winrt::TerminalApp::TabHeaderControl _headerControl{};
+        winrt::weak_ref<winrt::TerminalApp::TabHeaderControl> _navigationHeader;
+        std::vector<winrt::weak_ref<winrt::TerminalApp::TabHeaderControl>> _navigationHeaders;
+
         winrt::TerminalApp::TerminalTabStatus _tabStatus{};
 
         winrt::TerminalApp::ColorPickupFlyout _tabColorPickup{ nullptr };
