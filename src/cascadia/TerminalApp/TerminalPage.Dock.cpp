@@ -646,14 +646,14 @@ namespace winrt::TerminalApp::implementation
     }
 
     // 将当前原生标签投影为树选择，不调用 FocusTab 或改变终端焦点。
-    // Args: tab: 当前标签（可空）；followWorkspace: 原生选择事件允许跟随项目。
+    // Args: tab: 当前标签（可空）；followWorkspace: 原生选择事件；forceWorkspace: 显式揭示所在项目。
     // Returns: 无。
     // Raises: 不抛出；视图错误仅记录日志。
     bool TerminalPage::_DockRevealNavigationHeader(const winrt::TerminalApp::Tab& tab) noexcept
     {
         try
         {
-            _DockSyncSelectedTab(tab, true);
+            _DockSyncSelectedTab(tab, true, true);
             const auto tree = get_self<implementation::DockSidebar>(DockNavigation())->AgentTree();
             const auto node = tree.SelectedNode();
             if (!node) return false;
@@ -672,14 +672,10 @@ namespace winrt::TerminalApp::implementation
         return false;
     }
 
-    void TerminalPage::_DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace) noexcept
+    void TerminalPage::_DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace, bool forceWorkspace) noexcept
     {
         try
         {
-            if (followWorkspace)
-            {
-                _dockLastSelectedTab = tab ? make_weak(tab) : winrt::weak_ref<winrt::TerminalApp::Tab>{};
-            }
             if (!_dockStore) return;
 
             std::wstring sessionId;
@@ -702,7 +698,13 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
             }
-            if (followWorkspace && !sessionId.empty())
+            const auto selectionChanged = _dockLastSelectedTab.get() != tab || _dockLastSelectedSession != sessionId;
+            if (followWorkspace)
+            {
+                _dockLastSelectedTab = tab ? make_weak(tab) : winrt::weak_ref<winrt::TerminalApp::Tab>{};
+                _dockLastSelectedSession = sessionId;
+            }
+            if (followWorkspace && (selectionChanged || forceWorkspace) && !sessionId.empty())
             {
                 for (const auto& workspace : _DockSnapshot()->Workspaces())
                 {
