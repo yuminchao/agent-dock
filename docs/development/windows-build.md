@@ -6,11 +6,11 @@
 
 编辑工具注意：本机 `python` 命令解析到 Windows Store 应用执行别名，可能不执行管道传入脚本；不能仅凭退出码判断编辑生效。优先用 `apply_patch` 或 PowerShell 原生文件接口；确需 Python 时先验证 `py.exe` 的版本和实际运行输出。修改后检查文件差异，新增测试未进入源码／工程时，原有测试通过不算新增行为的 RED/GREEN。
 
-Windows 11 build 26200；PowerShell 7.6.4；C 盘约 230 GiB、E 盘约 854 GiB。默认目录与注册表未检测到 VS/MSVC/Windows SDK，winget 与 Rust 未检测到；Rust 不属于固定 README 的必要条件，不作为预检门槛。SDK、VS 版本仍为空，不能当作通过。开发者模式未改变。Git 版本可运行 `git --version` 复核。
+初始预检环境为 Windows 11 build 26200、PowerShell 7.6.4。经用户授权后已安装 VS Community 2026、C++／WinUI 工具、Windows SDK 26100.9457、.NET Framework 4.7.2 Targeting Pack 和 .NET SDK 10.0.403；实际原生构建已成功。Rust 1.99.1 位于 `C:\Users\NUC\.cargo\bin`，供新增本地服务构建；它不是固定上游本身的必要条件。版本和磁盘余量应在复现时重新检查，不能将初始未安装状态当成当前结论。没有自动重启或更改开发者模式。
 
-## 依赖准备（本轮未执行）
+## 依赖准备与复现
 
-固定 README 要求 VS 2026 18.6+、Windows 11 SDK 10.0.26100.8249+、C++ 桌面开发、WinUI 应用开发、.NET Framework 4.7.2 Targeting Pack。从 [VS 官方下载](https://visualstudio.microsoft.com/downloads/) 获取 Community 2026 bootstrapper `vs_Community.exe`，在其所在目录执行下列命令。安装会改变机器环境，应由操作者执行；无需导入仓库包含 ARM/F# 等广泛组件的整份 .vsconfig。
+固定 README 要求 VS 2026 18.6+、Windows 11 SDK 10.0.26100.8249+、C++ 桌面开发、WinUI 应用开发、.NET Framework 4.7.2 Targeting Pack。本机已按授权安装相应官方组件；以下保留在其他机器复现的安装方式。从 [VS 官方下载](https://visualstudio.microsoft.com/downloads/) 获取 Community 2026 bootstrapper `vs_Community.exe`，在其所在目录执行下列命令。无需导入仓库包含 ARM/F# 等广泛组件的整份 .vsconfig。
 
 ```powershell
 .\vs_Community.exe --wait --passive --norestart --add Microsoft.VisualStudio.Workload.NativeDesktop --add Microsoft.VisualStudio.Workload.Universal --add Microsoft.VisualStudio.Component.VC.Tools.x86.x64 --add Microsoft.VisualStudio.Component.WindowsAppSdkSupport.Cpp --add Microsoft.VisualStudio.ComponentGroup.UWP.VC --add Microsoft.VisualStudio.ComponentGroup.MSIX.Packaging --add Microsoft.VisualStudio.Component.Windows11SDK.26100 --add Microsoft.Net.Component.4.7.2.TargetingPack
@@ -28,6 +28,8 @@ pwsh -NoProfile -File tools/agent-dock/Test-Workbench.ps1
 固定版本没有 .gitmodules，脚本仅在实际存在时执行 `git submodule update --init --recursive`。脚本导入 tools/OpenConsole.psm1，调用 Set-MsBuildDevEnvironment、Invoke-OpenConsoleBuild（Debug/x64）、Invoke-OpenConsoleTests（默认单元测试）。模块会下载本地 VSSetup 模块及 NuGet 依赖，需要网络。遇网络问题可使用用户提供的代理 192.168.3.50:7890，注意不要将凭证写入日志。
 
 上游构建函数连续运行两次 NuGet 和 MSBuild，测试函数循环执行 TAEF，仅检查最终 LASTEXITCODE 会遗漏早期失败。包装器使用 ErrorActionPreference=Stop 和 PSNativeCommandUseErrorActionPreference=true，使内部每次非零原生退出立即中止，同时显式检查阶段退出码。未找到命令也抛错。默认 tests.xml 包含 12 套 unit；feature/uia/winconpty 不属于默认单元测试，不宣称已覆盖。
+
+当前 `LocalTests_TerminalApp` 的 UAP 用例需要匹配版本的 Te.Service 及包部署条件。普通权限下前台启动实际返回 `0x80070005`；管理员安装请求被系统报告为用户取消，服务未安装，不能把 UI 测试项目编译成功当成用例通过。没有更改 RunAs 来绕过宿主，也没有自动开启开发者模式。后续在具备条件的机器按[微软 Te.Service 文档](https://learn.microsoft.com/windows-hardware/drivers/taef/te-service)准备测试环境再运行；其余纯原生测试和 Rust 服务测试可独立执行。
 
 ## 启动与验收
 

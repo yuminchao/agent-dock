@@ -3,6 +3,7 @@
   "archive_sha256": "05FB1AF7AB0DC9AB5F2C2B644CF80408140A0F90549064067B5BC99F901A1009",
   "commit": "099394b92e24937b1e9ead0ad39059ba4695c8f2",
   "modifications": [
-    "Added upstream-lock.json and .gitignore; generated Cargo.lock during validation; upstream Rust sources unchanged"
+    "Added upstream-lock.json and .gitignore; generated Cargo.lock during validation",
+    "Applied local metadata schema and write-path changes described in LOCAL-PATCHES.md; repository, commit and archive digest identify the original upstream source"
   ]
 }
