@@ -15,6 +15,10 @@
              mc:Ignorable="d">
 
     <Grid x:Name="HeaderStackPanel">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="Auto" />
             <ColumnDefinition Width="*" />
@@ -84,5 +88,8 @@
                 <mtu:TextMenuFlyout />
             </TextBox.ContextFlyout>
         </TextBox>
+        <TextBlock Grid.Row="1" Grid.ColumnSpan="2" FontSize="10"
+                   Text="{x:Bind NavigationState, Mode=OneWay}"
+                   TextTrimming="CharacterEllipsis" Visibility="{x:Bind NavigationMode, Mode=OneWay}" />
     </Grid>
 </UserControl>

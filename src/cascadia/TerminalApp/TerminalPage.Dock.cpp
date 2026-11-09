@@ -783,6 +783,19 @@ namespace winrt::TerminalApp::implementation
             std::sort(liveOrder.begin(), liveOrder.end());
             const auto originalSessions = orderedSessions;
             for (size_t i = 0; i < liveSlots.size(); ++i) orderedSessions[liveSlots[i]] = originalSessions[liveOrder[i].second];
+            const auto sessionState = [&](const agent_dock::Session& session) -> hstring {
+                std::wstring state;
+                switch (session.state)
+                {
+                case agent_dock::SessionState::Starting: state = L"启动中"; break;
+                case agent_dock::SessionState::Running: state = L"运行中"; break;
+                case agent_dock::SessionState::Exited: state = L"已退出"; break;
+                case agent_dock::SessionState::Failed: state = L"启动失败"; break;
+                }
+                std::lock_guard lock{ dockStateMutex };
+                if (dockLifecycle.pending.contains(session.id)) state += L" · 登记未保存";
+                return hstring{state};
+            };
             Microsoft::UI::Xaml::Controls::TreeViewNode terminals;
             terminals.Content(box_value(L"终端"));
             terminals.IsExpanded(true);
@@ -792,7 +805,7 @@ namespace winrt::TerminalApp::implementation
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
                 winrt::TerminalApp::Tab live{nullptr};
                 for (const auto& binding : _dockTabs) if (binding.first == session.id) live = binding.second;
-                node.Content(_DockTabLabel(hstring{live ? session.name : session.name + (session.state == agent_dock::SessionState::Failed ? L" · Failed" : L" · Exited")}, live));
+                node.Content(_DockTabLabel(hstring{live ? session.name : session.name + L" · " + std::wstring{sessionState(session)}}, live, sessionState(session)));
                     if (!live)
                     {
                         const auto label = node.Content().as<Windows::UI::Xaml::FrameworkElement>();
@@ -841,7 +854,7 @@ namespace winrt::TerminalApp::implementation
                     Microsoft::UI::Xaml::Controls::TreeViewNode child;
                     winrt::TerminalApp::Tab live{nullptr};
                     for (const auto& binding : _dockTabs) if (binding.first == session.id) live = binding.second;
-                    child.Content(_DockTabLabel(hstring{live ? session.name : session.name + (session.state == agent_dock::SessionState::Failed ? L" · Failed" : L" · Exited")}, live));
+                    child.Content(_DockTabLabel(hstring{live ? session.name : session.name + L" · " + std::wstring{sessionState(session)}}, live, sessionState(session)));
                     if (!live)
                     {
                         const auto label = child.Content().as<Windows::UI::Xaml::FrameworkElement>();
@@ -1116,10 +1129,10 @@ namespace winrt::TerminalApp::implementation
     }
 
     // 标签仅持有原生 Tab 的弱引用，菜单继续调用既有关闭、复制和移动动作。
-    // Args: title: 显示名称；tab: 活标签或历史记录的空引用。
+    // Args: title: 显示名称；tab: 活标签或历史记录的空引用；state: 来源会话状态。
     // Returns: 带可访问名称的菜单锚点。
     // Raises: Windows Runtime 或资源分配错误。
-    Windows::UI::Xaml::FrameworkElement TerminalPage::_DockTabLabel(const hstring& title, const winrt::TerminalApp::Tab& tab)
+    Windows::UI::Xaml::FrameworkElement TerminalPage::_DockTabLabel(const hstring& title, const winrt::TerminalApp::Tab& tab, const hstring& state)
     {
         Windows::UI::Xaml::FrameworkElement label{ nullptr };
         winrt::TerminalApp::TabHeaderControl header{ nullptr };
@@ -1128,6 +1141,7 @@ namespace winrt::TerminalApp::implementation
             header = winrt::TerminalApp::TabHeaderControl{};
             header.NavigationMode(true);
             header.Title(tab.Title());
+            header.NavigationState(state);
             header.Width(210);
             header.RenamerMaxWidth(125);
             if (tab.TabViewItem().IconSource())

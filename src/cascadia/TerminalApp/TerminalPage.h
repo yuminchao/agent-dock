@@ -288,9 +288,9 @@ namespace winrt::TerminalApp::implementation
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, winrt::TerminalApp::Tab>> _dockNativeNodes;
         // 弱引用排队刷新，关闭或调度失败不影响原生流程。Raises: 不抛出。
         void _QueueDockRefresh() noexcept;
-        // 创建原生菜单标签。Args: title: 显示名称；tab: 可空的本窗口标签。
+        // 创建原生菜单标签。Args: title: 显示名称；tab: 可空的本窗口标签；state: 工作台状态。
         // Returns: 可访问的文本元素，右键菜单仍使用原生动作。
-        Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab);
+        Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab, const winrt::hstring& state = L"");
         // 撤销标题订阅。Args: tab: 指定标签或空值。Returns: 无。Raises: 不抛出。
         void _DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab = nullptr) noexcept;
         // 重绑内容。Args: 无。Returns: 无。Raises: 不抛出。

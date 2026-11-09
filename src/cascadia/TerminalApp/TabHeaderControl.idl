@@ -11,6 +11,7 @@ namespace TerminalApp
         Boolean NavigationMode { get; set; };
         Windows.UI.Xaml.Controls.IconElement NavigationIcon { get; set; };
         String Title { get; set; };
+        String NavigationState { get; set; };
         Double RenamerMaxWidth { get; set; };
 
         TabHeaderControl();
