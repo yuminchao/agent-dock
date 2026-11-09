@@ -164,3 +164,32 @@ fn unknown_commit_can_save_and_retry_is_duplicate() {
     );
     assert_eq!(changed["error"]["code"], "InvalidParams");
 }
+
+#[test]
+fn oversized_valid_query_has_actionable_error_and_preserves_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Dispatcher::open(dir.path(), Duration::from_secs(5)).unwrap();
+    register(&mut d);
+    for index in 0..20 {
+        let mut e = event();
+        e["event_id"] = json!(format!("e{index}"));
+        e["message_id"] = json!(format!("m{index}"));
+        e["text"] = json!("x".repeat(60_000));
+        assert_eq!(
+            call(&mut d, "ingest", json!({"event":e}))["result"]["outcome"],
+            "Saved"
+        );
+    }
+    let response = call(&mut d, "messages", json!({"session_id":"s"}));
+    assert_eq!(
+        response["error"]["message"],
+        "响应超限，请分页或缩小查询范围"
+    );
+    assert_eq!(
+        call(&mut d, "search", json!({"query":"","offset":0,"limit":100}))["result"]["hits"]
+            .as_array()
+            .unwrap()
+            .len(),
+        20
+    );
+}

@@ -153,6 +153,7 @@ fn history_error(error: HistoryError) -> ErrorCode {
         HistoryError::InvalidEvent
         | HistoryError::InvalidSearch
         | HistoryError::IdentityMismatch => ErrorCode::InvalidParams,
+        HistoryError::ResultTooLarge => ErrorCode::ResultTooLarge,
         HistoryError::Cancelled => ErrorCode::Cancelled,
         HistoryError::Busy => ErrorCode::Busy,
         HistoryError::Storage(_) => ErrorCode::Unavailable,
@@ -176,6 +177,7 @@ fn queue_error(error: QueueError) -> ErrorCode {
 }
 fn message(code: &ErrorCode) -> &'static str {
     match code {
+        ErrorCode::ResultTooLarge => "响应超限，请分页或缩小查询范围",
         ErrorCode::Timeout => "等待超时，结果未知；可用相同事件幂等重试",
         ErrorCode::Disabled => "历史录制已关闭",
         ErrorCode::Stale => "事件已过期",

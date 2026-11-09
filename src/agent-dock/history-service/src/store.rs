@@ -25,6 +25,7 @@ impl History {
     ///     HistoryError: 打开或迁移失败。
     pub fn open(path: &Path) -> Result<Self, HistoryError> {
         let mut connection = Connection::open(path)?;
+        connection.set_limit(rusqlite::limits::Limit::SQLITE_LIMIT_LENGTH, 1_048_576)?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
         connection.busy_timeout(std::time::Duration::from_millis(3000))?;
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -251,6 +252,6 @@ impl History {
                 is_final: r.get(12)?,
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+        crate::bounded_rows(rows)
     }
 }

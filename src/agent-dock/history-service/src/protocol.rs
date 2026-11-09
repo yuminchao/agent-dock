@@ -93,6 +93,7 @@ pub struct ContextParams {
 /// 对外错误码；不携带 SQL、文件路径或底层异常。
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub enum ErrorCode {
+    ResultTooLarge,
     InvalidParams,
     Disabled,
     Stale,

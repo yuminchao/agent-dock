@@ -1,6 +1,6 @@
 # 历史存储协议 v1
 
-本协议规定本地存储库、纯 codec 与可信宿主分派；生产 IPC、UI 和 CLI 采集留给后续任务。
+本协议规定本地存储库、纯 codec 与可信宿主分派；Windows 生产 IPC 见文末；原生启动集成、UI 和 CLI 采集留给后续任务。
 
 ## 纯库协议 codec（独立子交付）
 
@@ -25,7 +25,7 @@
 
 ## 可信宿主 Dispatcher
 
-`Dispatcher::open(directory, timeout)` 打开同目录 history.db 与独立设置，内部独占一个 Arc<Service>、一个 WriteQueue 和管理连接；同一目录不得建立第二个协调实例。`dispatch_bytes` 解码并执行真实操作，返回 JSON Value，由传输序列化并追加 LF。本层不是鉴权边界，不接受 actor 权限声明；调用者必须是可信宿主，未来传输负责当前用户 ACL、宿主 bootstrap、workspace 绑定与授权，不得向 agent 暴露管理入口。没有生产监听器或 Windows 命名管道实现。
+`Dispatcher::open(directory, timeout)` 打开同目录 history.db 与独立设置，内部独占一个 Arc<Service>、一个 WriteQueue 和管理连接；同一目录不得建立第二个协调实例。`dispatch_bytes` 解码并执行真实操作，返回 JSON Value，由传输序列化并追加 LF。本层不是鉴权边界，不接受 actor 权限声明；调用者必须是可信宿主，未来传输负责当前用户 ACL、宿主 bootstrap、workspace 绑定与授权，不得向 agent 暴露管理入口。Windows 生产监听器已在独立可执行程序实现，见文末。
 
 成功 result：register 为 `{registered:true}`；ingest 为 `{outcome:"Saved"}` 或 `{outcome:"Duplicate"}`；messages/context 为 `{messages:[Message...]}`；search 为 `{hits:[SearchHit...]}`；delete_session 为 `{deleted:true}`；status/set_recording 为 `{enabled:bool,generation:u64}`。Message 与 SearchHit 字段对应公开 Rust 模型。Saved 仅在真实收据确认 Applied 后返回。旧代数/墓碑映射 Stale，禁用映射 Disabled，版本缺口或身份冲突映射 InvalidParams；Busy、Cancelled、Unavailable 分别保留，固定中文错误不泄露正文、路径或 SQL。
 
@@ -48,3 +48,33 @@ interrupt_handle 可跨线程调用 interrupt；读取取消映射为 HistoryErr
 schema v3 兼容 v1/v2，保留消息行号、ctime/mtime、事件、索引及外键。新增 tombstone 公共字段均为非空 INTEGER，isvalid 默认1且限0/1，ctime/mtime 默认0但实际插入显式UTC毫秒；更新只推进mtime。capture_generation 为非负 INTEGER 默认0。SQLite sqlite_sequence 是系统表。
 
 清除状态可由 capture_generation>0 表达。删除历史不删除长期记忆，不调用记忆接口；后续界面必须说明长期记忆独立。未承诺取证级擦除文件或备份。存储调用为同步，后续界面须放入工作线程；本任务不声称 UI 非阻塞已验收。
+
+## Windows 生产宿主传输
+
+`history-service.exe --directory DIR --pipe NAME --host-pid PID` 是真实生产服务入口；参数顺序固定，目录须已存在。NAME 仅允许 1—128 字节 ASCII 字母、数字和连字符，服务仅创建 `\\.\pipe\NAME`，不接受路径、远程主机或 TCP。`--help` 不打开数据。失败仅打印固定中文诊断，不打印路径、正文、SQL、令牌或底层异常。
+
+启动方必须是可信原生宿主进程，服务以 Toolhelp 查询实际父 PID，与参数核对，并打开父进程句柄比较主令牌用户 SID。安全边界不是单纯同用户 ACL：管道以显式当前 SID/SYSTEM DACL、FIRST_PIPE_INSTANCE、REJECT_REMOTE_CLIENTS 创建；连接后以 GetNamedPipeClientProcessId 强制等于启动宿主 PID。因此 agent/MCP 即使同一用户且拿到管道名，也不能成为管理客户端。恶意同用户程序对宿主进程本身的注入、调试或句柄窃取不在该边界内。
+
+原生启动约定：宿主用 BCryptGenRandom(BCRYPT_USE_SYSTEM_PREFERRED_RNG) 生成全新 32 字节一次性随机值；CreatePipe 创建匿名管道，读端可继承、写端清除 HANDLE_FLAG_INHERIT。通过 STARTUPINFOEX/PROC_THREAD_ATTRIBUTE_HANDLE_LIST 仅白名单继承匿名读端及必要标准流，STARTF_USESTDHANDLES 的 hStdInput 设为读端，CreateProcessW 开启 bInheritHandles。不要继承宿主其他句柄，不要把凭据正文放进 argv、环境或日志。宿主关闭自己持有的读端，将恰好32字节写入写端后关闭。服务十秒内通过 PeekNamedPipe 判断可读字节后读取匿名管道，父进程退出立即终止；不读取任何用户 token/auth profile 文件。测试 launcher 使用 Rust Command 的标准输入继承真实匿名管道路径，并实际调用 BCryptGenRandom。
+
+宿主从自己的 PID 连接命名管道，第一行必须为严格对象 `{"bootstrap":"64位小写十六进制凭据"}`，无额外字段；服务只接受一次并回复 `{"authenticated":true}`。其后连接具有固定可信宿主管理能力，不能通过 JSON actor 字段切换身份。宿主必须在转发前最终覆盖事件 workspace/client/session 绑定，并对 UI 的跨项目搜索意图授权；禁止把管理凭据或连接转交给 agent/MCP。当前只服务启动宿主同进程的多窗口，不支持未授权的其他应用进程共享。断开、鉴权失败或超时即退出，不重连，不重新使用 bootstrap。若宿主需要重启服务，必须生成新凭据。
+
+单实例：服务在读取设置和打开数据库之前以 CreateFileW(OPEN_ALWAYS, share=0) 独占同目录 history-service.lock，整个服务生命周期保持句柄，退出自动释放；不截断锁文件。另一个生产实例即使使用不同管道名也失败。同名管道碰撞也失败，不接管已有端点。纯 Rust History/Dispatcher 仍是内部库接口，不应从另一个生产入口绕过该锁。
+
+每连接顺序处理一个请求；仅一个服务连接和一个存储队列，不无限创建连接线程。命名管道 accept/read/write 使用 OVERLAPPED 事件，每25毫秒检查宿主生存与截止时间，超时 CancelIoEx 并等待该操作回收后关闭；不是用阻塞 ReadFile 模拟超时。accept、bootstrap、首字节到每完整帧、每响应发送各最多十秒；认证后尚无下一帧首字节时允许持久空闲，无需心跳，仅每25毫秒检测宿主生存；慢速逐字节发送不能重置帧截止时间。服务要求 LF/CRLF，不接受 EOF 结束的未完整帧（纯 codec 的 EOF 接受行为不适用于生产传输）。JSON 正文最多1MiB；超限即关闭连接，不无限排空无LF输入。畸形但完整的普通请求返回固定 InvalidParams，可继续后续请求。
+
+管理请求执行期间独立十秒定时线程触发 SQLite interrupt；同步 SQLite busy 最多3秒，真实写入收据最多5秒。定时器完成后立即回收，最多一个计时线程；不是无限 thread-per-request。内部队列仍有256容量，但生产串行入口不会并发灌满它。有限 shutdown 使用鉴权后的精确帧 `{"shutdown":true}`，回复相同帧后排空队列退出；宿主断开、退出也关闭服务。未来原生启动方仍应放入 KILL_ON_JOB_CLOSE Job，作为宿主非正常退出的额外进程寿命保障。
+
+响应 JSON 正文同样最多1MiB，序列化通过有限 Writer，超限返回固定 InvalidParams。SQLite 每行长度限制1MiB，查询逐条累计序列化预算超过1,048,000字节即失败，不先加载整会话。messages/context 超预算应改用 search 的 offset/limit 分页缩小范围；这里不声称无界会话可一次返回，也不悄悄截断数据。search 每页1—100条；查询分页不是长期一致快照。
+
+本次仅交付传输与进程接口。原生 CreateProcess/Job 集成、宿主 workspace 绑定实现、UI/CLI 采集及全 Task3 验收仍须后续完成。
+
+请求十秒执行超时会先触发 SQLite interrupt；若再两秒仍未返回，进程以固定诊断失败退出，避免同步文件系统异常造成无限等待。此时结果未知，宿主应以相同事件身份重试。正常 shutdown 和断连均走有界队列排空。
+
+### 审查后补充：生命周期与查询超限
+
+父进程句柄除 PID/SID 外必须通过 GetProcessTimes 创建时间检查：父创建时间不可晚于服务创建时间，防止打开句柄前 PID 被复用。独立生命周期监控覆盖初始化十二秒、请求十二秒；父进程消失后的最终退出上限三秒，所有退出路径在 Dispatcher/写队列析构前启动五秒排空最终期限，超限以失败进程退出（结果未知）。空闲已认证连接没有阶段期限，不因十秒无请求被杀死。最终 monitor 只在资源已析构完毕后停止。
+
+查询累计预算与最终响应预算超限统一为新增错误码 `ResultTooLarge`、固定中文“响应超限，请分页或缩小查询范围”。保留1MiB预算，查询失败不删除已有历史。之前把该情况归为 InvalidParams 的说明由此替代。
+
+匿名 stdin、恰好32字节后关闭是启动宿主契约；服务实际仅检验 PIPE 类型并读满前32字节，不验证匿名性或第33字节/EOF。测试公开管道名使用独立 CSPRNG 随机数，禁止从 bootstrap 推导名称。

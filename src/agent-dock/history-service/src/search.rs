@@ -95,7 +95,7 @@ impl History {
                 })
             },
         )?;
-        let result = rows.collect::<Result<Vec<_>, _>>()?;
+        let result = crate::bounded_rows(rows)?;
         drop(stmt);
         tx.commit()?;
         Ok(result)
@@ -143,7 +143,7 @@ impl History {
                 is_final: r.get(12)?,
             })
         })?;
-        let result = rows.collect::<Result<Vec<_>, _>>()?;
+        let result = crate::bounded_rows(rows)?;
         drop(stmt);
         tx.commit()?;
         Ok(result)

@@ -45,6 +45,7 @@ pub enum IngestResult {
 }
 #[derive(Debug)]
 pub enum HistoryError {
+    ResultTooLarge,
     InvalidEvent,
     InvalidSearch,
     Cancelled,
