@@ -1,0 +1,175 @@
+use agent_dock_mcp::{Backend, Bridge, MAX, parse, run, tool};
+use serde_json::{Value, json};
+
+#[test]
+fn escaped_backend_result_is_bounded_and_keeps_session_alive() {
+    struct Large {
+        rejected: bool,
+    }
+    impl Backend for Large {
+        fn call(&mut self, _: &str, _: Value) -> Result<Value, &'static str> {
+            let text = "\\".repeat(300_000);
+            let value = if self.rejected {
+                json!({"id":1,"error":{"code":"OverBudget","details":{"draft":text}}})
+            } else {
+                json!({"id":1,"result":{"content":text,"version":2}})
+            };
+            assert!(serde_json::to_vec(&value).unwrap().len() < MAX);
+            Ok(value)
+        }
+    }
+    for rejected in [false, true] {
+        let input = concat!(
+            "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{},\"clientInfo\":{\"name\":\"fixture\",\"version\":\"1\"}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":\"large-result\",\"method\":\"tools/call\",\"params\":{\"name\":\"memory_write\",\"arguments\":{\"scope\":\"project\",\"name\":\"notes.md\",\"content\":\"draft\",\"expected\":1}}}\n",
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n"
+        );
+        let mut output = Vec::new();
+        run(
+            std::io::Cursor::new(input),
+            &mut output,
+            &mut Large { rejected },
+        )
+        .unwrap();
+        let lines = output
+            .split(|b| *b == b'\n')
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>();
+        assert_eq!(lines.len(), 3);
+        assert!(lines.iter().all(|s| s.len() <= MAX));
+        let reply = parse(lines[1]).unwrap();
+        assert_eq!(reply["id"], "large-result");
+        assert_eq!(reply["result"]["isError"], true);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(if rejected {
+            "BackendRejectedResponseTooLarge"
+        } else {
+            "BackendCompletedResponseTooLarge"
+        }));
+        assert_eq!(parse(lines[2]).unwrap()["id"], 3);
+    }
+}
+struct Fake {
+    calls: usize,
+}
+impl Backend for Fake {
+    fn call(&mut self, _: &str, _: Value) -> Result<Value, &'static str> {
+        self.calls += 1;
+        Ok(json!({"id":1,"error":{"code":"Disabled","details":null}}))
+    }
+}
+fn ready() -> (Bridge, Fake) {
+    let mut b = Bridge::default();
+    let mut f = Fake { calls: 0 };
+    let v=b.dispatch(br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#,&mut f).unwrap();
+    assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
+    assert!(
+        b.dispatch(
+            br#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            &mut f
+        )
+        .is_none()
+    );
+    (b, f)
+}
+#[test]
+fn fields_and_permissions() {
+    for field in ["workspace_id", "actor", "session", "context", "source"] {
+        let mut a = json!({"scope":"project","name":"a.md"});
+        a[field] = json!("other");
+        assert!(tool(&json!({"name":"memory_read","arguments":a})).is_err());
+    }
+    for name in ["/a.md", "../a.md", "C:/a.md", "a\\b.md", "a/../b.md"] {
+        assert!(
+            tool(&json!({"name":"memory_read","arguments":{"scope":"project","name":name}}))
+                .is_err()
+        );
+    }
+    for expected in [json!(-1), json!(1.2), json!("1")] {
+        assert!(tool(&json!({"name":"memory_delete","arguments":{"scope":"personal","name":"a.md","expected":expected}})).is_err());
+    }
+    assert!(tool(&json!({"name":"memory_set_enabled","arguments":{}})).is_err());
+}
+#[test]
+fn disabled_and_notification() {
+    let (mut b, mut f) = ready();
+    let request = json!({"jsonrpc":"2.0","id":"same","method":"tools/call","params":{"name":"memory_list","arguments":{}}});
+    let r = b
+        .dispatch(&serde_json::to_vec(&request).unwrap(), &mut f)
+        .unwrap();
+    assert_eq!(r["id"], "same");
+    assert_eq!(r["result"]["isError"], true);
+    assert!(
+        r["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Disabled")
+    );
+    assert!(
+        b.dispatch(
+            br#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"memory_list"}}"#,
+            &mut f
+        )
+        .is_none()
+    );
+    assert_eq!(f.calls, 1);
+}
+#[test]
+fn malformed_duplicate_utf8() {
+    for data in [
+        b"{".as_slice(),
+        b"{\"x\":1,\"x\":2}",
+        b"{\"x\":{\"a\":1,\"a\":2}}",
+        &[255],
+    ] {
+        assert!(parse(data).is_err());
+    }
+    let (mut b, mut f) = ready();
+    assert_eq!(b.dispatch(b"{", &mut f).unwrap()["error"]["code"], -32700);
+    assert_eq!(b.dispatch(b"[]", &mut f).unwrap()["error"]["code"], -32600);
+}
+#[test]
+fn bounded_stdio_and_eof() {
+    let mut f = Fake { calls: 0 };
+    let mut out = Vec::new();
+    run(std::io::Cursor::new(b"{\"jsonrpc\":\"2.0\",\"method\":\"ping\"}\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n"),&mut out,&mut f).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(parse(text.as_bytes()).unwrap()["id"], 7);
+    assert!(
+        run(
+            std::io::Cursor::new(vec![b'x'; MAX + 2]),
+            Vec::new(),
+            &mut f
+        )
+        .is_err()
+    );
+}
+#[test]
+fn real_child_stdout_and_exit() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_agent-dock-mcp"))
+        .args([
+            "--pipe",
+            "absent-fixture",
+            "--host-pid",
+            &std::process::id().to_string(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    assert_eq!(parse(&output.stdout).unwrap()["id"], 9);
+}

@@ -1,0 +1,265 @@
+use serde::{
+    Deserialize, Deserializer,
+    de::{self, MapAccess, SeqAccess, Visitor},
+};
+use serde_json::{Value, json};
+use std::{
+    fmt,
+    io::{self, BufRead, Write},
+};
+pub const MAX: usize = 1_048_576;
+pub mod client;
+
+struct LimitedWriter(Vec<u8>);
+impl Write for LimitedWriter {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() > MAX - self.0.len() {
+            return Err(io::Error::other("ResultTooLarge"));
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+/// 在固定容量内序列化 JSON，转义膨胀也不能越过容量。
+/// Args: value: 待编码值。Returns: 有界 UTF-8。Raises: 编码结果超过上限。
+fn encode(value: &Value) -> io::Result<Vec<u8>> {
+    let mut writer = LimitedWriter(Vec::with_capacity(MAX));
+    serde_json::to_writer(&mut writer, value)?;
+    Ok(writer.0)
+}
+/// 对无法交付的工具结果说明后端执行状态，不截断正文或草稿。
+/// Args: rejected: 后端是否明确拒绝。Returns: 固定工具错误。Raises: 无。
+fn oversized_tool(rejected: bool) -> Value {
+    let text = if rejected {
+        "BackendRejectedResponseTooLarge: backend rejected the operation; its error details or draft exceed the MCP response limit and are omitted."
+    } else {
+        "BackendCompletedResponseTooLarge: backend completed the operation; its result exceeds the MCP response limit and is omitted. Writes may already be committed; do not retry automatically."
+    };
+    json!({"content":[{"type":"text","text":text}],"isError":true})
+}
+/// 严格解析任意层 JSON，拒绝重复字段。
+/// Args: input: UTF-8 JSON。Returns: 无重复字段的值。Raises: JSON 错误。
+pub fn parse(input: &[u8]) -> Result<Value, serde_json::Error> {
+    struct Strict(Value);
+    impl<'de> Deserialize<'de> for Strict {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = Strict;
+                fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                    f.write_str("JSON")
+                }
+                fn visit_map<M: MapAccess<'de>>(self, mut m: M) -> Result<Strict, M::Error> {
+                    let mut out = serde_json::Map::new();
+                    while let Some((k, v)) = m.next_entry::<String, Strict>()? {
+                        if out.insert(k, v.0).is_some() {
+                            return Err(de::Error::custom("duplicate"));
+                        }
+                    }
+                    Ok(Strict(Value::Object(out)))
+                }
+                fn visit_seq<S: SeqAccess<'de>>(self, mut s: S) -> Result<Strict, S::Error> {
+                    let mut v = Vec::new();
+                    while let Some(x) = s.next_element::<Strict>()? {
+                        v.push(x.0);
+                    }
+                    Ok(Strict(Value::Array(v)))
+                }
+                fn visit_bool<E: de::Error>(self, v: bool) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_u64<E: de::Error>(self, v: u64) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_i64<E: de::Error>(self, v: i64) -> Result<Strict, E> {
+                    Ok(Strict(v.into()))
+                }
+                fn visit_f64<E: de::Error>(self, v: f64) -> Result<Strict, E> {
+                    Ok(Strict(json!(v)))
+                }
+                fn visit_unit<E: de::Error>(self) -> Result<Strict, E> {
+                    Ok(Strict(Value::Null))
+                }
+            }
+            d.deserialize_any(V)
+        }
+    }
+    serde_json::from_slice::<Strict>(input).map(|v| v.0)
+}
+pub trait Backend {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str>;
+}
+#[derive(Default)]
+pub struct Bridge {
+    initialized: bool,
+    ready: bool,
+}
+fn error(id: Value, code: i32) -> Value {
+    json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":match code {-32700=>"Parse error",-32601=>"Method not found",-32602=>"Invalid params",_=>"Invalid request"}}})
+}
+fn valid_name(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        s.ends_with(".md")
+            && !s.contains(['\\', ':', '\0'])
+            && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+    })
+}
+/// 将四项工具参数映射为受限内层调用。
+/// Args: p: tools/call 参数。Returns: 方法及参数。Raises: 不允许的工具或字段。
+pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
+    let obj = p.as_object().ok_or(-32602)?;
+    if obj.keys().any(|k| k != "name" && k != "arguments") {
+        return Err(-32602);
+    }
+    let (method, keys) = match p["name"].as_str() {
+        Some("memory_list") => ("memory.list", vec![]),
+        Some("memory_read") => ("memory.read", vec!["scope", "name"]),
+        Some("memory_write") => ("memory.write", vec!["scope", "name", "expected", "content"]),
+        Some("memory_delete") => ("memory.delete", vec!["scope", "name", "expected"]),
+        _ => return Err(-32602),
+    };
+    let empty = json!({});
+    let a = p.get("arguments").unwrap_or(&empty);
+    let o = a.as_object().ok_or(-32602)?;
+    if o.len() != keys.len() || o.keys().any(|k| !keys.contains(&k.as_str())) {
+        return Err(-32602);
+    }
+    if !keys.is_empty()
+        && (!matches!(a["scope"].as_str(), Some("personal" | "project")) || !valid_name(&a["name"]))
+    {
+        return Err(-32602);
+    }
+    if keys.contains(&"expected") && a["expected"].as_u64().is_none() {
+        return Err(-32602);
+    }
+    if keys.contains(&"content") && !a["content"].is_string() {
+        return Err(-32602);
+    }
+    Ok((method, a.clone()))
+}
+pub fn tools() -> Value {
+    let items=[("memory_list",vec![]),("memory_read",vec!["scope","name"]),("memory_write",vec!["scope","name","expected","content"]),("memory_delete",vec!["scope","name","expected"])].into_iter().map(|(name,keys)|{
+        let mut props=serde_json::Map::new();for k in &keys{props.insert((*k).into(),match *k{"scope"=>json!({"type":"string","enum":["personal","project"]}),"expected"=>json!({"type":"integer","minimum":0}),_=>json!({"type":"string"})});}
+        json!({"name":name,"description":"Access memory in the host-bound session","inputSchema":{"type":"object","properties":props,"required":keys,"additionalProperties":false}})
+    }).collect::<Vec<_>>();
+    json!({"tools":items})
+}
+impl Bridge {
+    /// 顺序处理 MCP 请求；通知永不响应或执行工具。
+    /// Args: bytes: 单帧；backend: 已绑定能力。Returns: 可选响应。Raises: 错误编码为 JSON-RPC。
+    pub fn dispatch(&mut self, bytes: &[u8], backend: &mut impl Backend) -> Option<Value> {
+        let v = match parse(bytes) {
+            Ok(v) => v,
+            Err(_) => return Some(error(Value::Null, -32700)),
+        };
+        let id = v.get("id").cloned();
+        let valid = v.is_object()
+            && v["jsonrpc"] == "2.0"
+            && v["method"].is_string()
+            && id
+                .as_ref()
+                .is_none_or(|id| id.is_string() || id.as_i64().is_some() || id.as_u64().is_some());
+        if !valid {
+            return Some(error(Value::Null, -32600));
+        }
+        let method = v["method"].as_str().unwrap();
+        if id.is_none() {
+            if method == "notifications/initialized" && self.initialized {
+                self.ready = true;
+            }
+            return None;
+        }
+        let id = id.unwrap();
+        let p = &v["params"];
+        let result = match method {
+            "initialize" if !self.initialized => {
+                if !p["protocolVersion"].is_string()
+                    || !p["capabilities"].is_object()
+                    || !p["clientInfo"]["name"].is_string()
+                    || !p["clientInfo"]["version"].is_string()
+                {
+                    return Some(error(id, -32602));
+                }
+                self.initialized = true;
+                let version = match p["protocolVersion"].as_str().unwrap() {
+                    v @ ("2024-11-05" | "2025-03-26" | "2025-06-18") => v,
+                    _ => "2025-06-18",
+                };
+                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"agent-dock-memory","version":"0.1.0"}})
+            }
+            "ping" => json!({}),
+            "tools/list" if self.ready => tools(),
+            "tools/call" if self.ready => {
+                let (m, a) = match tool(p) {
+                    Ok(x) => x,
+                    Err(e) => return Some(error(id, e)),
+                };
+                match backend.call(m, a) {
+                    Ok(v) => {
+                        let failed = v.get("error").is_some();
+                        let payload = if failed { &v["error"] } else { &v["result"] };
+                        match encode(payload) {
+                            Ok(bytes) => {
+                                let text =
+                                    String::from_utf8(bytes).expect("JSON serializer emits UTF-8");
+                                let result = json!({"content":[{"type":"text","text":text}],"isError":failed});
+                                let response = json!({"jsonrpc":"2.0","id":id,"result":result});
+                                if encode(&response).is_err() {
+                                    return Some(
+                                        json!({"jsonrpc":"2.0","id":id,"result":oversized_tool(failed)}),
+                                    );
+                                }
+                                return Some(response);
+                            }
+                            Err(_) => oversized_tool(failed),
+                        }
+                    }
+                    Err(code) => json!({"content":[{"type":"text","text":code}],"isError":true}),
+                }
+            }
+            "tools/list" | "tools/call" | "initialize" => return Some(error(id, -32600)),
+            _ => return Some(error(id, -32601)),
+        };
+        Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    }
+}
+/// 有界读取 JSONL，EOF 退出，超限立即断开，stdout 只写协议。
+/// Args: input/output: stdio；backend: 绑定连接。Returns: 退出结果。Raises: I/O 失败。
+pub fn run(
+    mut input: impl BufRead,
+    mut output: impl Write,
+    backend: &mut impl Backend,
+) -> io::Result<()> {
+    let mut bridge = Bridge::default();
+    loop {
+        let mut frame = Vec::new();
+        loop {
+            let chunk = input.fill_buf()?;
+            if chunk.is_empty() {
+                return Ok(());
+            }
+            let end = chunk.iter().position(|b| *b == b'\n').map(|n| n + 1);
+            let n = end.unwrap_or(chunk.len());
+            if frame.len() + n > MAX + 1 {
+                return Err(io::Error::other("FrameTooLarge"));
+            }
+            frame.extend_from_slice(&chunk[..n]);
+            input.consume(n);
+            if end.is_some() {
+                break;
+            }
+        }
+        if let Some(v) = bridge.dispatch(&frame, backend) {
+            let bytes = encode(&v)?;
+            output.write_all(&bytes)?;
+            output.write_all(b"\n")?;
+            output.flush()?;
+        }
+    }
+}
