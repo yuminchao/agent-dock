@@ -529,6 +529,8 @@
     <ClInclude Include="DockClientProbe.h" />
     <ClCompile Include="DockClientProbe.cpp" />
     <ClInclude Include="DockProcessRunner.h" />
+    <ClInclude Include="DockHistoryHost.h" />
+    <ClCompile Include="DockHistoryHost.cpp" />
     <ClCompile Include="DockProcessRunner.cpp" />
     <ClInclude Include="DockTypes.h" />
     <ClInclude Include="DockStore.h" />
