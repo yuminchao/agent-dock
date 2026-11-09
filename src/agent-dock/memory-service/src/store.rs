@@ -336,12 +336,40 @@ impl Store {
         expected: u64,
         version: u64,
     ) -> Result<Document> {
+        self.restore_impl(ctx, scope, name, expected, version, false)
+    }
+    /// 正式恢复入口，恢复正文必须满足主题描述约束。
+    /// Args: ctx/scope/name: 目标；expected/version: 当前及历史版本。
+    /// Returns: 新版本。Raises: 无效描述、权限、预算或存储错误。
+    pub fn restore_note(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        version: u64,
+    ) -> Result<Document> {
+        self.restore_impl(ctx, scope, name, expected, version, true)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn restore_impl(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        version: u64,
+        strict: bool,
+    ) -> Result<Document> {
         let (bot, _) = scope.resolve(ctx)?;
         let v = files::version(&self.conn, version as i64)
             .map_err(err)?
             .ok_or(MemoryError::InvalidDocument)?;
         if v.bot != bot || v.name != name {
             return Err(MemoryError::Forbidden);
+        }
+        if strict && let Some(content) = &v.content {
+            crate::opening::description(name, content)?;
         }
         let source: Option<String> = self
             .conn
@@ -723,6 +751,11 @@ pub(crate) fn open_regular(
     Ok(file)
 }
 impl Store {
+    /// 释放已返回调用者的失败草稿缓存，不修改磁盘正文或历史。
+    /// Args: 无。Returns: 空。Raises: 无。
+    pub(crate) fn clear_budget_failure(&mut self) {
+        self.budget_failure = None;
+    }
     /// 读取最近一次超预算测量及完整未提交草稿。
     /// Args: 无。
     /// Returns: 最近失败信息。
