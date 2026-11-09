@@ -103,3 +103,36 @@ pub struct SearchHit {
     pub snippet: String,
     pub occurred_at_ms: i64,
 }
+
+/// 已登记会话的过滤和分页；无项目范围仅供宿主明确选择全部。
+#[derive(Debug, Clone)]
+pub struct ListSessionsRequest {
+    pub workspace_id: Option<String>,
+    pub client_id: Option<String>,
+    pub offset: u32,
+    pub limit: u32,
+}
+impl Default for ListSessionsRequest {
+    fn default() -> Self {
+        Self {
+            workspace_id: None,
+            client_id: None,
+            offset: 0,
+            limit: 20,
+        }
+    }
+}
+
+/// 登记名称快照及有效消息聚合；不包含正文或文件路径。
+#[derive(Debug, Clone, Serialize)]
+pub struct SessionSummary {
+    pub id: String,
+    pub workspace_id: String,
+    pub workspace_name: String,
+    pub client_id: String,
+    pub agent_kind: String,
+    pub session_name: String,
+    pub native_session_id: Option<String>,
+    pub message_count: u64,
+    pub last_message_at: Option<i64>,
+}

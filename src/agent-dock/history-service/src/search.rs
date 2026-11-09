@@ -1,6 +1,48 @@
 use crate::{History, HistoryError, Message, SearchHit, SearchRequest};
 use rusqlite::params;
 impl History {
+    /// 分页列出有效项目及客户端下的登记会话，包括没有消息的会话。
+    /// Args:
+    ///     request: 可选项目、客户端范围；limit 为1至100，offset 从零开始。
+    /// Returns:
+    ///     一致快照中的名称、消息数量和最近时间，按时间及会话ID倒序。
+    /// Raises:
+    ///     HistoryError: 参数非法、结果超限、查询取消、锁冲突或存储失败。
+    pub fn list_sessions(
+        &self,
+        request: &crate::ListSessionsRequest,
+    ) -> Result<Vec<crate::SessionSummary>, HistoryError> {
+        if !(1..=100).contains(&request.limit) {
+            return Err(HistoryError::InvalidSearch);
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        let mut stmt = tx.prepare("SELECT s.id,s.workspace_id,w.name,s.client_id,c.agent_kind,s.name,s.native_session_id,COUNT(m.id),MAX(m.occurred_at_ms) FROM history_sessions s JOIN history_workspaces w ON w.id=s.workspace_id JOIN history_clients c ON c.id=s.client_id AND c.workspace_id=s.workspace_id LEFT JOIN history_messages m ON m.session_id=s.id AND m.isvalid=1 WHERE s.isvalid=1 AND w.isvalid=1 AND c.isvalid=1 AND (?1 IS NULL OR s.workspace_id=?1) AND (?2 IS NULL OR s.client_id=?2) GROUP BY s.id ORDER BY MAX(m.occurred_at_ms) DESC,s.id DESC LIMIT ?3 OFFSET ?4")?;
+        let rows = stmt.query_map(
+            params![
+                request.workspace_id,
+                request.client_id,
+                request.limit,
+                request.offset
+            ],
+            |r| {
+                Ok(crate::SessionSummary {
+                    id: r.get(0)?,
+                    workspace_id: r.get(1)?,
+                    workspace_name: r.get(2)?,
+                    client_id: r.get(3)?,
+                    agent_kind: r.get(4)?,
+                    session_name: r.get(5)?,
+                    native_session_id: r.get(6)?,
+                    message_count: r.get::<_, i64>(7)? as u64,
+                    last_message_at: r.get(8)?,
+                })
+            },
+        )?;
+        let result = crate::bounded_rows(rows)?;
+        drop(stmt);
+        tx.commit()?;
+        Ok(result)
+    }
     /// 读取会话当前捕获代数。
     /// Args:
     ///     session_id: 已登记会话。

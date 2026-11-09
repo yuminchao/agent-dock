@@ -79,12 +79,32 @@ fn serialized_requests_use_real_store_and_receipts() {
     );
 }
 #[test]
-fn unsupported_and_bad_codec_preserve_id_without_echoing_input() {
+fn session_listing_and_bad_codec_preserve_id_without_echoing_input() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = Dispatcher::open(dir.path(), Duration::from_secs(5)).unwrap();
     assert_eq!(
-        call(&mut d, "list_sessions", json!({}))["error"]["code"],
-        "Unsupported"
+        call(&mut d, "list_sessions", json!({}))["result"]["sessions"],
+        json!([])
+    );
+    register(&mut d);
+    let listed = call(
+        &mut d,
+        "list_sessions",
+        json!({"workspace_id":"w","client_id":"c","offset":0,"limit":1}),
+    );
+    assert_eq!(listed["result"]["sessions"][0]["id"], "s");
+    assert_eq!(listed["result"]["sessions"][0]["message_count"], 0);
+    assert_eq!(
+        call(&mut d, "list_sessions", json!({"limit":0}))["error"]["code"],
+        "InvalidParams"
+    );
+    assert_eq!(
+        call(&mut d, "list_sessions", json!({"limit":101}))["error"]["code"],
+        "InvalidParams"
+    );
+    assert_eq!(
+        call(&mut d, "list_sessions", json!({"limit":null}))["error"]["code"],
+        "InvalidParams"
     );
     let bad = call(&mut d, "secret-body", json!({"sql":"private-path"}));
     assert_eq!(bad["request_id"], "req");

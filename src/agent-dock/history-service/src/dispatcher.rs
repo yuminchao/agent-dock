@@ -135,7 +135,9 @@ impl Dispatcher {
                     .map_err(|_| ErrorCode::Unavailable)?;
                 self.status()?
             }
-            Method::ListSessions(_) => return Err(ErrorCode::Unsupported),
+            Method::ListSessions(p) => {
+                json!({"sessions":self.history.list_sessions(&crate::ListSessionsRequest {workspace_id:p.workspace_id,client_id:p.client_id,offset:p.offset,limit:p.limit}).map_err(history_error)?})
+            }
         })
     }
     /// 从协调实例读取真实录制状态。

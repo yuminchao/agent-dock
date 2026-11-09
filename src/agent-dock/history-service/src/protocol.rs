@@ -19,7 +19,7 @@ struct Envelope {
     params: serde_json::Value,
 }
 
-/// 方法白名单；list_sessions 仅被识别，后续分派必须返回 Unsupported。
+/// 可信宿主可使用的方法白名单。
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Method {
@@ -31,12 +31,26 @@ pub enum Method {
     DeleteSession(SessionParams),
     Status(EmptyParams),
     SetRecording(RecordingParams),
-    ListSessions(EmptyParams),
+    ListSessions(ListSessionsParams),
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EmptyParams {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListSessionsParams {
+    pub workspace_id: Option<String>,
+    pub client_id: Option<String>,
+    #[serde(default)]
+    pub offset: u32,
+    #[serde(default = "default_session_limit")]
+    pub limit: u32,
+}
+fn default_session_limit() -> u32 {
+    20
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -158,6 +172,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ErrorResponse> {
     }))
     .map_err(|_| invalid(id.clone()))?;
     let valid = match &method {
+        Method::ListSessions(p) => (1..=100).contains(&p.limit),
         Method::Search(p) => {
             (1..=100).contains(&p.limit)
                 && p.query.chars().count() <= 256

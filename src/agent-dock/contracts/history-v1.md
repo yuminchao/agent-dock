@@ -17,7 +17,7 @@
 | context | message_row_id：正 i64；before/after：0—50 的 u32 |
 | status | 空对象 |
 | set_recording | enabled：布尔值 |
-| list_sessions | 空对象；分派明确返回 Unsupported，尚无存储列表实现 |
+| list_sessions | 可选 workspace_id/client_id：字符串或 null；offset：u32，缺省0；limit：1—100，缺省20；兼容空对象 |
 
 `decode_request(&[u8]) -> Result<Request, ErrorResponse>` 校验直接调用的字节上限。`read_request_line(&mut impl BufRead)` 返回 `io::Result<Option<Result<Vec<u8>, ErrorResponse>>>`：无剩余数据为 None；行读取成功后仍需调用 decode_request；空行交由解码器拒绝。每行 JSON 最多 1 MiB（1,048,576 UTF-8 字节），LF 或 CRLF 不计入，EOF 前无换行的最后一行也接受。超限行排空到下一 LF 或 EOF，只保留至多上限加1字节的内容，随后返回 InvalidParams；不会把超限行尾部当作新请求。调用方负责 reader 内部缓冲及读取超时；排空本身同步，不能声称具备时间上限。io::Error 后边界可能丢失，应关闭流，不尝试盲目恢复。
 
@@ -30,6 +30,12 @@
 成功 result：register 为 `{registered:true}`；ingest 为 `{outcome:"Saved"}` 或 `{outcome:"Duplicate"}`；messages/context 为 `{messages:[Message...]}`；search 为 `{hits:[SearchHit...]}`；delete_session 为 `{deleted:true}`；status/set_recording 为 `{enabled:bool,generation:u64}`。Message 与 SearchHit 字段对应公开 Rust 模型。Saved 仅在真实收据确认 Applied 后返回。旧代数/墓碑映射 Stale，禁用映射 Disabled，版本缺口或身份冲突映射 InvalidParams；Busy、Cancelled、Unavailable 分别保留，固定中文错误不泄露正文、路径或 SQL。
 
 ingest 使用唯一队列的 try_submit 和真实收据 wait_timeout；Timeout 表示结果未知（可能已经保存），可以同 event 幂等重试。等待上限由宿主配置，不包含同步解码、捕获或管理操作耗时，不能宣称所有调用均有端到端时间上限。关闭录制只阻止采集，已有记录仍可查询和删除；重新开启不补采。delete_session 通过 Service 同锁删除并推进代数。宿主可以使用 Dispatcher::interrupt_handle 从其他线程取消管理连接当前查询；传输层仍须实现请求生命周期和十秒读查询中断。
+
+## 分层会话浏览
+
+`list_sessions` 执行真实 SQLite 快照查询，result 为 `{sessions:[SessionSummary...]}`。SessionSummary 字段为 id（会话ID）、workspace_id、workspace_name（登记名称快照）、client_id、agent_kind、session_name、native_session_id（字符串或 null）、message_count（有效消息数）、last_message_at（最近有效消息时间毫秒，空会话为 null）。不返回正文或文件路径。仅列有效项目、客户端与会话；空会话及删除历史后的会话仍保留登记快照，数量为0。按 last_message_at DESC、id DESC 排序，null 排最后，offset/limit 在聚合后分页；不足 limit 表示该快照已无下一页。多页间存在并发写入时不承诺同一长期快照。累计序列化预算复用 bounded_rows，超限返回 ResultTooLarge；中断与 Busy 沿用已有查询语义。
+
+本接口仅供可信宿主管理，不能向 agent 暴露跨项目读取权限。workspace_id=None 只允许原生宿主在用户明确选择“全部项目”时绑定；客户端筛选使用稳定 client_id，不以 agent_kind 替代登记身份。
 
 ## 捕获与删除
 
