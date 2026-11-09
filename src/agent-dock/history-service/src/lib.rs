@@ -6,7 +6,7 @@ pub use model::{HistoryError, HistoryEvent, IngestResult, Message};
 pub use store::History;
 
 mod search;
-pub use model::{SearchHit, SearchRequest};
+pub use model::{ListSessionsRequest, SearchHit, SearchRequest, SessionSummary};
 pub mod dispatcher;
 pub mod protocol;
 pub mod queue;
