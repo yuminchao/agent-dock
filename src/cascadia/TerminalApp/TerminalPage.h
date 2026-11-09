@@ -338,6 +338,15 @@ namespace winrt::TerminalApp::implementation
         // 显示项目登记对话框，保存成功后发布工作区快照。
         // Returns: 异步完成；输入或保存错误在侧栏显示。
         safe_void_coroutine _DockAddWorkspace();
+        // 编辑捕获的项目或历史会话。Args: workspaceId: 项目；sessionId: 会话；remove: 移除或归档。
+        // Returns: 异步完成。Raises: 错误显示在侧栏。
+        safe_void_coroutine _DockEditMetadata(std::wstring workspaceId, std::wstring sessionId, bool remove);
+        // 结束来源会话。Args: sessionId: 会话身份。
+        // Returns: 异步完成。Raises: 错误显示于侧栏。
+        safe_void_coroutine _DockEndSession(std::wstring sessionId);
+        // 生成元数据菜单。Args: workspaceId: 项目；sessionId: 会话。
+        // Returns: 菜单。Raises: XAML 创建错误。
+        Windows::UI::Xaml::Controls::MenuFlyout _DockMetadataMenu(std::wstring workspaceId, std::wstring sessionId);
 
         friend struct TerminalPageT<TerminalPage>; // for Xaml to bind events
         std::optional<HWND> _hostingHwnd;
