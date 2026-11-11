@@ -7,6 +7,7 @@ name = "agent-dock-history"
 version = "0.1.0"
 dependencies = [
  "agent-dock-local-transport",
+ "getrandom",
  "rusqlite",
  "serde",
  "serde_json",

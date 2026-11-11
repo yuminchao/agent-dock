@@ -25,10 +25,20 @@ fn serialized_requests_use_real_store_and_receipts() {
     let dir = tempfile::tempdir().unwrap();
     let mut d = Dispatcher::open(dir.path(), Duration::from_secs(5)).unwrap();
     register(&mut d);
+    let mut saved_ref = Value::Null;
     for outcome in ["Saved", "Duplicate"] {
         let response = call(&mut d, "ingest", json!({"event":event()}));
         assert_eq!(response["request_id"], "req");
         assert_eq!(response["result"]["outcome"], outcome);
+        let reference = response["result"]["source_ref"].clone();
+        assert!(reference["message_row_id"].as_i64().unwrap() > 0);
+        assert_eq!(reference["session_id"], "s");
+        assert_eq!(reference["pane_id"], "p");
+        if saved_ref.is_null() {
+            saved_ref = reference;
+        } else {
+            assert_eq!(saved_ref, reference);
+        }
     }
     let hits = call(
         &mut d,
@@ -37,6 +47,7 @@ fn serialized_requests_use_real_store_and_receipts() {
     );
     assert_eq!(hits["result"]["hits"].as_array().unwrap().len(), 1);
     let id = hits["result"]["hits"][0]["message_row_id"].clone();
+    assert_eq!(id, saved_ref["message_row_id"]);
     assert_eq!(
         call(
             &mut d,
@@ -211,5 +222,57 @@ fn oversized_valid_query_has_actionable_error_and_preserves_history() {
             .unwrap()
             .len(),
         20
+    );
+}
+
+#[test]
+fn saved_source_ref_keeps_same_native_message_separate_per_pane_and_blocks_deleted_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut d = Dispatcher::open(dir.path(), Duration::from_secs(5)).unwrap();
+    register(&mut d);
+    let first = event();
+    let mut second = first.clone();
+    second["pane_id"] = json!("other-pane");
+    // 原生事件及消息 ID 相同，必须按真实 schema 的完整来源键区分。
+    let one = call(&mut d, "ingest", json!({"event":first}));
+    let two = call(&mut d, "ingest", json!({"event":second}));
+    let a = &one["result"]["source_ref"];
+    let b = &two["result"]["source_ref"];
+    assert!(a["message_row_id"].as_i64().unwrap() > 0);
+    assert!(b["message_row_id"].as_i64().unwrap() > 0);
+    assert_ne!(a["message_row_id"], b["message_row_id"]);
+    assert_eq!(a["message_id"], b["message_id"]);
+    for reference in [a, b] {
+        let located = call(
+            &mut d,
+            "context",
+            json!({"message_row_id":reference["message_row_id"],"before":0,"after":0}),
+        );
+        assert_eq!(
+            located["result"]["messages"][0]["pane_id"],
+            reference["pane_id"]
+        );
+    }
+    assert_eq!(
+        call(&mut d, "delete_session", json!({"session_id":"s"}))["result"]["deleted"],
+        true
+    );
+    for replay in [first, second] {
+        let rejected = call(&mut d, "ingest", json!({"event":replay}));
+        assert_eq!(rejected["error"]["code"], "Stale");
+        assert!(rejected.get("result").is_none());
+    }
+    let mut new_message = event();
+    new_message["message_id"] = json!("new-message");
+    new_message["event_id"] = json!("new-event");
+    let next = call(&mut d, "ingest", json!({"event":new_message}));
+    assert_eq!(next["result"]["outcome"], "Saved");
+    assert_ne!(
+        next["result"]["source_ref"]["message_row_id"],
+        a["message_row_id"]
+    );
+    assert_ne!(
+        next["result"]["source_ref"]["message_row_id"],
+        b["message_row_id"]
     );
 }

@@ -1,10 +1,20 @@
 //! 可信宿主的真实存储分派；不是鉴权边界，不监听传输，也不接受 JSON 权限声明。
 use crate::protocol::{ErrorCode, ErrorResponse, Method, ProtocolError, decode_request};
 use crate::queue::{QueueError, WriteQueue};
-use crate::server::{Service, ServiceError};
+use crate::server::{CaptureTicket, Service, ServiceError};
 use crate::{History, HistoryError, IngestResult, SearchRequest};
 use serde_json::{Value, json};
-use std::{path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+struct CaptureLease {
+    ticket: CaptureTicket,
+    created: Instant,
+}
 
 /// 一个数据库对应唯一 Service 和写队列；管理连接负责查询、登记及删除。
 pub struct Dispatcher {
@@ -12,6 +22,7 @@ pub struct Dispatcher {
     queue: WriteQueue,
     history: History,
     timeout: Duration,
+    captures: HashMap<String, CaptureLease>,
 }
 impl Dispatcher {
     /// 打开独立历史目录，仅供已绑定可信身份的宿主调用。
@@ -46,6 +57,7 @@ impl Dispatcher {
             queue,
             history,
             timeout,
+            captures: HashMap::new(),
         })
     }
     /// 提供管理连接的既有 SQLite 中断入口，供宿主取消正在执行的查询。
@@ -84,6 +96,94 @@ impl Dispatcher {
     ///     ErrorCode: 脱敏的服务、队列或数据库失败。
     fn execute(&mut self, method: Method) -> Result<Value, ErrorCode> {
         Ok(match method {
+            Method::EnsureRegistered(p) => {
+                self.history.ensure_registered(&p).map_err(history_error)?;
+                json!({"registered":true})
+            }
+            Method::CaptureSession(p) => {
+                self.captures
+                    .retain(|_, lease| lease.created.elapsed() < Duration::from_secs(120));
+                if self.captures.len() >= 256 {
+                    return Err(ErrorCode::Busy);
+                }
+                if [
+                    &p.workspace_id,
+                    &p.client_id,
+                    &p.session_id,
+                    &p.pane_id,
+                    &p.native_session_id,
+                ]
+                .iter()
+                .any(|s| s.trim().is_empty() || s.len() > 512)
+                {
+                    return Err(ErrorCode::InvalidParams);
+                }
+                let matches: bool = self.history.connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM history_sessions s JOIN history_clients c ON c.id=s.client_id AND c.workspace_id=s.workspace_id JOIN history_workspaces w ON w.id=s.workspace_id WHERE s.id=?1 AND s.workspace_id=?2 AND s.client_id=?3 AND s.native_session_id=?4 AND s.isvalid=1 AND c.isvalid=1 AND w.isvalid=1)",
+                    rusqlite::params![p.session_id,p.workspace_id,p.client_id,p.native_session_id],|row|row.get(0)
+                ).map_err(|_|ErrorCode::Unavailable)?;
+                if !matches {
+                    return Err(ErrorCode::InvalidParams);
+                }
+                let placeholder = crate::HistoryEvent {
+                    event_id: "capture-placeholder".into(),
+                    workspace_id: p.workspace_id,
+                    client_id: p.client_id,
+                    session_id: p.session_id,
+                    pane_id: p.pane_id,
+                    native_session_id: p.native_session_id,
+                    message_id: "capture-placeholder".into(),
+                    role: "system".into(),
+                    revision: 0,
+                    operation: "snapshot".into(),
+                    text: String::new(),
+                    content_blocks: json!([]),
+                    occurred_at_ms: 0,
+                    is_final: true,
+                    quoted_or_pasted: true,
+                };
+                let ticket = self
+                    .service
+                    .capture(&self.history, placeholder)
+                    .map_err(service_error)?;
+                let mut random = [0u8; 32];
+                getrandom::fill(&mut random).map_err(|_| ErrorCode::Unavailable)?;
+                let name = random
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                self.captures.insert(
+                    name.clone(),
+                    CaptureLease {
+                        ticket,
+                        created: Instant::now(),
+                    },
+                );
+                json!({"ticket":name})
+            }
+            Method::ReleaseCapture(p) => {
+                if self.captures.remove(&p.ticket).is_none() {
+                    return Err(ErrorCode::Stale);
+                }
+                json!({"released":true})
+            }
+            Method::IngestCaptured(p) => {
+                let Some(lease) = self.captures.get(&p.ticket) else {
+                    return Err(ErrorCode::Stale);
+                };
+                if lease.created.elapsed() >= Duration::from_secs(120) {
+                    self.captures.remove(&p.ticket);
+                    return Err(ErrorCode::Stale);
+                }
+                let identity = p.event.clone();
+                let ticket = lease.ticket.bind_event(p.event).map_err(service_error)?;
+                let result = self
+                    .queue
+                    .try_submit_ticket(ticket)
+                    .and_then(|receipt| receipt.wait_timeout(self.timeout))
+                    .map_err(queue_error)?;
+                self.saved_result(result, &identity)?
+            }
             Method::Register(p) => {
                 self.history
                     .register(
@@ -99,19 +199,13 @@ impl Dispatcher {
                 json!({"registered":true})
             }
             Method::Ingest(p) => {
+                let identity = p.event.clone();
                 let result = self
                     .queue
                     .try_submit(p.event)
                     .and_then(|receipt| receipt.wait_timeout(self.timeout))
                     .map_err(queue_error)?;
-                let outcome = match result {
-                    IngestResult::Applied => "Saved",
-                    IngestResult::Duplicate => "Duplicate",
-                    IngestResult::Stale => return Err(ErrorCode::Stale),
-                    IngestResult::Disabled => return Err(ErrorCode::Disabled),
-                    IngestResult::Gap => return Err(ErrorCode::InvalidParams),
-                };
-                json!({"outcome":outcome})
+                self.saved_result(result, &identity)?
             }
             Method::Messages(p) => {
                 json!({"messages":self.history.messages(&p.session_id).map_err(history_error)?})
@@ -139,6 +233,31 @@ impl Dispatcher {
                 json!({"sessions":self.history.list_sessions(&crate::ListSessionsRequest {workspace_id:p.workspace_id,client_id:p.client_id,offset:p.offset,limit:p.limit}).map_err(history_error)?})
             }
         })
+    }
+    /// 成功提交后查询精确来源主键；未知提交或已删除消息不伪造 Saved 引用。
+    /// Args: result: 实际写收据；identity: 完整消息身份。Returns: 稳定 SourceRef。Raises: 存储或世代错误。
+    fn saved_result(
+        &self,
+        result: IngestResult,
+        identity: &crate::HistoryEvent,
+    ) -> Result<Value, ErrorCode> {
+        let outcome = match result {
+            IngestResult::Applied => "Saved",
+            IngestResult::Duplicate => "Duplicate",
+            IngestResult::Stale => return Err(ErrorCode::Stale),
+            IngestResult::Disabled => return Err(ErrorCode::Disabled),
+            IngestResult::Gap => return Err(ErrorCode::InvalidParams),
+        };
+        let message_row_id = self
+            .history
+            .saved_message_id(identity)
+            .map_err(history_error)?
+            .ok_or(ErrorCode::Unavailable)?;
+        Ok(
+            json!({"outcome":outcome,"source_ref":{"message_row_id":message_row_id,
+            "workspace_id":identity.workspace_id,"client_id":identity.client_id,"session_id":identity.session_id,
+            "pane_id":identity.pane_id,"native_session_id":identity.native_session_id,"message_id":identity.message_id}}),
+        )
     }
     /// 从协调实例读取真实录制状态。
     /// Returns:
@@ -188,5 +307,33 @@ fn message(code: &ErrorCode) -> &'static str {
         ErrorCode::Unavailable => "历史服务不可用",
         ErrorCode::Unsupported => "尚不支持此方法",
         ErrorCode::InvalidParams => "请求参数或事件无效",
+    }
+}
+
+#[cfg(test)]
+mod capture_expiry_tests {
+    use super::*;
+    /// 人为推进私有 lease 年龄，验证过期原票拒绝且槽位回收，无长时间 sleep。
+    /// Args: 无。Returns: 实际管理协议断言。Raises: 测试断言失败。
+    #[test]
+    fn expired_capture_is_rejected_and_removed() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut dispatcher = Dispatcher::open(dir.path(), Duration::from_secs(2)).unwrap();
+        let mut call = |method: &str, params: Value| {
+            dispatcher.dispatch_bytes(
+                &serde_json::to_vec(&json!({"request_id":"req","method":method,"params":params}))
+                    .unwrap(),
+            )
+        };
+        call(
+            "register",
+            json!({"workspace_id":"w","workspace_name":"w","client_id":"c","agent_kind":"test","session_id":"s","session_name":"s","native_session_id":"n"}),
+        );
+        let token=call("capture_session",json!({"workspace_id":"w","client_id":"c","session_id":"s","pane_id":"p","native_session_id":"n"}))["result"]["ticket"].as_str().unwrap().to_owned();
+        dispatcher.captures.get_mut(&token).unwrap().created =
+            Instant::now() - Duration::from_secs(121);
+        let response=dispatcher.dispatch_bytes(&serde_json::to_vec(&json!({"request_id":"expired","method":"ingest_captured","params":{"ticket":token,"event":{"event_id":"e","workspace_id":"w","client_id":"c","session_id":"s","pane_id":"p","native_session_id":"n","message_id":"m","role":"user","revision":1,"operation":"snapshot","text":"fixture","content_blocks":[],"occurred_at_ms":1,"is_final":true,"quoted_or_pasted":true}}})).unwrap());
+        assert_eq!(response["error"]["code"], "Stale");
+        assert!(dispatcher.captures.is_empty());
     }
 }

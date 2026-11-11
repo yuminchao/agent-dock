@@ -137,6 +137,11 @@ impl WriteQueue {
             .service
             .capture(&self.capture, event)
             .map_err(QueueError::Service)?;
+        self.try_submit_ticket(ticket)
+    }
+    /// 提交读取前冻结的原票据，队列和最终事务不会重新采集世代。
+    /// Args: ticket: 本 Service 的原票据。Returns: 有界收据。Raises: Busy 或线程终止。
+    pub fn try_submit_ticket(&self, ticket: CaptureTicket) -> Result<Receipt, QueueError> {
         let (reply, receipt) = mpsc::channel();
         match self
             .sender

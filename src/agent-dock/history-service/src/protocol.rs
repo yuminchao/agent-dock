@@ -25,6 +25,10 @@ struct Envelope {
 pub enum Method {
     Register(RegisterParams),
     Ingest(IngestParams),
+    EnsureRegistered(RegisterParams),
+    CaptureSession(CaptureSessionParams),
+    IngestCaptured(IngestCapturedParams),
+    ReleaseCapture(ReleaseCaptureParams),
     Messages(SessionParams),
     Search(SearchParams),
     Context(ContextParams),
@@ -68,6 +72,28 @@ pub struct RegisterParams {
 #[serde(deny_unknown_fields)]
 pub struct IngestParams {
     pub event: crate::HistoryEvent,
+}
+
+/// 只能由父宿主管理连接提供的完整 source 绑定。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureSessionParams {
+    pub workspace_id: String,
+    pub client_id: String,
+    pub session_id: String,
+    pub pane_id: String,
+    pub native_session_id: String,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IngestCapturedParams {
+    pub ticket: String,
+    pub event: crate::HistoryEvent,
+}
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseCaptureParams {
+    pub ticket: String,
 }
 
 #[derive(Debug, Deserialize)]

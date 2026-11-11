@@ -16,6 +16,38 @@ fn nonempty(value: &str) -> bool {
     !value.trim().is_empty()
 }
 impl History {
+    /// 来源只确保登记存在，不以过期 source 名称覆盖用户已保存的名称。
+    /// Args: p: 宿主实际身份及新记录默认名称。Returns: 已验证绑定。Raises: 身份或存储错误。
+    pub fn ensure_registered(
+        &mut self,
+        p: &crate::protocol::RegisterParams,
+    ) -> Result<(), HistoryError> {
+        let workspace_name: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT name FROM history_workspaces WHERE id=?1",
+                [&p.workspace_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let session_name: Option<String> = self
+            .connection
+            .query_row(
+                "SELECT name FROM history_sessions WHERE id=?1",
+                [&p.session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        self.register(
+            &p.workspace_id,
+            workspace_name.as_deref().unwrap_or(&p.workspace_name),
+            &p.client_id,
+            &p.agent_kind,
+            &p.session_id,
+            session_name.as_deref().unwrap_or(&p.session_name),
+            &p.native_session_id,
+        )
+    }
     /// 打开并迁移历史数据库。
     /// Args:
     ///     path: 独立数据库路径。
@@ -102,6 +134,20 @@ impl History {
         tx.execute("INSERT INTO history_sessions(id,workspace_id,client_id,name,native_session_id,ctime,mtime) VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,native_session_id=coalesce(history_sessions.native_session_id,excluded.native_session_id),mtime=max(history_sessions.mtime+1,excluded.mtime)", params![session_id,workspace_id,client_id,session_name,if native_session_id.is_empty(){None}else{Some(native_session_id)},timestamp])?;
         tx.commit()?;
         Ok(())
+    }
+    /// 查询已提交消息的稳定主键，不以来源字符串冒充数据库引用。
+    /// Args:
+    ///     event: 已完成写入收据的完整来源身份。
+    /// Returns:
+    ///     当前有效消息主键；已删除或身份不匹配时为空。
+    /// Raises:
+    ///     HistoryError: SQLite 查询错误。
+    pub fn saved_message_id(&self, event: &HistoryEvent) -> Result<Option<i64>, HistoryError> {
+        self.connection.query_row(
+            "SELECT id FROM history_messages WHERE workspace_id=?1 AND client_id=?2 AND session_id=?3 AND pane_id=?4 AND native_session_id=?5 AND message_id=?6 AND isvalid=1",
+            params![event.workspace_id,event.client_id,event.session_id,event.pane_id,event.native_session_id,event.message_id],
+            |row| row.get(0),
+        ).optional().map_err(Into::into)
     }
     /// 事务内精确去重并按修订号归并可信结构化消息。
     /// Args:

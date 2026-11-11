@@ -2,25 +2,51 @@
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 struct Recording {
     enabled: bool,
     generation: u64,
+    #[serde(default)]
+    last_enable_cutoff_ms: i64,
 }
 
 /// 独立持久化录制状态。所有更改先落盘，成功后才对调用者可见。
 pub struct Service {
     path: PathBuf,
     recording: Mutex<Recording>,
+    identity: Arc<()>,
 }
 /// 应用内排队版本票据；不是 IPC 安全凭据，字段不可由调用方构造。
+#[derive(Clone)]
 pub struct CaptureTicket {
     event: crate::HistoryEvent,
     history_generation: u64,
     session_generation: i64,
+    service_identity: Arc<()>,
+    check_source_time: bool,
+}
+impl CaptureTicket {
+    /// 冻结现有接入世代，替换为同一作用域内的原生消息，不重新取得权限。
+    /// Args: event: 当前 batch 的消息。Returns: 原世代票据。Raises: 身份不匹配。
+    pub fn bind_event(&self, event: crate::HistoryEvent) -> Result<Self, ServiceError> {
+        let original = &self.event;
+        if event.workspace_id != original.workspace_id
+            || event.client_id != original.client_id
+            || event.session_id != original.session_id
+            || event.pane_id != original.pane_id
+            || event.native_session_id != original.native_session_id
+        {
+            return Err(ServiceError::History(crate::HistoryError::IdentityMismatch));
+        }
+        Ok(Self {
+            event,
+            check_source_time: true,
+            ..self.clone()
+        })
+    }
 }
 /// 服务错误区分存储、设置、禁用与锁损坏。
 #[derive(Debug)]
@@ -63,6 +89,8 @@ impl Service {
             event,
             history_generation: state.generation,
             session_generation,
+            service_identity: self.identity.clone(),
+            check_source_time: false,
         })
     }
     /// 持录制锁直到存储事务结束，使关闭和提交严格串行。
@@ -84,7 +112,15 @@ impl Service {
         if !state.enabled {
             return Err(ServiceError::Disabled);
         }
-        if state.generation != ticket.history_generation {
+        if !Arc::ptr_eq(&self.identity, &ticket.service_identity)
+            || state.generation != ticket.history_generation
+        {
+            return Ok(crate::IngestResult::Stale);
+        }
+        if ticket.check_source_time
+            && (ticket.event.occurred_at_ms <= state.last_enable_cutoff_ms
+                || ticket.event.occurred_at_ms > now_ms())
+        {
             return Ok(crate::IngestResult::Stale);
         }
         let result = history
@@ -129,12 +165,14 @@ impl Service {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Recording {
                 enabled: true,
                 generation: 0,
+                last_enable_cutoff_ms: 0,
             },
             Err(error) => return Err(error),
         };
         Ok(Self {
             path,
             recording: Mutex::new(recording),
+            identity: Arc::new(()),
         })
     }
     /// 返回当前录制开关与代数。
@@ -170,6 +208,11 @@ impl Service {
                 .generation
                 .checked_add(1)
                 .ok_or_else(|| std::io::Error::other("录制代数耗尽"))?,
+            last_enable_cutoff_ms: if enabled {
+                state.last_enable_cutoff_ms.max(now_ms())
+            } else {
+                state.last_enable_cutoff_ms
+            },
         };
 
         let bytes = serde_json::to_vec(&next).map_err(std::io::Error::other)?;
@@ -177,6 +220,13 @@ impl Service {
         *state = next;
         Ok(())
     }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| i64::try_from(time.as_millis()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
 }
 
 /// 写入同目录临时文件并原子替换设置。
