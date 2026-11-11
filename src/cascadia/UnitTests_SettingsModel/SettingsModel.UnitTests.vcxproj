@@ -101,6 +101,11 @@
   <Import Project="$(OpenConsoleDir)src\common.build.tests.props" />
   <Import Project="$(OpenConsoleDir)src\common.nugetversions.targets" />
 
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <!-- 此测试 DLL 的增量链接产物曾遗漏 locale 析构目标的 CFG 登记；完整链接保留 CFG 并确保宿主可正常卸载。 -->
+    <LinkIncremental>false</LinkIncremental>
+  </PropertyGroup>
+
   <ItemGroup>
     <ProjectPriFiles Include="$(TargetDir)\Microsoft.Terminal.Settings.Model.pri" />
     <OutputPriFiles Include="$(TargetDir)\resources.pri" />

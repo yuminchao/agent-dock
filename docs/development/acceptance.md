@@ -50,7 +50,7 @@
 - 生产记忆 runtime 提交 `a1184a8b8` 完整 94 项测试通过；后续捕获票据改动需要新的证据。
 - 2026-11-11 父执行者复跑已提交扩展测试：Codex 9/9、OpenCode 8/8、dsh 4/4，均退出 0。它们覆盖插件／helper 合同，不证明四种 CLI 的最终界面验收。
 - Claude 阶段原生集成测试通过真实临时 Memory Store、官方 additionalContext、本地 mock 和真实 HistoryHost 验证开／关记忆与 user／assistant 原生 UUID 入库；使用 print 模式，不能替代 Page／ConPTY。
-- 上游原生测试前置修复后，interactivityWin32 完整 52/52、进程退出 0；settingsModel 原三项失败已消除，隔离 TE 汇总 158/158、退出 0，但测试宿主关闭仍警告 0xC0000409，不能算完全通过。localTerminalApp 仍有服务环境阻碍。不能删除断言或忽略退出异常以宣称兼容。
+- 上游原生测试修复后，interactivityWin32 完整 52/52、进程退出 0。settingsModel 修正本地化前置，并将 Debug/x64 测试 DLL 固定为完整链接，保持 CFG；修改工程后的常规构建及隔离 TE 验证 158/158、退出 0，无宿主关闭警告。localTerminalApp 仍有服务环境阻碍。单元测试通过不能代替完整兼容与实际界面验收。
 
 原始开发证据在本地 SDD 工作区保留，公开交付记录应摘要列出命令、结果及产物身份，不依赖开发机器的绝对日志路径才能复现。
 
