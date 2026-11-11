@@ -1,0 +1,286 @@
+[
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:opening",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "version": 0,
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e",
+        "createdAt": 1794401215126,
+        "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\agent-dock-dsh-source-XctaVP"
+      },
+      "request": "opening",
+      "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\agent-dock-dsh-source-XctaVP"
+    }
+  },
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:3",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e"
+      },
+      "native_event": {
+        "type": "user/message",
+        "seq": 3,
+        "time": 1794401217640,
+        "data": {
+          "content": [
+            {
+              "type": "text",
+              "text": "exercise the TUI"
+            }
+          ],
+          "source": {
+            "kind": "user"
+          },
+          "role": "user",
+          "id": "5643e373-1b01-445b-81ea-396a6e373dd3"
+        },
+        "surfaceOp": "append"
+      }
+    }
+  },
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:10",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e"
+      },
+      "native_event": {
+        "type": "assistant/chunk",
+        "seq": 10,
+        "time": 1794401217648,
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "chunk": {
+            "type": "block-start",
+            "index": 0,
+            "blockType": "text"
+          }
+        }
+      }
+    }
+  },
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:108",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e"
+      },
+      "native_event": {
+        "type": "assistant/message",
+        "seq": 108,
+        "time": 1794401217667,
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "message": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "I need one decision before I continue. \u001b]2;MODEL_CONTROLLED\u0007\u001b[999CMODEL_CURSOR31mMODEL_C1"
+              },
+              {
+                "type": "tool-call",
+                "id": "call-ask-mode",
+                "name": "ask_user_question",
+                "arguments": "{\"questions\":[{\"id\":\"mode\",\"header\":\"Execution mode\",\"question\":\"How should the scripted run proceed?\",\"multi_select\":true,\"options\":[{\"label\":\"Safe\",\"description\":\"Use the guarded path.\"},{\"label\":\"Fast\",\"description\":\"Use the shorter path.\"}]}]}"
+              }
+            ],
+            "source": {
+              "kind": "model",
+              "provider": "tui-scripted",
+              "model": "tui-scripted-model-pro"
+            },
+            "id": "8014fbf0-16a7-4d7a-8232-d939e575c21c"
+          },
+          "usage": {
+            "inputTokens": 20,
+            "outputTokens": 10
+          }
+        },
+        "sourceEventSeqs": [
+          10,
+          11,
+          12,
+          13,
+          14,
+          15,
+          16,
+          17,
+          18,
+          19,
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26,
+          27,
+          28,
+          29,
+          30,
+          31,
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          48,
+          49,
+          50,
+          51,
+          52,
+          53,
+          54,
+          55,
+          56,
+          57,
+          58,
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+          66,
+          67,
+          68,
+          69,
+          70,
+          71,
+          72,
+          73,
+          74,
+          75,
+          76,
+          77,
+          78,
+          79,
+          80,
+          81,
+          82,
+          83,
+          84,
+          85,
+          86,
+          87,
+          88,
+          89,
+          90,
+          91,
+          92,
+          93,
+          94,
+          95,
+          96,
+          97,
+          98,
+          99,
+          100,
+          101,
+          102,
+          103,
+          104,
+          105,
+          106,
+          107
+        ],
+        "surfaceOp": "append"
+      }
+    }
+  },
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:109",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e"
+      },
+      "native_event": {
+        "type": "tool/call",
+        "seq": 109,
+        "time": 1794401217669,
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "callId": "call-ask-mode",
+          "name": "ask_user_question",
+          "arguments": "{\"questions\":[{\"id\":\"mode\",\"header\":\"Execution mode\",\"question\":\"How should the scripted run proceed?\",\"multi_select\":true,\"options\":[{\"label\":\"Safe\",\"description\":\"Use the guarded path.\"},{\"label\":\"Fast\",\"description\":\"Use the shorter path.\"}]}]}"
+        }
+      }
+    }
+  },
+  {
+    "protocol": "agent-dock-dsh-plugin-v1",
+    "event_id": "dsh:main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e:110",
+    "event": {
+      "source_version": "0.0.1",
+      "source_revision": "5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+      "session": {
+        "id": "main-session-4bbafdfd-7114-49f9-8364-0b0b4197c79e"
+      },
+      "native_event": {
+        "type": "tool/result",
+        "seq": 110,
+        "time": 1794401217690,
+        "data": {
+          "turn": 1,
+          "step": 1,
+          "message": {
+            "source": {
+              "kind": "tool",
+              "callId": "call-ask-mode"
+            },
+            "content": [
+              {
+                "type": "tool-result",
+                "toolCallId": "call-ask-mode",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "{\"answers\":[{\"id\":\"mode\",\"selected\":[\"Safe\"],\"custom\":\"Release notes\"}]}"
+                  }
+                ],
+                "isError": false
+              }
+            ],
+            "role": "user",
+            "id": "b4120e40-fe27-47b8-a6c4-e37f62703709"
+          }
+        },
+        "sourceEventSeqs": [
+          109
+        ],
+        "surfaceOp": "append"
+      }
+    }
+  }
+]

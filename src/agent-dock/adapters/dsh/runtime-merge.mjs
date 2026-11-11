@@ -17,7 +17,7 @@ async function prepare() {
   try {
     const source = process.argv[index + 1];
     const own = JSON.parse(readFileSync(source, 'utf8'));
-    if (!Array.isArray(own) || own.length !== 1 || own[0]?.insert?.[0]?.id !== 'agent-dock-memory') throw new Error();
+    if (!Array.isArray(own) || own.length < 1 || own.length > 2 || own.some(patch => !Array.isArray(patch.insert) || patch.insert.length !== 1 || !['agent-dock-memory', 'agent-dock-dsh-source'].includes(patch.insert[0].id))) throw new Error();
     const require = createRequire(pathToFileURL(process.argv[1]));
     const boot = await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href);
     const include = await import(pathToFileURL(require.resolve('@cordisjs/plugin-include')).href);

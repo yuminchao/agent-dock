@@ -1,13 +1,11 @@
-# opencode 固定适配契约
+# OpenCode 1.17.11 正式结构化采集
 
-固定版本：1.17.11；来源：opencode-ai。
+仅针对官方 `anomalyco/opencode` 的 `v1.17.11`，不使用 ANSI 文本推断。`plugin.mjs` 通过正式 `plugin: ["file:///…/plugin.mjs"]` 会话配置注册 `event` / `dispose`。依赖同目录 `capture-core.mjs`。`prepare-config.mjs <managed-json-file>` 在子进程内合并原 `OPENCODE_CONFIG_CONTENT` 的插件和 MCP，保留其余字段与原 `OPENCODE_CONFIG` 路径；通过随资源分发的官方同版本依赖 jsonc-parser 3.3.1 解析 JSONC，支持注释及尾逗号；无效配置明确失败且不打印内容。
 
-正式来源：https://opencode.ai/docs/plugins/
+只选择绑定目录当前新建的 `session.created`，或宿主明确设置的 `AGENT_DOCK_NATIVE_SESSION_ID` 恢复目标。只接入之后收到的事件；通过官方 SDK `session.message` 获取该事件明确关联的单消息，保留 info/parts 和原生事件 ID。不会枚举全局历史或读取数据库。恢复时不自动导入之前的消息。
 
-BuildLaunch 仅返回绝对可执行文件、参数数组及 cwd。恢复传入明确 nativeId；不会使用最近会话。宿主仍需检测实际包来源与版本；路径存在不代表来源可信。
+宿主设置 `AGENT_DOCK_EVENT_PIPE`，插件向专用管道发送 UTF-8 JSON 行。frame 严格为 protocol/event_id/event，protocol 为 `agent-dock-opencode-plugin-v1`，event 为 source_version/native_event/message（opening 无 message）。最大正文 1MiB、发送及 SDK 请求超时 2 秒、最多 64 待处理事件、排队寿命 4 秒、退出排空总限时 3 秒；失败不终止 CLI，不记录正文或凭证。`dispose` 在总期限内排空已接入任务，超时取消 SDK/发送并报告未发送计数（无正文）。超限或不可用时可能丢失事件，不能声称可靠重放或断线补全。
 
-恢复参数机制已由帮助确认；除 dsh 外，隔离原生恢复尚未完成，因此 resume 能力为 false。
+ScopeID/Actor 由内核 PID 认证后的 broker 绑定；插件不提供授权。revision 为宿主接收顺序，原生并无消息 revision。用户引用/粘贴分类未知，`quoted_or_pasted=true` 保守保留，History 完整保留块不代表可将正文用作 User 记忆事实。
 
-记忆 MCP 会话桥及可信事件接收器尚未接通，read/write/opening/liveRefresh/structuredTranscript 均为 false。
-
-fixtures 全部合成，不读取用户认证、配置或聊天数据库。
+真实本地 mock 验证与原始证据见 `.superpowers/sdd/2026-11-07-agent-dock-workbench/opencode-source-report.md`；此目录的脚本测试不等于整合后的 Page/ConPTY 产品交互验收。

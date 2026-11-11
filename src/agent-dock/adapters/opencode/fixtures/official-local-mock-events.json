@@ -1,0 +1,2005 @@
+{
+  "origin": "real opencode-ai1.17.11 CLI; isolated JSONC config and local mock; synthetic content; not user data",
+  "frames": [
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "c702f0b9-9356-4579-847b-4fefdea970bf",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e46fe0019TkscaGJwpHw6c",
+          "type": "session.created",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "slug": "hidden-panda",
+              "version": "1.17.11",
+              "projectID": "global",
+              "directory": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "path": "Users/NUC/AppData/Local/Temp/dock-opencode-etmnpO/work",
+              "title": "New session - 2026-11-11T12:38:52.925Z",
+              "permission": [
+                {
+                  "permission": "question",
+                  "pattern": "*",
+                  "action": "deny"
+                },
+                {
+                  "permission": "plan_enter",
+                  "pattern": "*",
+                  "action": "deny"
+                },
+                {
+                  "permission": "plan_exit",
+                  "pattern": "*",
+                  "action": "deny"
+                }
+              ],
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "time": {
+                "created": 1794400732925,
+                "updated": 1794400732925
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "f48636f7-13da-47a8-a50f-206d6ab67f93",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e475e001x2ofz95XCxL79t",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "user",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "time": {
+                "created": 1794400733015
+              },
+              "agent": "build",
+              "model": {
+                "providerID": "local",
+                "modelID": "mock"
+              }
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "user",
+            "time": {
+              "created": 1794400733015
+            },
+            "agent": "build",
+            "model": {
+              "providerID": "local",
+              "modelID": "mock"
+            }
+          },
+          "parts": []
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "c04c4c97-2897-43ed-b0a1-a7b0b08b92c0",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e47fc001O2OiLslt7csU7M",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "type": "text",
+              "text": "\"Use bash to echo LOCAL_TOOL_OK then reply LOCAL_ASSISTANT_OK\"",
+              "messageID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "id": "prt_1ca9e475e001KoI5la77mKW2DE"
+            },
+            "time": 1794400733180
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "user",
+            "time": {
+              "created": 1794400733015
+            },
+            "agent": "build",
+            "model": {
+              "providerID": "local",
+              "modelID": "mock"
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e475e001KoI5la77mKW2DE",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "type": "text",
+              "text": "\"Use bash to echo LOCAL_TOOL_OK then reply LOCAL_ASSISTANT_OK\""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "b0632685-59dc-4dd0-8c16-c13436d93b17",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e480a001kdkIhyCrs9liXO",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400733194
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": []
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "e6162006-fb8b-47b7-af0b-309cab0ed5c1",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e482c001ke90k1SIsl1GCi",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1794400733015
+              },
+              "agent": "build",
+              "model": {
+                "providerID": "local",
+                "modelID": "mock"
+              },
+              "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "summary": {
+                "diffs": []
+              }
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "user",
+            "time": {
+              "created": 1794400733015
+            },
+            "summary": {
+              "diffs": []
+            },
+            "agent": "build",
+            "model": {
+              "providerID": "local",
+              "modelID": "mock"
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e475e001KoI5la77mKW2DE",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "type": "text",
+              "text": "\"Use bash to echo LOCAL_TOOL_OK then reply LOCAL_ASSISTANT_OK\""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "ce9369e8-148f-4078-8ff2-9f4b195036c3",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4a7a001oHH8l0ipl1z5IO",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "step-start"
+            },
+            "time": 1794400733818
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "5bc7de61-2985-4d82-aba8-20055fe0c94c",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4a7f001bxAhaidgAq14gC",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_local",
+              "state": {
+                "status": "pending",
+                "input": {},
+                "raw": ""
+              }
+            },
+            "time": 1794400733823
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "time": {
+                  "start": 1794400733829
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "0b12e277-a391-4a6c-8a2f-611e475b4ece",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4a85001fYRYHgHI9rNn4f",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_local",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "time": {
+                  "start": 1794400733829
+                }
+              },
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql"
+            },
+            "time": 1794400733829
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "time": {
+                  "start": 1794400733829
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "f6e8353b-0fbb-4067-919e-fcf410c5a5cc",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4c68001ZODjV1AxTH1suH",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_local",
+              "state": {
+                "metadata": {
+                  "output": ""
+                },
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "time": {
+                  "start": 1794400734312
+                }
+              },
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql"
+            },
+            "time": 1794400734312
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "metadata": {
+                  "output": ""
+                },
+                "time": {
+                  "start": 1794400734312
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "f24dfaf5-1dd3-4292-8e77-a4f497d4fd60",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e62001GQ0BCIqXCafUkb",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_local",
+              "state": {
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n"
+                },
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "time": {
+                  "start": 1794400734818
+                }
+              },
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql"
+            },
+            "time": 1794400734818
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "running",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n"
+                },
+                "time": {
+                  "start": 1794400734818
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "fb0ebc08-639f-4728-b120-841bfe96f9e2",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e6d001Po2h8qEN6Hqqd7",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "type": "tool",
+              "tool": "bash",
+              "callID": "call_local",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "output": "LOCAL_TOOL_OK\r\n",
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n",
+                  "exit": 0,
+                  "truncated": false
+                },
+                "title": "echo LOCAL_TOOL_OK",
+                "time": {
+                  "start": 1794400734818,
+                  "end": 1794400734828
+                }
+              },
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql"
+            },
+            "time": 1794400734828
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "output": "LOCAL_TOOL_OK\r\n",
+                "title": "echo LOCAL_TOOL_OK",
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n",
+                  "exit": 0,
+                  "truncated": false
+                },
+                "time": {
+                  "start": 1794400734818,
+                  "end": 1794400734828
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "3c6ba388-f3ab-44f0-96c5-01f8ab7803a6",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e72001CJI1fZMWyys5fZ",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4e72001E6qR095hiztnAO",
+              "reason": "tool-calls",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "step-finish",
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "cost": 0
+            },
+            "time": 1794400734834
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194,
+              "completed": 1794400734838
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "tool-calls"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "output": "LOCAL_TOOL_OK\r\n",
+                "title": "echo LOCAL_TOOL_OK",
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n",
+                  "exit": 0,
+                  "truncated": false
+                },
+                "time": {
+                  "start": 1794400734818,
+                  "end": 1794400734828
+                }
+              }
+            },
+            {
+              "id": "prt_1ca9e4e72001E6qR095hiztnAO",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-finish",
+              "reason": "tool-calls",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "c4e56a4c-1dd7-4f47-ae9f-c921c67f5283",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e730016fkbIuOQsL0EgX",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400733194,
+                "completed": 1794400734838
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "finish": "tool-calls"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194,
+              "completed": 1794400734838
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "tool-calls"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "output": "LOCAL_TOOL_OK\r\n",
+                "title": "echo LOCAL_TOOL_OK",
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n",
+                  "exit": 0,
+                  "truncated": false
+                },
+                "time": {
+                  "start": 1794400734818,
+                  "end": 1794400734828
+                }
+              }
+            },
+            {
+              "id": "prt_1ca9e4e72001E6qR095hiztnAO",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-finish",
+              "reason": "tool-calls",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "61f898fc-999e-4725-b41e-0ec9054b6c07",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e76001EIxepk2QmMzxbg",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400733194,
+                "completed": 1794400734838
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "finish": "tool-calls"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e480a001y5NrYXZkHBjzql",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400733194,
+              "completed": 1794400734838
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "tool-calls"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4a7a001uU4GAZ6C6kV8to",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4a7f001aUs9DpTmzm4q0K",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "tool",
+              "callID": "call_local",
+              "tool": "bash",
+              "state": {
+                "status": "completed",
+                "input": {
+                  "command": "echo LOCAL_TOOL_OK",
+                  "description": "local mock check"
+                },
+                "output": "LOCAL_TOOL_OK\r\n",
+                "title": "echo LOCAL_TOOL_OK",
+                "metadata": {
+                  "output": "LOCAL_TOOL_OK\r\n",
+                  "exit": 0,
+                  "truncated": false
+                },
+                "time": {
+                  "start": 1794400734818,
+                  "end": 1794400734828
+                }
+              }
+            },
+            {
+              "id": "prt_1ca9e4e72001E6qR095hiztnAO",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e480a001y5NrYXZkHBjzql",
+              "type": "step-finish",
+              "reason": "tool-calls",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "204dedd3-8207-49f8-ab0b-08c0a18d23e5",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e78001ajMbXpIY7XWEHy",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400734840,
+                "completed": 1794400734882
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "finish": "stop"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "1e62a14e-7332-48b4-b0d7-1771a54c5f33",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e86001rsAZYcLXefosoZ",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "role": "user",
+              "time": {
+                "created": 1794400733015
+              },
+              "agent": "build",
+              "model": {
+                "providerID": "local",
+                "modelID": "mock"
+              },
+              "summary": {
+                "diffs": []
+              },
+              "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "user",
+            "time": {
+              "created": 1794400733015
+            },
+            "summary": {
+              "diffs": []
+            },
+            "agent": "build",
+            "model": {
+              "providerID": "local",
+              "modelID": "mock"
+            }
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e475e001KoI5la77mKW2DE",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "type": "text",
+              "text": "\"Use bash to echo LOCAL_TOOL_OK then reply LOCAL_ASSISTANT_OK\""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "6b1af047-f478-4166-abe3-c1c4d29fd32b",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e9a001OIsE3FV5MR796X",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "step-start"
+            },
+            "time": 1794400734874
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "647283a5-5a61-4cea-ab5b-7cf223ffdd7f",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e9c001KVO9BQt7JZAL45",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "text",
+              "text": "",
+              "time": {
+                "start": 1794400734876
+              }
+            },
+            "time": 1794400734876
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "1233c455-48a0-4709-a495-8dd38a04e9d5",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e9d001wZauoBJsZ3LSs8",
+          "type": "message.part.delta",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "partID": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+            "field": "text",
+            "delta": "LOCAL_ASSISTANT_OK"
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "d74b05e3-5dab-4d71-b625-927791e9044f",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e9e001YDt5C571MmrbjM",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            "time": 1794400734878
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "1c41f1ce-5520-4a5a-ba28-80061f387ed5",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4e9f0010Kdp4PWkp3soRq",
+          "type": "message.part.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "part": {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "reason": "stop",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "type": "step-finish",
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "cost": 0
+            },
+            "time": 1794400734879
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "e8e124e6-0009-44a2-8a6b-d21b2dd781e9",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4ea1001m5ck7st3AlRj6X",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400734840,
+                "completed": 1794400734882
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "finish": "stop"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "protocol": "agent-dock-opencode-plugin-v1",
+      "event_id": "ba5ab8cf-a463-4f1a-b30f-37a68aa51cfe",
+      "event": {
+        "source_version": "1.17.11",
+        "native_event": {
+          "id": "evt_1ca9e4ea2001Ir0OYo33DXBcF7",
+          "type": "message.updated",
+          "properties": {
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "info": {
+              "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+              "role": "assistant",
+              "mode": "build",
+              "agent": "build",
+              "path": {
+                "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+                "root": "/"
+              },
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "write": 0,
+                  "read": 0
+                }
+              },
+              "modelID": "mock",
+              "providerID": "local",
+              "time": {
+                "created": 1794400734840,
+                "completed": 1794400734882
+              },
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "finish": "stop"
+            }
+          }
+        },
+        "message": {
+          "info": {
+            "id": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+            "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+            "role": "assistant",
+            "time": {
+              "created": 1794400734840,
+              "completed": 1794400734882
+            },
+            "parentID": "msg_1ca9e47560019iuDDqdpGzijgX",
+            "modelID": "mock",
+            "providerID": "local",
+            "mode": "build",
+            "agent": "build",
+            "path": {
+              "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-opencode-etmnpO\\work",
+              "root": "/"
+            },
+            "cost": 0,
+            "tokens": {
+              "input": 0,
+              "output": 0,
+              "reasoning": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "finish": "stop"
+          },
+          "parts": [
+            {
+              "id": "prt_1ca9e4e9a001iljHGX7hy2UzUt",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-start"
+            },
+            {
+              "id": "prt_1ca9e4e9c001EzVZcndUuagy3f",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "text",
+              "text": "LOCAL_ASSISTANT_OK",
+              "time": {
+                "start": 1794400734876,
+                "end": 1794400734878
+              }
+            },
+            {
+              "id": "prt_1ca9e4e9f001dW4OSeNciys1wy",
+              "sessionID": "ses_e3561b902ffeEYtcsEsl9FHGcE",
+              "messageID": "msg_1ca9e4e78001xRZpk4zW0qtnTS",
+              "type": "step-finish",
+              "reason": "stop",
+              "cost": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "reasoning": 0,
+                "cache": {
+                  "read": 0,
+                  "write": 0
+                }
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
