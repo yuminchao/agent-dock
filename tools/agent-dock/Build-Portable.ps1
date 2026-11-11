@@ -57,10 +57,14 @@ try {
     Set-MsbuildDevEnvironment
     . (Join-Path $PSScriptRoot 'Restore-NativeDependencies.ps1')
     Restore-NativeDependencies -Repository $repository
+    # 使用上游解决方案的项目目标，保留生成头文件等仅在解决方案中声明的依赖顺序。
+    & msbuild.exe ./OpenConsole.slnx '/t:Terminal\Window\WindowsTerminal' `
+        "/p:Configuration=$Configuration" /p:Platform=x64 /m /v:minimal
+    if ($LASTEXITCODE -ne 0) { throw "原生 EXE 构建失败，退出码 $LASTEXITCODE" }
     # Build 不会在命令行自动生成可直接运行的 XAML 布局，必须显式执行上游准备目标。
     & msbuild.exe ./src/cascadia/WindowsTerminal/WindowsTerminal.vcxproj `
         "/p:SolutionDir=$repository\" "/p:Configuration=$Configuration" /p:Platform=x64 `
-        '/t:Build;_WTPrepareUnpackagedLayoutForRun' /m /v:minimal
+        /t:_WTPrepareUnpackagedLayoutForRun /m /v:minimal
     if ($LASTEXITCODE -ne 0) { throw "原生 EXE 构建失败，退出码 $LASTEXITCODE" }
     $outputDirectory = Join-Path $repository "bin/x64/$Configuration/WindowsTerminal"
     foreach ($requiredFile in @('WindowsTerminal.exe', 'TerminalApp.dll', 'Microsoft.UI.Xaml.dll', 'resources.pri', 'OpenConsole.exe')) {
