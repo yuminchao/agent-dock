@@ -24,7 +24,7 @@ pwsh -NoProfile -File tools/agent-dock/Build-Portable.ps1 -Configuration Debug -
 
 已有原生侧栏、记忆管理、聊天历史界面、服务进程与宿主桥的实现和测试。四种 CLI 的正式消息源、开场注入及生产调度仍在集成和复审；库测试、合成事件、本地模型探针、真实 CLI 与完整应用交互是不同证据，不能互相替代。GUI 点击、完整兼容清单和最终交付尚未全部通过。
 
-最终完整源码目录为 `E:\java\agent-dock`，代码目标仓库为 `https://github.com/yuminchao/agent-dock.git`。当前开发工作树不是最终交付目录，也不表示已经推送。
+最终完整源码目录为 `E:\java\agent-dock`，已在其中建立独立的已提交源码快照并保存原有文档。开发中的未提交改动仍须审查、提交后同步，再从目标目录构建与验收。代码目标仓库为 `https://github.com/yuminchao/agent-dock.git`；源码快照不表示已经推送或完成最终交付。
 
 - [设计规格](docs/superpowers/specs/2026-11-07-agent-dock-design.md)
 - [开发与验证状态](docs/development/implementation-status.md)
