@@ -52,6 +52,11 @@ enum Envelope {
     },
     #[serde(rename = "host.organizer.status")]
     Status { channel: String },
+    #[serde(rename = "host.source_receipts")]
+    SourceReceipts {
+        channel: String,
+        events: Vec<crate::organizer::VerifiedTranscriptEvent>,
+    },
     #[serde(rename = "host.model.settings.get")]
     ModelGet { channel: String },
     #[serde(rename = "host.model.settings.configure")]
@@ -268,6 +273,39 @@ impl Host {
                 ticket,
                 events,
             } => self.ingest_batch(channel, ticket, events, bytes, false),
+            Envelope::SourceReceipts { channel, events } => {
+                let Some(binding) = self
+                    .channels
+                    .get(&channel)
+                    .filter(|b| b.context.actor == Actor::Organizer)
+                else {
+                    return error("Forbidden");
+                };
+                if events.is_empty() || events.len() > LIMIT {
+                    return error("InvalidRequest");
+                }
+                let mut results = Vec::with_capacity(events.len());
+                for event in events {
+                    let status = if event.role != crate::organizer::TranscriptRole::User
+                        || event.quoted_or_pasted
+                        || event.message_id.is_empty()
+                    {
+                        "Excluded"
+                    } else {
+                        match self
+                            .service
+                            .organizer_source_admitted(&binding.context, &event.message_id)
+                        {
+                            Ok(true) => "KnownAdmitted",
+                            Ok(false) => "Unknown",
+                            Err(crate::protocol::MemoryError::Busy) => return error("Busy"),
+                            Err(_) => return error("Unavailable"),
+                        }
+                    };
+                    results.push(json!({"message_id":event.message_id,"status":status}));
+                }
+                json!({"results":results})
+            }
             Envelope::Status { channel } => match self.channels.get(&channel) {
                 Some(b) if b.context.actor == Actor::User => self.runtime.status(),
                 Some(b) => self
@@ -394,6 +432,104 @@ impl agent_dock_local_transport::Handler for Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn source_receipts_survive_restart_and_never_reauthorize_sources() {
+        let root = tempfile::tempdir().unwrap();
+        let event = json!({"message_id":"durable-source","role":"User","text":"private source","quoted_or_pasted":false,"verified_personal_preference":false});
+        {
+            let mut host = Host::new(Service::new(root.path().into()).unwrap());
+            let channel = host.dispatch(br#"{"method":"host.bind","connection_id":"o","workspace_id":"w","actor":"Organizer"}"#)["channel"].clone();
+            let ticket = host.dispatch(
+                json!({"method":"host.capture","channel":channel})
+                    .to_string()
+                    .as_bytes(),
+            )["ticket"]
+                .clone();
+            assert_eq!(host.dispatch(json!({"method":"host.ingest_verified_captured","channel":channel,"ticket":ticket,"source_time_ms":crate::runtime::now(),"event":event}).to_string().as_bytes())["accepted"], true);
+        }
+        let mut host = Host::new(Service::new(root.path().into()).unwrap());
+        let channel = host.dispatch(
+            br#"{"method":"host.bind","connection_id":"o","workspace_id":"w","actor":"Organizer"}"#,
+        )["channel"]
+            .clone();
+        let mut unseen = event.clone();
+        unseen["message_id"] = json!("never-seen");
+        let mut quoted = event.clone();
+        quoted["quoted_or_pasted"] = json!(true);
+        let mut tool = event.clone();
+        tool["role"] = json!("Tool");
+        let request = json!({"method":"host.source_receipts","channel":channel,"events":[event,unseen,quoted,tool]}).to_string();
+        let result = host.dispatch(request.as_bytes());
+        assert_eq!(result["results"][0]["status"], "KnownAdmitted");
+        assert_eq!(result["results"][1]["status"], "Unknown");
+        assert_eq!(result["results"][2]["status"], "Excluded");
+        assert_eq!(result["results"][3]["status"], "Excluded");
+        let other = host.dispatch(br#"{"method":"host.bind","connection_id":"other","workspace_id":"other","actor":"Organizer"}"#)["channel"].clone();
+        assert_eq!(
+            host.dispatch(
+                json!({"method":"host.source_receipts","channel":other,"events":[event]})
+                    .to_string()
+                    .as_bytes()
+            )["results"][0]["status"],
+            "Unknown"
+        );
+        let service = host.service.clone();
+        let user = service.bind(Context {
+            workspace_id: "w".into(),
+            actor: Actor::User,
+        });
+        for enabled in [false, true] {
+            assert!(
+                user.dispatch(
+                    &json!({"id":1,"method":"memory.set_enabled","params":{"enabled":enabled}})
+                        .to_string()
+                )["result"]
+                    .is_object()
+            );
+            assert_eq!(
+                host.dispatch(request.as_bytes())["results"][0]["status"],
+                "KnownAdmitted"
+            );
+            assert!(host.service.organizer_restore().unwrap().is_empty());
+        }
+        let user_channel = host.dispatch(
+            br#"{"method":"host.bind","connection_id":"u","workspace_id":"w","actor":"User"}"#,
+        )["channel"]
+            .clone();
+        assert_eq!(
+            host.dispatch(
+                json!({"method":"host.source_receipts","channel":user_channel,"events":[event]})
+                    .to_string()
+                    .as_bytes()
+            )["error"]["code"],
+            "Forbidden"
+        );
+        assert!(!result.to_string().contains("private source"));
+        let written = user.dispatch(r#"{"id":1,"method":"memory.write","params":{"scope":"project","name":"MEMORY.md","expected":0,"content":"- private source\n"}}"#);
+        let version = written["result"]["version"].as_u64().unwrap();
+        assert!(user.dispatch(&json!({"id":2,"method":"memory.delete","params":{"scope":"project","name":"MEMORY.md","expected":version}}).to_string())["result"].is_object());
+        assert_eq!(
+            host.dispatch(request.as_bytes())["results"][0]["status"],
+            "KnownAdmitted"
+        );
+        assert!(!root.path().join("workspaces/w/memory/MEMORY.md").exists());
+        assert!(host.service.organizer_restore().unwrap().is_empty());
+        let mut fresh = event.clone();
+        fresh["message_id"] = json!("fresh-after-unknown");
+        let ticket = host.dispatch(
+            json!({"method":"host.capture","channel":channel})
+                .to_string()
+                .as_bytes(),
+        )["ticket"]
+            .clone();
+        // 内部票据不携带旧事件的时间；验证查询 Unknown 不会消费后续独立事件。
+        assert_eq!(host.dispatch(json!({"method":"host.ingest_verified_captured","channel":channel,"ticket":ticket,"source_time_ms":crate::runtime::now(),"event":fresh}).to_string().as_bytes())["accepted"], true);
+        assert_eq!(
+            host.dispatch(request.as_bytes())["results"][1]["status"],
+            "Unknown"
+        );
+        assert_eq!(host.service.organizer_restore().unwrap().len(), 1);
+    }
     #[test]
     fn release_capture_discards_busy_ticket_and_frozen_request() {
         let root = tempfile::tempdir().unwrap();

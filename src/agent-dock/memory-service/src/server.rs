@@ -73,6 +73,23 @@ enum WireScope {
     Project,
 }
 impl Service {
+    /// 只读核实宿主稳定来源曾被接纳，不恢复授权或读取笔记正文。
+    /// Args: context: 固定宿主项目；message: 原始稳定消息 ID。
+    /// Returns: 是否有持久接纳证据；不代表笔记仍存在。Raises: Forbidden、Busy 或存储错误。
+    pub(crate) fn organizer_source_admitted(
+        &self,
+        context: &Context,
+        message: &str,
+    ) -> Result<bool, MemoryError> {
+        if context.actor != Actor::Organizer {
+            return Err(MemoryError::Forbidden);
+        }
+        Scope::Project(context.workspace_id.clone()).resolve(context)?;
+        let state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        state
+            .store
+            .organizer_source_admitted(&context.workspace_id, message)
+    }
     #[cfg(test)]
     pub(crate) fn test_while_busy<T>(&self, action: impl FnOnce() -> T) -> T {
         let _guard = self.state.lock().unwrap();

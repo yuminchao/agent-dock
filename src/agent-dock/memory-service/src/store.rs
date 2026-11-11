@@ -175,6 +175,12 @@ pub(crate) fn valid_name(name: &str) -> bool {
     files::valid_name(name) && name.split('/').all(|part| !windows_device_name(part))
 }
 impl Store {
+    /// 读取来源去重标记；关闭开关清理正文后仍仅表示历史接纳。
+    /// Args: workspace/message: 已绑定项目及稳定消息 ID。
+    /// Returns: 存在有效历史接纳证据。Raises: 数据库错误。
+    pub(crate) fn organizer_source_admitted(&self, workspace: &str, message: &str) -> Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_organizer_seen WHERE workspace=?1 AND message=?2 AND isvalid=1)", params![workspace,message], |r| r.get(0)).map_err(err)
+    }
     /// 在单写者快照中核对磁盘，仅返回用户管理所需的元数据。
     /// Args: ctx: 可信用户身份；scope: 绑定的个人或项目作用域。
     /// Returns: 包含无效旧文档的完整管理目录，不包含正文。
