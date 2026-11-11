@@ -6,7 +6,7 @@ New-Item -ItemType Directory -Path $fixture | Out-Null
 $runtime = New-Item -ItemType Directory -Path (Join-Path $fixture 'runtime')
 $required = @('WindowsTerminal.exe','TerminalApp.dll','TerminalConnection.dll','TerminalThemeHelpers.dll','Microsoft.Terminal.Control.dll','Microsoft.Terminal.Settings.Model.dll','Microsoft.Terminal.Settings.Editor.dll','Microsoft.Terminal.UI.dll','Microsoft.Terminal.UI.Markdown.dll','Microsoft.UI.Xaml.dll','resources.pri','OpenConsole.exe','history-service.exe','memory-service.exe','agent-dock-mcp.exe')
 foreach ($name in $required) { [IO.File]::WriteAllText((Join-Path $runtime $name), $name) }
-foreach ($name in @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalApp/DockSidebar.xaml','Microsoft.Terminal.Control/TermControl.xbf','Microsoft.Terminal.Settings.Editor/Actions.xbf','Microsoft.Terminal.UI.Markdown/CodeBlock.xbf','_xaml/resources.pri','_xaml/Microsoft.UI.Xaml.dll','licenses/Windows-Terminal-LICENSE','licenses/codync-mem-LICENSE','_xaml/zh-CN/view.xbf','TerminalApp/zh-CN/view.xbf','Microsoft.Terminal.Control/view.xbf','Microsoft.Terminal.Settings.Editor/view.xbf','Microsoft.Terminal.UI.Markdown/view.xbf','licenses/LICENSE','settings/private.json')) {
+foreach ($name in @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalApp/DockSidebar.xaml','Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml','_xaml/resources.pri','_xaml/Microsoft.UI.Xaml.dll','licenses/Windows-Terminal-LICENSE','licenses/codync-mem-LICENSE','_xaml/zh-CN/view.xbf','TerminalApp/zh-CN/view.xbf','Microsoft.Terminal.Control/view.xbf','Microsoft.Terminal.Settings.Editor/view.xbf','Microsoft.Terminal.UI.Markdown/view.xbf','licenses/LICENSE','settings/private.json')) {
     $path = Join-Path $runtime $name
     New-Item -ItemType Directory -Path (Split-Path $path) -Force | Out-Null
     [IO.File]::WriteAllText($path, 'fixture')
@@ -45,6 +45,12 @@ Assert ($manifest.provenance -eq 'not-final-existing-layout-source-match-unprove
 foreach ($file in $manifest.files) { Assert ((Get-FileHash (Join-Path $out $file.path)).Hash -eq $file.sha256) '摘要错误' }
 Reject @{SkipBuild=$true;RuntimeDirectory=$runtime;OutputDirectory=$out}
 Assert (Test-Path (Join-Path $out 'WindowsTerminal.exe')) '拒绝覆盖时破坏已有文件'
+foreach ($markup in @('Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml')) {
+    $markupPath = Join-Path $runtime $markup
+    Remove-Item -LiteralPath $markupPath
+    Reject @{SkipBuild=$true;RuntimeDirectory=$runtime;OutputDirectory=(Join-Path $fixture ('missing-markup-'+[guid]::NewGuid()))}
+    [IO.File]::WriteAllText($markupPath, 'fixture')
+}
 # 对四种工具真实入口和本地依赖分别删除，确保拒绝而非静默产出坏包。
 $dependencies = @('claude-code/hooks/forward.cjs','claude-code/hooks/hooks.json','claude-code/.claude-plugin/plugin.json','codex/strict-json.mjs','codex/forward.mjs','opencode/capture-core.mjs','opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','opencode/vendor/jsonc-parser/lib/umd/impl/format.js','opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js','dsh/runtime-merge.mjs')
 foreach ($dependency in $dependencies) {
