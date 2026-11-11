@@ -71,3 +71,11 @@ pwsh -NoProfile -File tools/agent-dock/Build-Distribution.ps1 -Configuration Deb
 只检查已有布局时可显式使用 `-SkipBuild -RuntimeDirectory <完整运行布局>`。该模式将构建时间记为 null、来源标记为 `not-final-existing-layout-source-match-unproven`，表示没有证明现有二进制对应当前源码，不能作为最终从 E 盘源码构建的证据。默认完整构建仍需后续真实启动与功能验收，未签名目录不代表正式安装包。
 
 契约验证：`pwsh -NoProfile -File tools/agent-dock/Test-Distribution.ps1`。临时 fixture 检查语言与插件资源、用户数据排除、清单摘要、拒绝覆盖、缺依赖和目录链接；系统不允许创建文件符号链接时明确报告 SKIP。
+
+## 干净源码树的 NuGet 恢复
+
+`Build-Portable.ps1`（以及默认调用它的 `Build-Distribution.ps1`）会先建立 VS 构建环境，在原生 `Build;_WTPrepareUnpackagedLayoutForRun` 前依次恢复 `OpenConsole.slnx` 和 `dep/nuget/packages.config`。两步使用源码树自带的 `dep/nuget/nuget.exe`，显式指定本树的 `NuGet.config` 和 `packages` 目录；任一步失败立即中止，不继续原生构建。没有调用会额外构建整份 solution 的 `Invoke-OpenConsoleBuild`，也不修改上游模块。目标根 packages 与 NuGet.config 的 repositorypath/globalPackagesFolder、上游 TAEF 路径保持一致。
+
+干净 clone 没有开发目录的 packages 或 `.PowershellModules`，首次恢复需要访问 NuGet.config 内的公开 TerminalDependencies 源；上游构建环境初始化还可能下载 VSSetup 模块。需要已安装的 VS／SDK／Rust 工具。solution 恢复本身会评估项目 import，因此也需要 vcpkg 工具目录：若仓库的 `dep/vcpkg` 尚未准备，请使用已有完整工具目录，例如 `-VcpkgRoot 'C:\Users\NUC\.codex\deps\agent-dock-vcpkg'`；不能以复制开发 packages 代替恢复。`vcpkg.props` 缺失会产生 MSB4019，先修正工具根再重试。包下载不证明后续原生编译或最终应用验收通过。
+
+可单独运行恢复失败传播与顺序契约：`pwsh -NoProfile -File tools/agent-dock/Test-NativeRestore.ps1`。该测试使用受控执行器验证两阶段顺序、两种非零退出中止、目标包路径，以及真实 Build-Portable 调用位于原生构建之前，不执行 Cargo 或原生构建。

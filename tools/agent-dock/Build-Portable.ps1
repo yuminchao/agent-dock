@@ -55,6 +55,8 @@ try {
     }
     Import-Module ./tools/OpenConsole.psm1 -Force
     Set-MsbuildDevEnvironment
+    . (Join-Path $PSScriptRoot 'Restore-NativeDependencies.ps1')
+    Restore-NativeDependencies -Repository $repository
     # Build 不会在命令行自动生成可直接运行的 XAML 布局，必须显式执行上游准备目标。
     & msbuild.exe ./src/cascadia/WindowsTerminal/WindowsTerminal.vcxproj `
         "/p:SolutionDir=$repository\" "/p:Configuration=$Configuration" /p:Platform=x64 `
