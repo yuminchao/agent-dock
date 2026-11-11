@@ -58,12 +58,25 @@ namespace agent_dock
         // 撤销绑定及所属票据，即使服务释放失败也不可重用本地能力。
         // Args: channel: 原始能力。 Returns: 释放结果。 Raises: 内存分配失败。
         HistoryHostResult Release(const std::shared_ptr<MemoryChannel>& channel);
+        // 读取模型公开设置；仅接受本宿主当前代的 User 能力，绝不返回凭据值。
+        // Args: channel: User 能力。 Returns: 固定设置响应。 Raises: 内存分配失败。
+        HistoryHostResult GetModelSettings(const std::shared_ptr<MemoryChannel>& channel);
+        // 发布模型配置；空 key 明确清除凭据，保存本身不发送正文。
+        // Args: channel: User 能力；endpoint/model/key: 用户输入；explicitAck: 云端授权。
+        // Returns: 设置或业务错误，Timeout 表示结果未知。 Raises: 内存分配失败。
+        HistoryHostResult ConfigureModel(const std::shared_ptr<MemoryChannel>& channel, const std::string& endpoint, const std::string& model, const std::string& key, bool explicitAck);
+        // 读取真实整理状态。 Args: channel: User 能力。 Returns: 状态。 Raises: 内存分配失败。
+        HistoryHostResult OrganizerStatus(const std::shared_ptr<MemoryChannel>& channel);
     private:
         // 核对本实例存活代及释放状态。 Args: channel: 能力。 Returns: 是否有效。 Raises: 无。
         bool Valid(const std::shared_ptr<MemoryChannel>& channel) const noexcept;
         // 持锁派发内层协议。 Args: channel/ticket: 能力；request: RPC；timeoutMs: 期限。
         // Returns: 相关响应。 Raises: 内存分配失败。
         HistoryHostResult Dispatch(const std::shared_ptr<MemoryChannel>& channel, const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& request, unsigned timeoutMs);
+        // 持锁验证管理能力及方法对应的唯一响应形状。
+        // Args: channel: User 能力；envelope: 固定方法信封；status: 状态响应。
+        // Returns: 管理响应或固定错误。 Raises: 内存分配失败。
+        HistoryHostResult ModelManagement(const std::shared_ptr<MemoryChannel>& channel, Json::Value envelope, bool status);
         DockHistoryHost _transport;
         std::atomic<std::shared_ptr<MemoryChannel::Session>> _session;
         std::mutex _requests;

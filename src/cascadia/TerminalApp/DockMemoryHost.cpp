@@ -129,4 +129,39 @@ namespace agent_dock
         envelope["channel"] = channel->_wire;
         return Sanitize(_transport.ExchangeValidated(envelope, 10000, [](const Json::Value& v) { return ManagementResponse(v, "released"); }));
     }
+    HistoryHostResult DockMemoryHost::GetModelSettings(const std::shared_ptr<MemoryChannel>& channel)
+    {
+        Json::Value envelope; envelope["method"] = "host.model.settings.get";
+        return ModelManagement(channel, std::move(envelope), false);
+    }
+    HistoryHostResult DockMemoryHost::ConfigureModel(const std::shared_ptr<MemoryChannel>& channel, const std::string& endpoint, const std::string& model, const std::string& key, bool explicitAck)
+    {
+        Json::Value envelope; envelope["method"] = "host.model.settings.configure";
+        envelope["endpoint"] = endpoint; envelope["model"] = model;
+        envelope["key"] = key.empty() ? Json::Value{} : Json::Value{key}; envelope["explicit_ack"] = explicitAck;
+        return ModelManagement(channel, std::move(envelope), false);
+    }
+    HistoryHostResult DockMemoryHost::OrganizerStatus(const std::shared_ptr<MemoryChannel>& channel)
+    {
+        Json::Value envelope; envelope["method"] = "host.organizer.status";
+        return ModelManagement(channel, std::move(envelope), true);
+    }
+    HistoryHostResult DockMemoryHost::ModelManagement(const std::shared_ptr<MemoryChannel>& channel, Json::Value envelope, bool status)
+    {
+        std::unique_lock lock{_requests, std::try_to_lock};
+        if (!lock.owns_lock()) return MemoryFailure(HistoryHostError::Busy);
+        if (!Valid(channel) || channel->_actor != MemoryActor::User) return MemoryFailure();
+        envelope["channel"] = channel->_wire;
+        return Sanitize(_transport.ExchangeValidated(envelope, 10000, [status](const Json::Value& v) {
+            if (!v.isObject()) return false;
+            // 外层无请求 ID，故仅接受方法固定形状；含任何额外字段（包括 key/id）均拒绝。
+            if (ManagementError(v)) return true;
+            if (v.size() == 1 && v["error"].isObject() && v["error"].size() == 2 && v["error"]["code"].isString() &&
+                (v["error"]["details"].isNull() || v["error"]["details"].isString())) return true;
+            if (status) return v.size() == 2 && v["paused_reason"].isString() && v["idle_ms"].isUInt64();
+            return v.size() == 5 && (v["endpoint"].isNull() || v["endpoint"].isString()) &&
+                (v["model"].isNull() || v["model"].isString()) && v["allow_cloud"].isBool() && v["has_key"].isBool() && v["cleanupPending"].isBool();
+        }));
+    }
+
 }

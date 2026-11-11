@@ -1,10 +1,28 @@
 #include "precomp.h"
 #include "../TerminalApp/DockMemoryHost.h"
+#include "../TerminalApp/DockMemoryModelRecovery.h"
 #include <filesystem>
 using namespace WEX::TestExecution;
 class DockMemoryHostTests
 {
     TEST_CLASS(DockMemoryHostTests);
+    TEST_METHOD(ModelAcknowledgementRejectsDispatcherDelayEpochChange)
+    {
+        std::mutex gate;
+        uint64_t epoch=8;
+        bool unknown=true, reviewed=true;
+        // 后台在代7读到相同配置，排队等前台期间另一视图已重启到代8。
+        VERIFY_IS_FALSE(agent_dock::memory_ui::ApplyModelReview(gate,epoch,7,7,true,true,unknown,reviewed));
+        VERIFY_IS_TRUE(unknown);
+        VERIFY_IS_FALSE(reviewed);
+        // 新代第一次读回即使配置相同，也必须展示后重新明确确认。
+        VERIFY_IS_TRUE(agent_dock::memory_ui::ApplyModelReview(gate,epoch,8,7,true,true,unknown,reviewed));
+        VERIFY_IS_TRUE(unknown);
+        VERIFY_IS_TRUE(reviewed);
+        VERIFY_IS_TRUE(agent_dock::memory_ui::ApplyModelReview(gate,epoch,8,8,true,true,unknown,reviewed));
+        VERIFY_IS_FALSE(unknown);
+        VERIFY_IS_FALSE(reviewed);
+    }
     TEST_METHOD(RealMemoryCapabilities)
     {
         auto root = std::filesystem::current_path();
@@ -23,6 +41,24 @@ class DockMemoryHostTests
         auto other = host.Bind("project-two", agent_dock::MemoryActor::Agent).channel;
         auto organizer = host.Bind("project-one", agent_dock::MemoryActor::Organizer).channel;
         VERIFY_IS_TRUE(user && agent && other && organizer);
+        // 管理方法只能由本实例 User 能力调用，绝不使用真实云端或用户密钥。
+        VERIFY_IS_FALSE(host.GetModelSettings(agent).ok());
+        VERIFY_IS_FALSE(host.ConfigureModel(agent,"http://127.0.0.1:9/v1","fixture-model","",false).ok());
+        auto settings = host.GetModelSettings(user);
+        VERIFY_IS_TRUE(settings.ok());
+        VERIFY_IS_TRUE(settings.response["has_key"] == false);
+        VERIFY_IS_FALSE(settings.response.isMember("key"));
+        auto consent = host.ConfigureModel(user,"https://model.invalid/v1","fixture-model","",false);
+        VERIFY_IS_TRUE(consent.ok());
+        VERIFY_IS_TRUE(consent.response.isMember("error"));
+        auto configured = host.ConfigureModel(user,"http://127.0.0.1:9/v1","fixture-model","",false);
+        VERIFY_IS_TRUE(configured.ok());
+        VERIFY_IS_TRUE(configured.response["endpoint"] == "http://127.0.0.1:9/v1");
+        VERIFY_IS_TRUE(configured.response["model"] == "fixture-model");
+        VERIFY_IS_TRUE(configured.response["allow_cloud"] == false);
+        VERIFY_IS_TRUE(configured.response["has_key"] == false);
+        VERIFY_IS_FALSE(configured.response.isMember("key"));
+        VERIFY_IS_TRUE(host.OrganizerStatus(user).response["paused_reason"].isString());
         Json::Reader parser;
         Json::Value request;
         VERIFY_IS_TRUE(parser.parse(R"({"id":"write","method":"memory.write","params":{"scope":"project","name":"notes/native.md","expected":0,"content":"---\ndescription: native test\n---\nNative memory body\n"}})", request));
