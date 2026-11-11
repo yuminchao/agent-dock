@@ -1,0 +1,26 @@
+{
+  "resume_cli_mechanism_verified": true,
+  "unavailable_reason": "MCP session bridge and authenticated event receiver not connected; complete native transcript unavailable",
+  "version": "0.0.1",
+  "source": "deepseek-ai/deepseek-harness@5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+  "official_reference": "https://github.com/deepseek-ai/deepseek-harness/tree/5329bef04d71e003ce07dd978d84dc2c4ab0795b",
+  "capabilities": {
+    "resume": true,
+    "liveRefresh": false,
+    "write": false,
+    "read": false,
+    "opening": false,
+    "structuredTranscript": false
+  },
+  "environment": "Windows native ConPTY",
+  "verified_at": "2026-11-09",
+  "fixture_origin": "synthetic; no user content",
+  "resume_runtime_verified": true,
+  "launch_args": [],
+  "resume_args": [
+    "--resume",
+    "<native-session-id>"
+  ],
+  "extension_status": "Unavailable: authenticated receiver and MCP bridge not wired",
+  "pinned_executable": "C:/Users/NUC/.codex/deps/agent-dock-dsh-tui/dsh.cmd"
+}

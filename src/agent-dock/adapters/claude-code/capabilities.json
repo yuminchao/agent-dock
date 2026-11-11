@@ -1,0 +1,29 @@
+{
+  "resume_cli_mechanism_verified": true,
+  "unavailable_reason": "MCP session bridge and authenticated event receiver not connected; complete native transcript unavailable",
+  "version": "2.1.283",
+  "source": "@anthropic-ai/claude-code",
+  "official_reference": "https://code.claude.com/docs/en/hooks",
+  "capabilities": {
+    "resume": false,
+    "liveRefresh": false,
+    "write": false,
+    "read": false,
+    "opening": false,
+    "structuredTranscript": false
+  },
+  "environment": "Windows native ConPTY",
+  "verified_at": "2026-11-09",
+  "fixture_origin": "synthetic; no user content",
+  "resume_runtime_verified": false,
+  "launch_args": [],
+  "resume_args": [
+    "--resume",
+    "<native-session-id>"
+  ],
+  "extension_status": "Unavailable: authenticated receiver and MCP bridge not wired",
+  "extension_args": [
+    "--plugin-dir",
+    "<absolute-resource-directory>"
+  ]
+}

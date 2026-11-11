@@ -31,3 +31,9 @@
 - 聊天历史仅采集接入后的可信结构化事件，不从 ANSI 屏幕推断用户、助手或工具角色，不默认扫描旧用户会话目录。
 - 不支持的恢复参数必须明确阻止或解释，不能改为新建会话后声称恢复成功。dsh 的 TUI 可用性须在启动前检查，不能静默打开浏览器或用 headless 替代。
 - 四种客户端均需在专用项目验证新建、恢复、跨项目隔离、开关及采集删除后的旧事件拒绝；本表的帮助命令证据不足以判定上述用例通过。
+
+## 首期代码契约（2026-11-09）
+
+四种 header-only 原生适配器及 Registry 已实现于 TerminalApp/DockAdapters。dsh 使用上述固定官方 0.0.1 隔离 TUI 入口，不使用全局 0.1.5 Web。参数使用数组和独立 cwd；恢复要求精确 nativeId。Codex/Claude/OpenCode 尚无本轮隔离有效恢复证据，resume 能力为 false；正式参数生成机制已保留供验证。
+
+Claude 插件资源可通过 --plugin-dir 加载正式 UserPromptSubmit 钩子，Node 子进程命名管道脚本合成测试通过；工作台可信接收器尚未连接，不能声称用户实际会话已经采集。该钩子没有原生消息 ID，完整助手/工具/流式历史不可用。各工具 MCP、摘要注入、完整结构化历史与运行中更新仍待接入，能力均为 false。详细实现及真实红绿证据见 .superpowers/sdd/2026-11-07-agent-dock-workbench/cli-adapter-contracts-report.md。
