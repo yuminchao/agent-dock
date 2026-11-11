@@ -1,4 +1,4 @@
-#include "pch.h"
+﻿#include "pch.h"
 #include "DockAgentBroker.h"
 #include <TlHelp32.h>
 #include <sddl.h>
@@ -80,26 +80,30 @@ namespace agent_dock
     struct DockAgentBroker::State
     {
         wil::unique_handle root, stop, pipe;
+        std::shared_ptr<DockAgentCancellation> cancellation;
         std::function<void()> beforeWriteForTest;
         std::mutex issuance;
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
         std::shared_ptr<MemoryChannel> channel;
+        // 取得共享的发起门，使发布前的关闭也与 I/O 发起线性化。
+        // Args: 无。 Returns: 发起互斥锁。 Raises: 无。
+        std::mutex& Issuance() noexcept { return cancellation ? cancellation->issuance : issuance; }
         // 完成重叠 I/O 或取消后等待完成再释放 OVERLAPPED，根退出立即中止传输。
         // Args: operation: 在途操作；started/error: API 返回；deadline: 绝对期限。 Returns: 字节数或失败。 Raises: 无。
         bool Complete(OVERLAPPED& operation, BOOL started, DWORD error, ULONGLONG deadline, DWORD& bytes) noexcept
         {
             if (!started && error != ERROR_IO_PENDING) return false;
             if (started) return GetOverlappedResult(pipe.get(), &operation, &bytes, FALSE) != FALSE && Active() && GetTickCount64() < deadline;
-            const HANDLE events[]{stop.get(), root.get(), operation.hEvent};
+            const HANDLE events[]{stop.get(), root.get(), operation.hEvent, cancellation ? cancellation->event.get() : stop.get()};
             const auto now = GetTickCount64();
-            const auto wait = WaitForMultipleObjects(3, events, FALSE, now < deadline ? static_cast<DWORD>(deadline - now) : 0);
+            const auto wait = WaitForMultipleObjects(cancellation ? 4 : 3, events, FALSE, now < deadline ? static_cast<DWORD>(deadline - now) : 0);
             if (wait == WAIT_OBJECT_0 + 2) return GetOverlappedResult(pipe.get(), &operation, &bytes, FALSE) != FALSE && Active() && GetTickCount64() < deadline;
             CancelIoEx(pipe.get(), &operation);
             GetOverlappedResult(pipe.get(), &operation, &bytes, TRUE);
             return false;
         }
-        bool Active() const noexcept { return WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT && Created(root.get()) != 0; }
+        bool Active() const noexcept { return (!cancellation || WaitForSingleObject(cancellation->event.get(), 0) == WAIT_TIMEOUT) && WaitForSingleObject(stop.get(), 0) == WAIT_TIMEOUT && Created(root.get()) != 0; }
         // 顺序服务连接，每个请求共享读写总期限；宿主业务错误原样保留。
         // Args: 无。 Returns: 无。 Raises: 异常由 Run 捕获。
         void Serve()
@@ -118,7 +122,7 @@ namespace agent_dock
                     BOOL started{}; DWORD error{};
                     {
                         // 撤销与 I/O 发起共用线性化锁；重叠 API 不等待对端。
-                        std::lock_guard lock{issuance};
+                        std::lock_guard lock{Issuance()};
                         if (!Active() || GetTickCount64() >= deadline) return;
                         started = ReadFile(pipe.get(), &byte, 1, nullptr, &op);
                         error = started ? ERROR_SUCCESS : GetLastError();
@@ -159,7 +163,7 @@ namespace agent_dock
                     BOOL started{}; DWORD error{};
                     {
                         // 撤销与 I/O 发起共用线性化锁；重叠 API 不等待对端。
-                        std::lock_guard lock{issuance};
+                        std::lock_guard lock{Issuance()};
                         if (!Active() || GetTickCount64() >= deadline) return;
                         started = WriteFile(pipe.get(), output.data() + offset, static_cast<DWORD>(output.size() - offset), nullptr, &op);
                         error = started ? ERROR_SUCCESS : GetLastError();
@@ -184,7 +188,7 @@ namespace agent_dock
                     BOOL started{}; DWORD error{};
                     {
                         // 撤销与 I/O 发起共用线性化锁；重叠 API 不等待对端。
-                        std::lock_guard lock{issuance};
+                        std::lock_guard lock{Issuance()};
                         if (!Active()) break;
                         started = ConnectNamedPipe(pipe.get(), &op);
                         error = started ? ERROR_SUCCESS : GetLastError();
@@ -201,15 +205,17 @@ namespace agent_dock
                 }
             }
             catch (...) {}
-            { std::lock_guard lock{issuance}; pipe.reset(); }
+            { std::lock_guard lock{Issuance()}; pipe.reset(); }
             try { host->Release(channel); } catch (...) {}
         }
     };
     DockAgentBroker::~DockAgentBroker() { Stop(); }
-    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName)
+    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation)
     {
         if (_state) return {HistoryHostError::Busy, {}, L"会话端点已启动"};
         auto state = std::make_shared<State>();
+        state->cancellation = std::move(cancellation);
+        if (state->cancellation && (!state->cancellation->event || WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)) return {HistoryHostError::Unavailable, {}, L"会话已关闭"};
         HANDLE copy{};
         if (!host || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->root.reset(copy);
@@ -235,6 +241,8 @@ namespace agent_dock
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         auto bound = host->Bind(workspace, MemoryActor::Agent);
         if (!bound.result.ok() || !bound.channel) return bound.result.ok() ? HistoryHostResult{HistoryHostError::Unauthorized, {}, L"绑定失败"} : bound.result;
+        if (state->cancellation && WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)
+        { host->Release(bound.channel); return {HistoryHostError::Unavailable, {}, L"会话已关闭"}; }
         state->beforeWriteForTest = _beforeWriteForTest;
         state->host = std::move(host);
         state->channel = std::move(bound.channel);
@@ -265,7 +273,7 @@ namespace agent_dock
     {
         if (!_state) return;
         {
-            std::lock_guard lock{_state->issuance};
+            std::lock_guard lock{_state->Issuance()};
             SetEvent(_state->stop.get());
             if (_state->pipe) CancelIoEx(_state->pipe.get(), nullptr);
         }

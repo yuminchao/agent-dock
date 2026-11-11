@@ -1,12 +1,19 @@
-#pragma once
+﻿#pragma once
 #include "DockMemoryHost.h"
 #include <thread>
 #include <Windows.h>
+#include <wil/resource.h>
 
 class DockAgentBrokerTests;
 
 namespace agent_dock
 {
+    // 发布前后共享的撤销信号；issuance 只覆盖非阻塞 I/O 发起，不覆盖服务 RPC。
+    struct DockAgentCancellation
+    {
+        wil::unique_handle event{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        std::mutex issuance;
+    };
     // 本机每会话工具端点；公开管道名不携带能力，身份来自可信 ConPTY 根进程。
     class DockAgentBroker final
     {
@@ -19,9 +26,9 @@ namespace agent_dock
         // Args: 无。 Returns: 随机管道名；生成失败为空。 Raises: 内存分配失败。
         static std::wstring NewPipeName();
         // 后台启动并立即复制真实 RootProcessHandle()；根句柄未就绪时返回 Unavailable，调用者可有限重试。
-        // Args: host: 可信宿主；workspace: 宿主工作区；root: ConPTY 根进程句柄；publicPipeName: 预生成公开定位符或空。
+        // Args: host: 可信宿主；workspace: 宿主工作区；root: ConPTY 根进程句柄；publicPipeName: 预生成公开定位符或空；cancellation: 发布前后共享撤销状态或空。
         // Returns: 启动结果；PipeName 仅成功后有效。 Raises: 内存分配或线程创建失败。
-        HistoryHostResult Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName = {});
+        HistoryHostResult Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName = {}, std::shared_ptr<DockAgentCancellation> cancellation = {});
         // 立即撤销端点并唤醒 I/O，后台有界清理；不终止终端根进程。
         // Args: 无。 Returns: 无。 Raises: 无。
         void Stop() noexcept;

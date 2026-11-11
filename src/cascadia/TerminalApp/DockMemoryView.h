@@ -1,5 +1,5 @@
 #pragma once
-#include "DockMemoryHost.h"
+#include "DockServiceHosts.h"
 #include "DockMemoryDrafts.h"
 #include "DockMemoryRecovery.h"
 #include "Utils.h"
@@ -20,32 +20,20 @@ namespace agent_dock::memory_ui
     inline HistoryHostResult Exchange(const std::string& workspace, std::shared_ptr<MemoryChannel>& channel, uint64_t& channelEpoch,
         const std::atomic<bool>& closed, const std::string& method, Json::Value params, bool* attempted = nullptr)
     {
-        static auto host = new DockMemoryHost{};
-        static std::mutex gate;
-        static bool started{};
-        static uint64_t sequence{};
-        static uint64_t epoch{1};
+        auto& service = DockServiceHosts::Shared();
+        auto& host = service.host;
+        auto& gate = service.gate;
+        auto& started = service.started;
+        auto& sequence = service.sequence;
+        auto& epoch = service.epoch;
         std::unique_lock lock{gate, std::defer_lock};
         if (method == "__release") lock.lock(); else if (!lock.try_lock()) return {HistoryHostError::Busy, {}, L"记忆服务忙，请重试"};
         if (!lock.owns_lock()) return {HistoryHostError::Busy, {}, L"记忆服务忙，请重试"};
         if (method == "__release") return channel ? host->Release(channel) : HistoryHostResult{};
         if (closed) return {HistoryHostError::Unavailable, {}, L"视图已关闭"};
         if (workspace.empty() && params["scope"] == "project") return {HistoryHostError::Unauthorized, {}, L"尚未选择项目"};
-        if (!started)
-        {
-            wchar_t executable[32768]{};
-            const auto length = GetModuleFileNameW(nullptr, executable, ARRAYSIZE(executable));
-            if (!length || length == ARRAYSIZE(executable)) return {HistoryHostError::Unavailable, {}, L"无法确定服务路径"};
-            PWSTR profile{};
-            THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile));
-            auto cleanup = wil::scope_exit([&] { CoTaskMemFree(profile); });
-            auto root = std::filesystem::path{profile} / L".agent-dock";
-            std::filesystem::create_directories(root);
-            if (closed) return {HistoryHostError::Unavailable, {}, L"视图已关闭"};
-            auto response = host->Start(std::filesystem::path{executable}.parent_path().wstring(), root.wstring());
-            if (!response.ok()) return response;
-            started = true;
-        }
+        const auto ready = service.Ensure();
+        if (!ready.ok()) return ready;
         if (channelEpoch != epoch) channel.reset();
         if (!channel)
         {

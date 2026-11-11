@@ -69,10 +69,17 @@ namespace agent_dock
             LaunchSpec result{client.executable, {}, workspace.path, {}};
             if (resume)
             {
-                const std::wregex uuid{LR"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})"};
-                const std::wregex openCodeId{LR"(ses_[0-9a-fA-F]{12}[a-zA-Z0-9]{14})"};
-                if (!std::regex_match(resume->nativeId, _kind == AgentKind::OpenCode ? openCodeId : uuid))
-                    throw std::invalid_argument{"Invalid native session id"};
+                const auto hex = [](wchar_t c) { return (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') || (c >= L'A' && c <= L'F'); };
+                const auto alphaNumeric = [&](wchar_t c) { return hex(c) || (c >= L'g' && c <= L'z') || (c >= L'G' && c <= L'Z'); };
+                const auto& id = resume->nativeId;
+                bool valid = _kind == AgentKind::OpenCode ? id.size() == 30 && id.starts_with(L"ses_") : id.size() == 36;
+                if (valid)
+                    for (size_t i = _kind == AgentKind::OpenCode ? 4 : 0; i < id.size(); ++i)
+                    {
+                        const bool expectedDash = _kind != AgentKind::OpenCode && (i == 8 || i == 13 || i == 18 || i == 23);
+                        if (expectedDash ? id[i] != L'-' : (_kind == AgentKind::OpenCode && i >= 16 ? !alphaNumeric(id[i]) : !hex(id[i]))) { valid = false; break; }
+                    }
+                if (!valid) throw std::invalid_argument{"Invalid native session id"};
                 result.args = {_kind == AgentKind::Codex ? L"resume" : _kind == AgentKind::OpenCode ? L"--session" : L"--resume", resume->nativeId};
                 result.nativeId = resume->nativeId;
             }

@@ -1,5 +1,6 @@
-#include "precomp.h"
+﻿#include "precomp.h"
 #include "../TerminalApp/DockAgentBroker.h"
+#include "../TerminalApp/DockAgentLaunch.h"
 #include <filesystem>
 #include <fstream>
 using namespace WEX::TestExecution;
@@ -16,6 +17,39 @@ class DockAgentBrokerTests
         if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) return {};
         CloseHandle(info.hThread);
         return wil::unique_handle{info.hProcess};
+    }
+    // 阻塞真实候选端点到提交之间的后台步骤，验证 Page 所用 Stop 不等待且迟到端点已撤销。
+    // Args: 无。 Returns: 断言结果。 Raises: 测试断言或文件系统错误。
+    TEST_METHOD(ControllerStopDuringLateBinding)
+    {
+        auto source = std::filesystem::current_path();
+        while (!std::filesystem::exists(source / L"src/agent-dock/memory-service/Cargo.toml") && source != source.parent_path()) source = source.parent_path();
+        const auto directory = std::filesystem::temp_directory_path() / (L"controller-cancel-" + std::to_wstring(GetTickCount64()));
+        std::filesystem::create_directories(directory / L"memory");
+        auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(directory); });
+        auto host = std::make_shared<agent_dock::DockMemoryHost>();
+        VERIFY_IS_TRUE(host->Start((source / L"src/agent-dock/memory-service/target/release").wstring(), (directory / L"memory").wstring()).ok());
+        const auto endpoint = directory / L"root.pipe", output = directory / L"root.json";
+        auto root = Launch(source / L"src/cascadia/ut_app/DockAgentBrokerClient.ps1", endpoint, output, false);
+        VERIFY_IS_TRUE(static_cast<bool>(root));
+        auto runtime = std::make_shared<agent_dock::DockAgentLaunch>();
+        runtime->_pipe = agent_dock::DockAgentBroker::NewPipeName();
+        wil::unique_handle entered{CreateEventW(nullptr, TRUE, FALSE, nullptr)}, resume{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
+        runtime->_afterStartForTest = [&] { SetEvent(entered.get()); WaitForSingleObject(resume.get(), 15000); };
+        std::thread background([&] { runtime->StartBroker(host, "controller-project", root.get()); });
+        auto join = wil::scope_exit([&] { SetEvent(resume.get()); background.join(); });
+        VERIFY_ARE_EQUAL(static_cast<DWORD>(WAIT_OBJECT_0), WaitForSingleObject(entered.get(), 15000));
+        const auto stoppedAt = GetTickCount64(); runtime->Stop();
+        VERIFY_IS_TRUE(GetTickCount64() - stoppedAt < 500);
+        // 后台仍被挡住；真实根此时发请求也不能收到已关闭会话的成功响应。
+        { std::ofstream stream{endpoint}; stream << winrt::to_string(runtime->_pipe); }
+        VERIFY_ARE_EQUAL(static_cast<DWORD>(WAIT_OBJECT_0), WaitForSingleObject(root.get(), 15000));
+        std::ifstream stream{output}; const std::string response{std::istreambuf_iterator<char>{stream}, std::istreambuf_iterator<char>{}}; stream.close();
+        VERIFY_IS_TRUE(response == "DENIED");
+        SetEvent(resume.get()); background.join(); join.release();
+        VERIFY_IS_FALSE(runtime->ready);
+        VERIFY_IS_FALSE(static_cast<bool>(runtime->_broker));
+        host->Stop();
     }
     TEST_METHOD(RealRootAndChildAuthorization)
     {
