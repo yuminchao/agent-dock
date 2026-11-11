@@ -6,6 +6,7 @@
 #include "DockClientProbe.h"
 #include "DockLifecycle.h"
 #include "DockHistoryView.h"
+#include "DockMemoryView.h"
 #include <filesystem>
 #include <shlobj.h>
 #include <mutex>
@@ -33,6 +34,8 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_InitializeDock()
     {
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+
+        sidebar->MemoryButton().Click([weak = get_weak()](auto&&, auto&&) { if (const auto self = weak.get()) self->_DockShowMemory(); });
         sidebar->HistoryButton().Click([weak = get_weak()](auto&&, auto&&) {
             if (const auto self = weak.get()) self->_DockShowHistory();
         });
@@ -1601,5 +1604,24 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...) {}
         return false;
+    }
+}
+namespace winrt::TerminalApp::implementation
+{
+    // 显示原生长期记忆管理；关闭后撤销已有能力，不启动新服务。
+    // Args: 无。 Returns: 异步完成。 Raises: 错误显示于侧栏。
+    safe_void_coroutine TerminalPage::_DockShowMemory()
+    {
+        const auto lifetime = get_strong();
+        std::shared_ptr<agent_dock::memory_ui::View> view;
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter || !_hostingHwnd) co_return;
+            view = agent_dock::memory_ui::View::Create(to_string(hstring{_dockActiveWorkspace}), *_hostingHwnd);
+            co_await presenter.ShowDialog(view->dialog);
+        }
+        catch (...) { get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"记忆管理界面不可用，请重试"); }
+        if (view) agent_dock::memory_ui::View::Close(view);
     }
 }

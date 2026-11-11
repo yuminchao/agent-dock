@@ -26,6 +26,7 @@
         <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="4" SelectionMode="Single" AutomationProperties.Name="Agent 与会话树" />
         <Button x:Name="NewTerminalButton" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
         <StackPanel Grid.Row="6">
+            <Button x:Name="MemoryButton" AutomationProperties.AutomationId="DockMemoryButton" Content="长期记忆" HorizontalAlignment="Stretch" AutomationProperties.Name="管理个人及当前项目长期记忆" />
             <Button x:Name="HistoryButton" AutomationProperties.AutomationId="DockHistoryButton" Content="聊天历史" HorizontalAlignment="Stretch" AutomationProperties.Name="浏览和搜索聊天历史" />
             <FontIcon x:Name="ElevationShield" AutomationProperties.AutomationId="DockElevationShield"
                       AutomationProperties.Name="管理员终端" HorizontalAlignment="Left"

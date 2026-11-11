@@ -339,6 +339,7 @@ namespace winrt::TerminalApp::implementation
         // Returns: 异步完成；输入或保存错误在侧栏显示。
         safe_void_coroutine _DockAddWorkspace();
         // 打开本地聊天历史。Args: 无。 Returns: 异步完成。 Raises: 错误显示于侧栏。
+        safe_void_coroutine _DockShowMemory();
         safe_void_coroutine _DockShowHistory();
         // 定位本窗口运行会话。Args: workspace: 项目；session: 会话。 Returns: 是否找到。 Raises: 无。
         bool _DockLocateHistorySession(const hstring& workspace, const hstring& session) noexcept;

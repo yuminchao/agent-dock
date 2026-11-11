@@ -157,6 +157,11 @@
     <ClCompile Include="DockClientProbe.cpp" />
     <ClInclude Include="DockProcessRunner.h" />
     <ClInclude Include="DockHistoryHost.h" />
+    <ClInclude Include="DockMemoryHost.h" />
+    <ClInclude Include="DockMemoryRecovery.h" />
+    <ClInclude Include="DockMemoryDrafts.h" />
+    <ClInclude Include="DockMemoryView.h" />
+    <ClCompile Include="DockMemoryHost.cpp" />
     <ClInclude Include="DockHistoryQuery.h" />
     <ClInclude Include="DockHistoryPages.h" />
     <ClInclude Include="DockHistoryFilters.h" />
