@@ -12,6 +12,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, Mutex, TryLockError},
 };
+type RestoredOrganizerEvent = (String, String, String, u64, CaptureTicket);
 const MAX_MESSAGE: usize = 1024 * 1024;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -22,19 +23,23 @@ struct Settings {
 struct State {
     store: Store,
     settings: Settings,
+    cancellations: Vec<std::sync::Weak<std::sync::atomic::AtomicBool>>,
 }
 pub struct Service {
     identity: Arc<()>,
     state: Mutex<State>,
     settings_path: PathBuf,
+    organizer_model_gate: Mutex<()>,
 }
 pub struct Connection<'a> {
     service: &'a Service,
     context: Context,
 }
 /// 不可从 JSON 或调用者字段构造；代数仅由可信宿主捕获。
+#[derive(Clone)]
 pub struct CaptureTicket {
     service_identity: Arc<()>,
+    pub(crate) cancellation: Arc<std::sync::atomic::AtomicBool>,
     generation: u64,
 }
 #[derive(Deserialize)]
@@ -98,8 +103,13 @@ impl Service {
         };
         Ok(Self {
             identity: Arc::new(()),
-            state: Mutex::new(State { store, settings }),
+            state: Mutex::new(State {
+                store,
+                settings,
+                cancellations: Vec::new(),
+            }),
             settings_path,
+            organizer_model_gate: Mutex::new(()),
         })
     }
     /// 将身份绑定到连接；只能由可信宿主启动代码调用，禁止直接映射模型输入。
@@ -113,11 +123,15 @@ impl Service {
     /// 捕获允许提炼的输入代数；关闭期间不能获取票据，也不缓存输入。
     /// Args: 无。Returns: 不透明票据。Raises: Disabled 或 Busy。
     pub fn capture(&self) -> Result<CaptureTicket, MemoryError> {
-        let state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
         if !state.settings.enabled {
             return Err(MemoryError::Disabled);
         }
+        let cancellation = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        state.cancellations.retain(|c| c.strong_count() > 0);
+        state.cancellations.push(Arc::downgrade(&cancellation));
         Ok(CaptureTicket {
+            cancellation,
             service_identity: self.identity.clone(),
             generation: state.settings.generation,
         })
@@ -233,7 +247,11 @@ impl Connection<'_> {
                 generation,
             };
             save_settings(&self.service.settings_path, &settings)?;
+            for cancellation in state.cancellations.drain(..).filter_map(|c| c.upgrade()) {
+                cancellation.store(true, std::sync::atomic::Ordering::Release);
+            }
             state.settings = settings;
+            state.store.clear_organizer_pending(None)?;
             if !enabled {
                 state.store.clear_budget_failure();
             }
@@ -380,6 +398,228 @@ fn parse_request(input: &str) -> Result<Request, ()> {
         return Err(());
     }
     Ok(request)
+}
+impl Service {
+    /// 获取服务级模型并发槽。
+    /// Args: 无。Returns: 排他槽。Raises: 并发时返回 None。
+    pub(crate) fn organizer_model_slot(&self) -> Option<std::sync::MutexGuard<'_, ()>> {
+        self.organizer_model_gate.try_lock().ok()
+    }
+    /// 核对原始采集票据并持久去重，不接受协议来源字段。
+    /// Args: context: 宿主项目；message: 来源；ticket: 原始票据。
+    /// Returns: 是否首次采集。Raises: Disabled、Busy 或存储错误。
+    pub(crate) fn organizer_seen(
+        &self,
+        context: &Context,
+        message: &str,
+        ticket: &CaptureTicket,
+        payload: &str,
+        received: u64,
+    ) -> Result<bool, MemoryError> {
+        let state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        if !state.settings.enabled
+            || ticket.generation != state.settings.generation
+            || !Arc::ptr_eq(&ticket.service_identity, &self.identity)
+        {
+            return Err(MemoryError::Disabled);
+        }
+        Scope::Project(context.workspace_id.clone()).resolve(context)?;
+        state.store.mark_organizer_seen(
+            &context.workspace_id,
+            message,
+            ticket.generation,
+            payload,
+            received,
+        )
+    }
+    /// 从当前开关代数的持久来源重建私有票据。
+    /// Args: 无。Returns: 授权待处理事件与票据。Raises: Busy、Unavailable。
+    pub(crate) fn organizer_restore(&self) -> Result<Vec<RestoredOrganizerEvent>, MemoryError> {
+        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        if !state.settings.enabled {
+            state.store.clear_organizer_pending(None)?;
+            return Ok(Vec::new());
+        }
+        let generation = state.settings.generation;
+        let pending = state.store.organizer_pending(generation)?;
+        let mut result = Vec::new();
+        for (workspace, message, payload, received) in pending {
+            let cancellation = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            state.cancellations.push(Arc::downgrade(&cancellation));
+            result.push((
+                workspace,
+                message,
+                payload,
+                received,
+                CaptureTicket {
+                    service_identity: self.identity.clone(),
+                    generation,
+                    cancellation,
+                },
+            ));
+        }
+        Ok(result)
+    }
+    /// 确认批次终态后清理原文；去重游标保留。
+    /// Args: workspace: 已结束项目。Returns: 空。Raises: Busy 或存储错误。
+    pub(crate) fn organizer_finish(
+        &self,
+        workspace: &str,
+        messages: &[String],
+    ) -> Result<(), MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .finish_organizer_messages(workspace, messages)
+    }
+    /// 保存批次重试预算与截止时间。
+    /// Args: workspace/messages: 来源；retries/due: 状态。Returns: 空。Raises: Busy 或存储错误。
+    pub(crate) fn organizer_retry(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        retries: usize,
+        due: u64,
+    ) -> Result<(), MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .retry_organizer_messages(workspace, messages, retries, due)
+    }
+    /// 读取模型当前范围文档，不使用 User 身份绕过授权。
+    /// Args: context: 项目绑定；ticket: 原输入票据。Returns: 文档快照。Raises: Disabled、Busy 或存储错误。
+    pub(crate) fn organizer_context(
+        &self,
+        context: &Context,
+        ticket: &CaptureTicket,
+    ) -> Result<Vec<crate::model::ModelContext>, MemoryError> {
+        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        if !state.settings.enabled
+            || ticket.generation != state.settings.generation
+            || !Arc::ptr_eq(&ticket.service_identity, &self.identity)
+        {
+            return Err(MemoryError::Disabled);
+        }
+        state.store.organizer_context(context)
+    }
+    /// 在开关代数锁内提交整理器正文和可信来源。
+    /// Args: context: 绑定项目；ticket: 原票据；candidate: 结构化候选；source: 可信消息 ID。
+    /// Returns: 空值。Raises: 权限、版本、预算或存储错误。
+    pub(crate) fn organizer_commit(
+        &self,
+        context: &Context,
+        ticket: &CaptureTicket,
+        candidate: &crate::model::Candidate,
+        source: &str,
+    ) -> Result<(), MemoryError> {
+        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        if !state.settings.enabled
+            || ticket.generation != state.settings.generation
+            || !Arc::ptr_eq(&ticket.service_identity, &self.identity)
+        {
+            return Err(MemoryError::Disabled);
+        }
+        let crate::model::Candidate::Write {
+            scope,
+            name,
+            content,
+            expected_version,
+            ..
+        } = candidate;
+        let context = Context {
+            workspace_id: context.workspace_id.clone(),
+            actor: Actor::Organizer,
+        };
+        crate::opening::description(name, content)?;
+        if state.store.organizer_already_committed(
+            &context,
+            scope.clone(),
+            name,
+            content,
+            source,
+        )? {
+            return Ok(());
+        }
+        state.store.write_with_source(
+            &context,
+            scope.clone(),
+            name,
+            *expected_version,
+            content,
+            source,
+        )?;
+        Ok(())
+    }
+}
+
+impl Service {
+    /// 原子预留模型调用，阻止过期整理器快照重放。
+    /// Args: workspace/messages: 来源；now: UTC 毫秒。Returns: 持久状态。Raises: Busy 或数据库错误。
+    pub(crate) fn organizer_claim(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        now: u64,
+    ) -> Result<String, MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .claim_organizer(workspace, messages, now)
+    }
+    /// 持久保存预算暂停候选。
+    /// Args: workspace/messages: 来源；draft: 原候选正文。Returns: 空。Raises: Busy 或数据库错误。
+    pub(crate) fn organizer_pause_budget(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        draft: &str,
+    ) -> Result<(), MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .pause_organizer_budget(workspace, messages, draft)
+    }
+}
+impl Service {
+    /// 在模型槽内核对来源子集并保存中断原因。
+    /// Args: workspace/messages: 快照。Returns: 有效来源。Raises: Busy 或存储错误。
+    pub(crate) fn organizer_reconcile(
+        &self,
+        workspace: &str,
+        messages: &[String],
+    ) -> Result<Vec<String>, MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .reconcile_organizer_sources(workspace, messages)
+    }
+    /// 查询持久中断提示。
+    /// Args: 无。Returns: 是否存在未确认中断。Raises: Busy 或存储错误。
+    pub(crate) fn organizer_interrupted(&self) -> Result<bool, MemoryError> {
+        self.state
+            .try_lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .organizer_interrupted()
+    }
+    /// 持久确认终态后清理原文。
+    /// Args: workspace/messages: 终态来源。Returns: 空。Raises: Busy 或存储错误。
+    pub(crate) fn organizer_terminal(
+        &self,
+        workspace: &str,
+        messages: &[String],
+    ) -> Result<(), MemoryError> {
+        self.state
+            .lock()
+            .map_err(|_| MemoryError::Busy)?
+            .store
+            .mark_organizer_done(workspace, messages)
+    }
 }
 #[cfg(test)]
 mod switch_tests {

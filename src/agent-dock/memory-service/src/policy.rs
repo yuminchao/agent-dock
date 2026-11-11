@@ -29,3 +29,33 @@ pub(crate) fn check(
     }
     Ok(())
 }
+
+/// 限制摘要自动条目移除数量，手动前缀由独立保护校验。
+/// Args: before: 当前摘要；protected: 最近手动前缀；after: 候选摘要。
+/// Returns: 通过检查。Raises: 超过四分之一时 Forbidden。
+pub(crate) fn check_summary_quota(
+    before: &str,
+    protected: Option<&str>,
+    after: &str,
+) -> Result<(), MemoryError> {
+    let automatic = protected
+        .and_then(|p| before.strip_prefix(p))
+        .unwrap_or(before);
+    let entries: Vec<&str> = automatic.lines().filter(|l| !l.trim().is_empty()).collect();
+    let next_automatic = protected
+        .and_then(|p| after.strip_prefix(p))
+        .unwrap_or(after);
+    let mut remaining: Vec<&str> = next_automatic.lines().collect();
+    let mut missing = 0;
+    for entry in &entries {
+        if let Some(index) = remaining.iter().position(|line| line == entry) {
+            remaining.remove(index);
+        } else {
+            missing += 1;
+        }
+    }
+    if missing > entries.len() / 4 {
+        return Err(MemoryError::Forbidden);
+    }
+    Ok(())
+}

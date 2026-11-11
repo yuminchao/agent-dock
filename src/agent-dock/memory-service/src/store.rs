@@ -243,6 +243,9 @@ impl Store {
             .map_err(err)?;
         crate::vendor_bridge::migrate(&conn)?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_forgetting (bot TEXT NOT NULL,name TEXT NOT NULL,fingerprint TEXT NOT NULL,source TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(bot,name,fingerprint,source));").map_err(err)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_organizer_seen (workspace TEXT NOT NULL,message TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(workspace,message));").map_err(err)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_organizer_pending (workspace TEXT NOT NULL,message TEXT NOT NULL,generation INTEGER NOT NULL,payload TEXT NOT NULL,received INTEGER NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(workspace,message));").map_err(err)?;
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_organizer_outcomes(workspace TEXT NOT NULL,message TEXT NOT NULL,reason TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(workspace,message));").map_err(err)?;
         reconcile::recover(&root, &conn)?;
         Ok(Self {
             root,
@@ -516,6 +519,9 @@ impl Store {
             .find(|v| v.author.is_users())
             .and_then(|v| v.content.as_deref());
         policy::check(ctx.actor, protected, content)?;
+        if ctx.actor == Actor::Organizer && name == "MEMORY.md" {
+            policy::check_summary_quota(&before.content, protected, content.unwrap_or_default())?;
+        }
         if ctx.actor != Actor::User {
             for fact in content
                 .unwrap_or_default()
@@ -965,5 +971,257 @@ impl Store {
         let document =
             self.change_locked(ctx, scope, &name, 0, Some(&content), Cause::Edit, None)?;
         Ok((name, document))
+    }
+}
+
+impl Store {
+    /// 持久标记已采集来源，重启后不重放同一消息。
+    /// Args: workspace/message: 可信宿主来源标识。
+    /// Returns: 首次采集为 true。Raises: 数据库错误。
+    pub(crate) fn mark_organizer_seen(
+        &self,
+        workspace: &str,
+        message: &str,
+        generation: u64,
+        payload: &str,
+        received: u64,
+    ) -> Result<bool> {
+        let t = now();
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let fresh=tx.execute("INSERT OR IGNORE INTO dock_organizer_seen(workspace,message,isvalid,ctime,mtime) VALUES(?1,?2,1,?3,?3)",params![workspace,message,t]).map_err(err)?==1;
+        if fresh {
+            tx.execute("UPDATE dock_organizer_outcomes SET isvalid=0,mtime=?2 WHERE workspace=?1 AND isvalid=1",params![workspace,t]).map_err(err)?;
+            tx.execute("INSERT INTO dock_organizer_pending(workspace,message,generation,payload,received,isvalid,ctime,mtime) VALUES(?1,?2,?3,?4,?5,1,?6,?6)",params![workspace,message,i64::try_from(generation).map_err(err)?,payload,i64::try_from(received).map_err(err)?,t]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok(fresh)
+    }
+    /// 读取持久待处理来源；只返回当前有效采集代数。
+    /// Args: generation: 开关代数。Returns: 项目、消息、正文、时间。Raises: 数据库错误。
+    pub(crate) fn organizer_pending(
+        &self,
+        generation: u64,
+    ) -> Result<Vec<(String, String, String, u64)>> {
+        let mut stmt=self.conn.prepare("SELECT workspace,message,payload,received FROM dock_organizer_pending WHERE isvalid=1 AND generation=?1 ORDER BY received,message").map_err(err)?;
+        stmt.query_map([i64::try_from(generation).map_err(err)?], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                u64::try_from(r.get::<_, i64>(3)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
+            ))
+        })
+        .map_err(err)?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(err)
+    }
+    /// 清除已处理或已撤销授权的待处理原文，保留去重标识。
+    /// Args: workspace: 单项目或所有项目。Returns: 空。Raises: 数据库错误。
+    pub(crate) fn clear_organizer_pending(&self, workspace: Option<&str>) -> Result<()> {
+        self.conn
+            .execute(
+                "DELETE FROM dock_organizer_pending WHERE (?1 IS NULL OR workspace=?1)",
+                [workspace],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+}
+
+impl Store {
+    /// 完成指定来源，不清除其他实例新采集的消息。
+    /// Args: workspace/messages: 批次来源。Returns: 空。Raises: 数据库错误。
+    pub(crate) fn finish_organizer_messages(
+        &self,
+        workspace: &str,
+        messages: &[String],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for message in messages {
+            tx.execute(
+                "DELETE FROM dock_organizer_pending WHERE workspace=?1 AND message=?2",
+                params![workspace, message],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+    /// 将失败次数及下次截止时间持久化，防重启重置重试预算。
+    /// Args: workspace/messages: 来源；retries/due: 重试状态。Returns: 空。Raises: 数据库错误。
+    pub(crate) fn retry_organizer_messages(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        retries: usize,
+        due: u64,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let t = now();
+        for message in messages {
+            tx.execute("UPDATE dock_organizer_pending SET payload=json_set(payload,'$.retries',?3,'$.due',?4,'$.state','pending'),mtime=?5 WHERE workspace=?1 AND message=?2",params![workspace,message,retries as i64,i64::try_from(due).map_err(err)?,t]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+}
+
+impl Store {
+    /// 获取当前授权范围的模型上下文，保留版本及手动作者保护标记。
+    /// Args: ctx: 可信项目绑定。Returns: 双层文档快照。Raises: 路径、锁或存储错误。
+    pub(crate) fn organizer_context(
+        &mut self,
+        ctx: &Context,
+    ) -> Result<Vec<crate::model::ModelContext>> {
+        let _l = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        let mut result = Vec::new();
+        for scope in [Scope::Personal, Scope::Project(ctx.workspace_id.clone())] {
+            let (_, directory) = scope.resolve(ctx)?;
+            let _guards = guard(&self.root, &directory)?;
+            let mut names = Vec::new();
+            inventory(&self.root.join(directory), "", &mut names)?;
+            for name in names {
+                let (bot, _, path, _guards) = self.target(ctx, &scope, &name)?;
+                let document = self.observe(bot.as_deref(), &name, &path)?;
+                let versions =
+                    files::versions(&self.conn, bot.as_deref(), &name, usize::MAX).map_err(err)?;
+                result.push(crate::model::ModelContext {
+                    scope: scope.clone(),
+                    name,
+                    content: document.content,
+                    version: document.version,
+                    manual: versions.iter().any(|v| v.author.is_users()),
+                });
+            }
+        }
+        Ok(result)
+    }
+}
+
+impl Store {
+    /// 识别崩溃恢复时同一来源已成功提交的完全相同候选。
+    /// Args: ctx/scope/name: 目标；content/source: 稳定候选及可信来源。
+    /// Returns: 当前版本及来源均匹配时 true。Raises: 读取或数据库错误。
+    pub(crate) fn organizer_already_committed(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        content: &str,
+        source: &str,
+    ) -> Result<bool> {
+        let document = self.read(ctx, scope, name)?;
+        if document.content != content || document.version == 0 {
+            return Ok(false);
+        }
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_sources WHERE version=?1 AND source=?2 AND isvalid=1)",params![i64::try_from(document.version).map_err(err)?,source],|r|r.get(0)).map_err(err)
+    }
+}
+
+impl Store {
+    /// 在模型槽内原子预留持久尝试，旧快照和已预留来源不能再次调用模型。
+    /// Args: workspace/messages: 来源；now_ms: UTC 时钟。Returns: ready、stale、waiting、budget 或 done。Raises: 数据库错误。
+    pub(crate) fn claim_organizer(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        now_ms: u64,
+    ) -> Result<String> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let mut values = Vec::new();
+        for message in messages {
+            let payload:Option<String>=tx.query_row("SELECT payload FROM dock_organizer_pending WHERE workspace=?1 AND message=?2 AND isvalid=1",params![workspace,message],|r|r.get(0)).optional().map_err(err)?;
+            let Some(payload) = payload else {
+                return Ok("stale".into());
+            };
+            let v: serde_json::Value = serde_json::from_str(&payload).map_err(err)?;
+            let state = v["state"].as_str().unwrap_or("pending");
+            if state == "budget" {
+                return Ok("budget".into());
+            }
+            if state == "running" || state == "done" || v["attempts"].as_u64().unwrap_or(0) >= 3 {
+                return Ok("done".into());
+            }
+            if v["due"].as_u64().unwrap_or(0) > now_ms {
+                return Ok("waiting".into());
+            }
+            values.push((message, v["attempts"].as_u64().unwrap_or(0) + 1));
+        }
+        let t = now();
+        for (message, attempts) in values {
+            tx.execute("UPDATE dock_organizer_pending SET payload=json_set(payload,'$.state','running','$.attempts',?3),mtime=?4 WHERE workspace=?1 AND message=?2",params![workspace,message,attempts as i64,t]).map_err(err)?;
+        }
+        tx.commit().map_err(err)?;
+        Ok("ready".into())
+    }
+    /// 持久保存预算暂停与完整原候选草稿。
+    /// Args: workspace/messages: 来源；draft: 原候选正文。Returns: 空。Raises: 数据库错误。
+    pub(crate) fn pause_organizer_budget(
+        &self,
+        workspace: &str,
+        messages: &[String],
+        draft: &str,
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let t = now();
+        for message in messages {
+            tx.execute("UPDATE dock_organizer_pending SET payload=json_set(payload,'$.state','budget','$.draft',?3),mtime=?4 WHERE workspace=?1 AND message=?2",params![workspace,message,draft,t]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+}
+
+impl Store {
+    /// 只保留仍待处理的来源；中断来源记录无正文原因，不混同新消息。
+    /// Args: workspace/messages: 当前快照。Returns: 真正待处理消息 ID。Raises: 数据库错误。
+    pub(crate) fn reconcile_organizer_sources(
+        &self,
+        workspace: &str,
+        messages: &[String],
+    ) -> Result<Vec<String>> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let t = now();
+        let mut active = Vec::new();
+        for message in messages {
+            let payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM dock_organizer_pending WHERE workspace=?1 AND message=?2",
+                    params![workspace, message],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?;
+            let Some(payload) = payload else { continue };
+            let v: serde_json::Value = serde_json::from_str(&payload).map_err(err)?;
+            let state = v["state"].as_str().unwrap_or("pending");
+            if state == "running" {
+                tx.execute("INSERT INTO dock_organizer_outcomes(workspace,message,reason,isvalid,ctime,mtime) VALUES(?1,?2,'interrupted',1,?3,?3) ON CONFLICT(workspace,message) DO UPDATE SET reason='interrupted',isvalid=1,mtime=excluded.mtime",params![workspace,message,t]).map_err(err)?;
+            }
+            if state == "running" || state == "done" {
+                tx.execute(
+                    "DELETE FROM dock_organizer_pending WHERE workspace=?1 AND message=?2",
+                    params![workspace, message],
+                )
+                .map_err(err)?;
+            } else {
+                active.push(message.clone());
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(active)
+    }
+    /// 查询尚未由新输入确认的中断原因。
+    /// Args: 无。Returns: 是否存在中断。Raises: 数据库错误。
+    pub(crate) fn organizer_interrupted(&self) -> Result<bool> {
+        self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_organizer_outcomes WHERE reason='interrupted' AND isvalid=1)",[],|r|r.get(0)).map_err(err)
+    }
+    /// 持久确认模型终态；删除原文失败不再重发模型。
+    /// Args: workspace/messages: 完成来源。Returns: 空。Raises: 数据库错误。
+    pub(crate) fn mark_organizer_done(&self, workspace: &str, messages: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let t = now();
+        for message in messages {
+            tx.execute("UPDATE dock_organizer_pending SET payload=json_set(payload,'$.state','done'),mtime=?3 WHERE workspace=?1 AND message=?2",params![workspace,message,t]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
     }
 }
