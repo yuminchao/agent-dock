@@ -37,3 +37,16 @@
 四种 header-only 原生适配器及 Registry 已实现于 TerminalApp/DockAdapters。dsh 使用上述固定官方 0.0.1 隔离 TUI 入口，不使用全局 0.1.5 Web。参数使用数组和独立 cwd；恢复要求精确 nativeId。Codex/Claude/OpenCode 尚无本轮隔离有效恢复证据，resume 能力为 false；正式参数生成机制已保留供验证。
 
 Claude 插件资源可通过 --plugin-dir 加载正式 UserPromptSubmit 钩子，Node 子进程命名管道脚本合成测试通过；工作台可信接收器尚未连接，不能声称用户实际会话已经采集。该钩子没有原生消息 ID，完整助手/工具/流式历史不可用。各工具 MCP、摘要注入、完整结构化历史与运行中更新仍待接入，能力均为 false。详细实现及真实红绿证据见 .superpowers/sdd/2026-11-07-agent-dock-workbench/cli-adapter-contracts-report.md。
+
+## 正式扩展资源与接线进展（2026-11-11）
+
+此前“首期代码契约”描述的是早期阶段，下列证据为后续增量，不替代最终验收。
+
+| 客户端 | 新增实际证据 | 仍不能据此宣称 |
+| --- | --- | --- |
+| Codex 0.157.1 | 正式 SessionStart MCP hook；隔离真实 CLI 与本地 mock 验证双摘要进入模型请求；helper 9 项测试通过，修复 UTF-8 分块及退出截尾 | MCP 参数是用户消息来源；原生 transcript 接线、TUI、恢复及完整工作台已验收 |
+| Claude Code 2.1.283 | 正式插件、SessionStart additionalContext；临时真实 Memory Store 开／关注入与原生 transcript UUID 消息到真实 HistoryHost，在一个原生集成测试内通过 | Page／ConPTY、全部工具／流式、恢复与 compact 生命周期已经通过 |
+| OpenCode 1.17.11 | 正式插件与 SDK 快照；JSONC 配置合并；8 项 Node 测试及真实 CLI 本地 mock 验证 user／assistant／tool 事件 | 完整工作台、恢复、两服务联合及所有事件零丢失已经通过 |
+| dsh 固定官方 TUI | Cordis 插件、开场 assemble；4 项 Node 测试和脚本化 ConPTY 消息源验证通过 | 当前 Web 发行版支持终端交互；公共宿主与两服务的完整验收已经通过 |
+
+长期记忆由 Agent Dock 统一管理个人／项目 Markdown 文件，通过各 CLI 正式机制接入；不分别以 AGENTS.md 或 CLAUDE.md 作为跨工具共享记忆库。SQLite 聊天记录独立保存。公共 source 的批量消息、删除、关闭后重开和延迟事件边界仍在补充实现及独立审查，能力声明继续按分项实际证据控制。
