@@ -79,3 +79,7 @@ pwsh -NoProfile -File tools/agent-dock/Build-Distribution.ps1 -Configuration Deb
 干净 clone 没有开发目录的 packages 或 `.PowershellModules`，首次恢复需要访问 NuGet.config 内的公开 TerminalDependencies 源；上游构建环境初始化还可能下载 VSSetup 模块。需要已安装的 VS／SDK／Rust 工具。solution 恢复本身会评估项目 import，因此也需要 vcpkg 工具目录：若仓库的 `dep/vcpkg` 尚未准备，请使用已有完整工具目录，例如 `-VcpkgRoot 'C:\Users\NUC\.codex\deps\agent-dock-vcpkg'`；不能以复制开发 packages 代替恢复。`vcpkg.props` 缺失会产生 MSB4019，先修正工具根再重试。包下载不证明后续原生编译或最终应用验收通过。
 
 可单独运行恢复失败传播与顺序契约：`pwsh -NoProfile -File tools/agent-dock/Test-NativeRestore.ps1`。该测试使用受控执行器验证两阶段顺序、两种非零退出中止、目标包路径，以及真实 Build-Portable 调用位于原生构建之前，不执行 Cargo 或原生构建。
+
+## 独立历史服务检查
+
+运行 `pwsh -NoProfile -File tools/agent-dock/Test-History.ps1`，依次执行历史服务的 `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` 和 `cargo build --release`，后三步使用锁文件。任一步失败立即终止；脚本不启动服务、不运行原生界面，也不把库测试当作四种 CLI 的联合验收。可用 `-CargoExecutable` 指定 Cargo 的完整路径。
