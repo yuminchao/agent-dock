@@ -108,10 +108,15 @@ fn verified_ingest_and_runtime_status_are_host_only() {
     let root = tempfile::tempdir().unwrap();
     let mut host = Host::new(Service::new(root.path().into()).unwrap());
     let organizer = bind(&mut host, "runtime");
-    let reply = call(
+    let time = source_time();
+    let ticket = call(
         &mut host,
-        json!({"method":"host.ingest_verified","channel":organizer,"event":{"message_id":"unique-native-1","role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}}),
-    );
+        json!({"method":"host.capture","channel":organizer}),
+    )["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reply = captured_ingest(&mut host, &organizer, &ticket, time);
     assert_eq!(reply["accepted"], true);
     let user = call(&mut host,json!({"method":"host.bind","connection_id":"runtime-user","workspace_id":"w","actor":"User"}))["channel"].as_str().unwrap().to_owned();
     let status = call(
@@ -194,5 +199,198 @@ fn organizer_status_user_permission_and_switch_matrix() {
                 );
             }
         }
+    }
+}
+
+fn source_time() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+fn captured_ingest(host: &mut Host, channel: &str, ticket: &str, time: u64) -> Value {
+    call(
+        host,
+        json!({"method":"host.ingest_verified_captured","channel":channel,"ticket":ticket,"source_time_ms":time,"event":{"message_id":format!("source-{ticket}"),"role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}}),
+    )
+}
+#[test]
+fn captured_ingest_is_channel_bound_single_use_and_cross_switch_fenced() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    let b = bind(&mut host, "b");
+    let time = source_time();
+    let ticket = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        captured_ingest(&mut host, &b, &ticket, time)["error"]["code"],
+        "Forbidden"
+    );
+    assert_eq!(
+        captured_ingest(&mut host, &a, &ticket, time)["accepted"],
+        true
+    );
+    assert_eq!(
+        captured_ingest(&mut host, &a, &ticket, time)["error"]["code"],
+        "Forbidden"
+    );
+    let old = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let user = call(
+        &mut host,
+        json!({"method":"host.bind","connection_id":"user","workspace_id":"w","actor":"User"}),
+    )["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for enabled in [false, true] {
+        assert!(call(&mut host,json!({"method":"host.dispatch","channel":user,"request":{"id":1,"method":"memory.set_enabled","params":{"enabled":enabled}}}))["result"].is_object());
+    }
+    assert_eq!(
+        captured_ingest(&mut host, &a, &old, time)["error"]["code"],
+        "Disabled"
+    );
+    let fresh = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        captured_ingest(&mut host, &a, &fresh, time)["error"]["code"],
+        "Disabled"
+    );
+}
+#[test]
+fn uncaptured_ingest_cannot_mint_new_authorization() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    assert_eq!(
+        call(
+            &mut host,
+            json!({"method":"host.ingest_verified","channel":a,"event":{"message_id":"old","role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}})
+        )["error"]["code"],
+        "Forbidden"
+    );
+}
+
+#[test]
+fn captured_batch_consumes_one_ticket_for_multiple_verified_events() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "batch");
+    let time = source_time();
+    let ticket = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let events:Vec<Value>=(0..2).map(|i|json!({"source_time_ms":time,"event":{"message_id":format!("batch-{i}"),"role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}})).collect();
+    let request = json!({"method":"host.ingest_verified_batch_captured","channel":a,"ticket":ticket,"events":events});
+    let result = call(&mut host, request.clone());
+    assert_eq!(result["results"][0]["accepted"], true);
+    assert_eq!(result["results"][1]["accepted"], true);
+    assert_eq!(call(&mut host, request)["error"]["code"], "Forbidden");
+}
+#[test]
+fn capture_tokens_do_not_alias_after_host_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    let old = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(host);
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    let fresh = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(old, fresh);
+    assert_eq!(
+        captured_ingest(&mut host, &a, &old, source_time())["error"]["code"],
+        "Forbidden"
+    );
+}
+
+#[test]
+fn delayed_off_sources_and_cutoff_survive_restart_but_new_sources_pass() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let user = call(
+        &mut host,
+        json!({"method":"host.bind","connection_id":"user","workspace_id":"w","actor":"User"}),
+    )["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let toggle = |host: &mut Host, enabled: bool| {
+        call(
+            host,
+            json!({"method":"host.dispatch","channel":user,"request":{"id":1,"method":"memory.set_enabled","params":{"enabled":enabled}}}),
+        )
+    };
+    assert!(toggle(&mut host, false)["result"].is_object());
+    let during_off = source_time();
+    assert!(toggle(&mut host, true)["result"].is_object());
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(root.path().join("settings.json")).unwrap()).unwrap();
+    let cutoff = settings["last_enable_cutoff_ms"].as_u64().unwrap();
+    drop(host);
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    for time in [during_off, cutoff, u64::MAX] {
+        let ticket = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            captured_ingest(&mut host, &a, &ticket, time)["error"]["code"],
+            "Disabled"
+        );
+    }
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let time = source_time();
+    assert!(time > cutoff);
+    let ticket = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        captured_ingest(&mut host, &a, &ticket, time)["accepted"],
+        true
+    );
+}
+
+#[test]
+fn release_capture_reclaims_empty_poll_slots_and_rejects_foreign_revoke() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let a = bind(&mut host, "a");
+    let b = bind(&mut host, "b");
+    for _ in 0..300 {
+        let ticket = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            call(
+                &mut host,
+                json!({"method":"host.release_capture","channel":b,"ticket":ticket})
+            )["error"]["code"],
+            "Forbidden"
+        );
+        let request = json!({"method":"host.release_capture","channel":a,"ticket":ticket});
+        assert_eq!(call(&mut host, request.clone())["released"], true);
+        assert_eq!(call(&mut host, request)["error"]["code"], "Forbidden");
+        assert_eq!(
+            captured_ingest(&mut host, &a, &ticket, source_time())["error"]["code"],
+            "Forbidden"
+        );
     }
 }

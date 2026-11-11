@@ -161,13 +161,17 @@ impl Runtime {
             cleanup_pending: false,
         }
     }
-    /// 在宿主线程捕获并持久化来源；满载明确拒绝，不静默丢弃。
-    /// Args: context/event: 可信绑定输入。Returns: 接受或错误。Raises: 错误编码。
-    pub(crate) fn ingest(&self, context: &Context, event: VerifiedTranscriptEvent) -> Value {
-        let ticket = match self.service.capture() {
-            Ok(t) => t,
-            Err(e) => return json!({"error":{"code":format!("{e:?}"),"details":null}}),
-        };
+    /// 使用采集前票据持久化可信来源，不重新捕获代数。
+    /// Args: context/event: 可信输入；ticket: 原票据；source_time_ms: 已验证 UTC 毫秒。
+    /// Returns: 接受或错误。Raises: 错误编码在响应中。
+    pub(crate) fn ingest_captured(
+        &self,
+        context: &Context,
+        event: VerifiedTranscriptEvent,
+        ticket: crate::server::CaptureTicket,
+        source_time_ms: u64,
+    ) -> Value {
+        let ticket = ticket.with_source_time(source_time_ms);
         match self.service.organizer_restore() {
             Ok(pending) if pending.len() < 256 => {}
             Ok(_) => return json!({"error":{"code":"Busy","details":null}}),
@@ -183,6 +187,14 @@ impl Runtime {
             Ok(accepted) => json!({"accepted":accepted}),
             Err(e) => json!({"error":{"code":format!("{e:?}"),"details":null}}),
         }
+    }
+    #[cfg(test)]
+    fn ingest(&self, context: &Context, event: VerifiedTranscriptEvent) -> Value {
+        let ticket = match self.service.capture() {
+            Ok(ticket) => ticket,
+            Err(e) => return json!({"error":{"code":format!("{e:?}"),"details":null}}),
+        };
+        self.ingest_captured(context, event, ticket, 1)
     }
     pub(crate) fn status(&self) -> Value {
         json!({"paused_reason":*self.shared.reason.lock().unwrap(),"idle_ms":300000})

@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 const LIMIT: usize = 256;
 #[derive(Deserialize)]
@@ -36,6 +37,19 @@ enum Envelope {
         channel: String,
         event: crate::organizer::VerifiedTranscriptEvent,
     },
+    #[serde(rename = "host.ingest_verified_captured")]
+    IngestCaptured {
+        channel: String,
+        ticket: String,
+        source_time_ms: u64,
+        event: crate::organizer::VerifiedTranscriptEvent,
+    },
+    #[serde(rename = "host.ingest_verified_batch_captured")]
+    IngestBatchCaptured {
+        channel: String,
+        ticket: String,
+        events: Vec<CapturedEvent>,
+    },
     #[serde(rename = "host.organizer.status")]
     Status { channel: String },
     #[serde(rename = "host.model.settings.get")]
@@ -48,6 +62,8 @@ enum Envelope {
         key: Option<String>,
         explicit_ack: bool,
     },
+    #[serde(rename = "host.release_capture")]
+    ReleaseCapture { channel: String, ticket: String },
     #[serde(rename = "host.release")]
     Release { channel: String },
 }
@@ -56,6 +72,12 @@ enum WireActor {
     User,
     Agent,
     Organizer,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CapturedEvent {
+    event: crate::organizer::VerifiedTranscriptEvent,
+    source_time_ms: u64,
 }
 struct Binding {
     context: Context,
@@ -66,7 +88,9 @@ pub struct Host {
     runtime: crate::runtime::Runtime,
     channels: HashMap<String, Binding>,
     tickets: HashMap<String, (String, CaptureTicket)>,
+    retry_fingerprints: HashMap<String, [u8; 32]>,
     next: u64,
+    instance: String,
 }
 fn error(code: &str) -> Value {
     json!({"id":null,"error":{"code":code,"details":null}})
@@ -80,12 +104,81 @@ impl Host {
             runtime,
             channels: HashMap::new(),
             tickets: HashMap::new(),
+            retry_fingerprints: HashMap::new(),
             next: 0,
+            instance: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                format!(
+                    "{}-{}-{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos(),
+                    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                )
+            },
         }
     }
     fn id(&mut self) -> String {
         self.next += 1;
-        format!("binding-{}", self.next)
+        format!("binding-{}-{}", self.instance, self.next)
+    }
+    /// 校验原票据并冻结 Busy 批次，重试保持原代数及原始请求。
+    /// Args: channel/ticket: 宿主身份；events: 原始批次；bytes: 不可变信封；single: 单条响应。
+    /// Returns: 逐条采集结果。Raises: 以错误码返回；Busy 仅允许相同字节重试。
+    fn ingest_batch(
+        &mut self,
+        channel: String,
+        id: String,
+        events: Vec<CapturedEvent>,
+        bytes: &[u8],
+        single: bool,
+    ) -> Value {
+        let fingerprint: [u8; 32] = Sha256::digest(bytes).into();
+        if self
+            .retry_fingerprints
+            .get(&id)
+            .is_some_and(|old| old != &fingerprint)
+            || self
+                .tickets
+                .get(&id)
+                .is_none_or(|(owner, _)| owner != &channel)
+        {
+            return error("Forbidden");
+        }
+        let (_, ticket) = self.tickets.remove(&id).unwrap();
+        self.retry_fingerprints.remove(&id);
+        if events.is_empty() || events.len() > LIMIT {
+            return error("InvalidRequest");
+        }
+        let Some(binding) = self
+            .channels
+            .get(&channel)
+            .filter(|b| b.context.actor == Actor::Organizer)
+        else {
+            return error("Forbidden");
+        };
+        let results: Vec<Value> = events
+            .into_iter()
+            .map(|item| {
+                self.runtime.ingest_captured(
+                    &binding.context,
+                    item.event,
+                    ticket.clone(),
+                    item.source_time_ms,
+                )
+            })
+            .collect();
+        if results.iter().any(|r| r["error"]["code"] == "Busy") {
+            self.retry_fingerprints.insert(id.clone(), fingerprint);
+            self.tickets.insert(id, (channel, ticket));
+        }
+        if single {
+            results.into_iter().next().unwrap()
+        } else {
+            json!({"results":results})
+        }
     }
     /// 在经过操作系统认证的父宿主通道内建立不可重绑定身份的逻辑连接。
     /// Args: bytes: 管理信封。Returns: 纯 JSON 响应。Raises: 错误编码在响应中。
@@ -151,12 +244,30 @@ impl Host {
                 );
                 json!({"channel":channel})
             }
-            Envelope::Ingest { channel, event } => match self.channels.get(&channel) {
-                Some(b) if b.context.actor == Actor::Organizer => {
-                    self.runtime.ingest(&b.context, event)
-                }
-                _ => error("Forbidden"),
-            },
+            Envelope::Ingest { channel, event } => {
+                let _ = (channel, event);
+                error("Forbidden")
+            }
+            Envelope::IngestCaptured {
+                channel,
+                ticket,
+                source_time_ms,
+                event,
+            } => self.ingest_batch(
+                channel,
+                ticket,
+                vec![CapturedEvent {
+                    event,
+                    source_time_ms,
+                }],
+                bytes,
+                true,
+            ),
+            Envelope::IngestBatchCaptured {
+                channel,
+                ticket,
+                events,
+            } => self.ingest_batch(channel, ticket, events, bytes, false),
             Envelope::Status { channel } => match self.channels.get(&channel) {
                 Some(b) if b.context.actor == Actor::User => self.runtime.status(),
                 Some(b) => self
@@ -181,9 +292,27 @@ impl Host {
                 }
                 _ => error("Forbidden"),
             },
+            Envelope::ReleaseCapture { channel, ticket } => {
+                if self
+                    .channels
+                    .get(&channel)
+                    .is_none_or(|b| b.context.actor != Actor::Organizer)
+                    || self
+                        .tickets
+                        .get(&ticket)
+                        .is_none_or(|(owner, _)| owner != &channel)
+                {
+                    return error("Forbidden");
+                }
+                self.tickets.remove(&ticket);
+                self.retry_fingerprints.remove(&ticket);
+                json!({"released":true})
+            }
             Envelope::Release { channel } => {
                 self.channels.remove(&channel);
                 self.tickets.retain(|_, (owner, _)| owner != &channel);
+                self.retry_fingerprints
+                    .retain(|id, _| self.tickets.contains_key(id));
                 json!({"released":true})
             }
             Envelope::Dispatch {
@@ -222,6 +351,9 @@ impl Host {
                 ticket,
                 _request: _,
             } => {
+                if self.retry_fingerprints.contains_key(&ticket) {
+                    return error("Forbidden");
+                }
                 let Some((owner, _)) = self.tickets.get(&ticket) else {
                     return error("Forbidden");
                 };
@@ -256,5 +388,104 @@ impl agent_dock_local_transport::Handler for Host {
                 handle.interrupt();
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn release_capture_discards_busy_ticket_and_frozen_request() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = Host::new(Service::new(root.path().into()).unwrap());
+        let channel=host.dispatch(br#"{"method":"host.bind","connection_id":"release","workspace_id":"w","actor":"Organizer"}"#)["channel"].as_str().unwrap().to_owned();
+        let ticket = host.dispatch(
+            json!({"method":"host.capture","channel":channel})
+                .to_string()
+                .as_bytes(),
+        )["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let request=json!({"method":"host.ingest_verified_captured","channel":channel,"ticket":ticket,"source_time_ms":crate::runtime::now(),"event":{"message_id":"abandoned","role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}}).to_string();
+        let service = host.service.clone();
+        assert_eq!(
+            service.test_while_busy(|| host.dispatch(request.as_bytes()))["error"]["code"],
+            "Busy"
+        );
+        assert!(host.retry_fingerprints.contains_key(&ticket));
+        assert_eq!(
+            host.dispatch(
+                json!({"method":"host.release_capture","channel":channel,"ticket":ticket})
+                    .to_string()
+                    .as_bytes()
+            )["released"],
+            true
+        );
+        assert!(!host.retry_fingerprints.contains_key(&ticket));
+        assert!(!host.tickets.contains_key(&ticket));
+        assert_eq!(
+            host.dispatch(request.as_bytes())["error"]["code"],
+            "Forbidden"
+        );
+        assert!(service.organizer_restore().unwrap().is_empty());
+    }
+    #[test]
+    fn busy_retries_freeze_original_bytes_and_generation_without_new_capture() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = Host::new(Service::new(root.path().into()).unwrap());
+        let a = host.dispatch(
+            br#"{"method":"host.bind","connection_id":"a","workspace_id":"w","actor":"Organizer"}"#,
+        )["channel"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let capture = json!({"method":"host.capture","channel":a}).to_string();
+        let ticket = host.dispatch(capture.as_bytes())["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let request=json!({"method":"host.ingest_verified_captured","channel":a,"ticket":ticket,"source_time_ms":crate::runtime::now(),"event":{"message_id":"busy","role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}}).to_string();
+        let service = host.service.clone();
+        assert_eq!(
+            service.test_while_busy(|| host.dispatch(request.as_bytes()))["error"]["code"],
+            "Busy"
+        );
+        let changed = request.replace("fact", "changed");
+        assert_eq!(
+            host.dispatch(changed.as_bytes())["error"]["code"],
+            "Forbidden"
+        );
+        assert_eq!(host.dispatch(request.as_bytes())["accepted"], true);
+        assert_eq!(
+            host.dispatch(request.as_bytes())["error"]["code"],
+            "Forbidden"
+        );
+        let ticket = host.dispatch(capture.as_bytes())["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let request=json!({"method":"host.ingest_verified_captured","channel":a,"ticket":ticket,"source_time_ms":crate::runtime::now(),"event":{"message_id":"stale-busy","role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}}).to_string();
+        assert_eq!(
+            service.test_while_busy(|| host.dispatch(request.as_bytes()))["error"]["code"],
+            "Busy"
+        );
+        let user = service.bind(Context {
+            workspace_id: "w".into(),
+            actor: Actor::User,
+        });
+        for enabled in [false, true] {
+            assert!(
+                user.dispatch(
+                    &json!({"id":1,"method":"memory.set_enabled","params":{"enabled":enabled}})
+                        .to_string()
+                )["result"]
+                    .is_object()
+            );
+        }
+        assert_eq!(
+            host.dispatch(request.as_bytes())["error"]["code"],
+            "Disabled"
+        );
     }
 }

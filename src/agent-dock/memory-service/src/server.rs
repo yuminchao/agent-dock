@@ -19,6 +19,8 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 struct Settings {
     enabled: bool,
     generation: u64,
+    #[serde(default)]
+    last_enable_cutoff_ms: u64,
 }
 struct State {
     store: Store,
@@ -41,6 +43,7 @@ pub struct CaptureTicket {
     service_identity: Arc<()>,
     pub(crate) cancellation: Arc<std::sync::atomic::AtomicBool>,
     generation: u64,
+    source_time_ms: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +73,12 @@ enum WireScope {
     Project,
 }
 impl Service {
+    #[cfg(test)]
+    pub(crate) fn test_while_busy<T>(&self, action: impl FnOnce() -> T) -> T {
+        let _guard = self.state.lock().unwrap();
+        action()
+    }
+
     /// 在提交锁内取消模型，保证配置更新返回后旧请求不能提交。
     /// Args: cancel: 在飞取消信号。Returns: 无。Raises: 无。
     pub(crate) fn cancel_model(&self, cancel: &crate::model::Cancellation) {
@@ -108,6 +117,7 @@ impl Service {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Settings {
                 enabled: true,
                 generation: 0,
+                last_enable_cutoff_ms: 0,
             },
             Err(_) => return Err(MemoryError::Unavailable),
         };
@@ -144,7 +154,16 @@ impl Service {
             cancellation,
             service_identity: self.identity.clone(),
             generation: state.settings.generation,
+            source_time_ms: None,
         })
+    }
+}
+impl CaptureTicket {
+    /// 绑定可信适配器已验证的原始来源时间，不重获代数授权。
+    /// Args: source_time_ms: UTC 毫秒。Returns: 原票据。Raises: 无，提交时原子校验。
+    pub(crate) fn with_source_time(mut self, source_time_ms: u64) -> Self {
+        self.source_time_ms = Some(source_time_ms);
+        self
     }
 }
 impl Connection<'_> {
@@ -255,6 +274,11 @@ impl Connection<'_> {
             let settings = Settings {
                 enabled,
                 generation,
+                last_enable_cutoff_ms: if enabled {
+                    crate::runtime::now().max(state.settings.last_enable_cutoff_ms)
+                } else {
+                    state.settings.last_enable_cutoff_ms
+                },
             };
             save_settings(&self.service.settings_path, &settings)?;
             for cancellation in state.cancellations.drain(..).filter_map(|c| c.upgrade()) {
@@ -433,6 +457,11 @@ impl Service {
         {
             return Err(MemoryError::Disabled);
         }
+        if ticket.source_time_ms.is_some_and(|source| {
+            source <= state.settings.last_enable_cutoff_ms || source > crate::runtime::now()
+        }) {
+            return Err(MemoryError::Disabled);
+        }
         Scope::Project(context.workspace_id.clone()).resolve(context)?;
         state.store.mark_organizer_seen(
             &context.workspace_id,
@@ -466,6 +495,7 @@ impl Service {
                     service_identity: self.identity.clone(),
                     generation,
                     cancellation,
+                    source_time_ms: None,
                 },
             ));
         }

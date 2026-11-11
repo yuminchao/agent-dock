@@ -152,8 +152,24 @@ mod windows {
         host.auth(&mut stream);
         let user = bind(&mut stream, "settings", "a", "User");
         let organizer = bind(&mut stream, "capture", "a", "Organizer");
-        let ingest = json!({"method":"host.ingest_verified","channel":organizer,"event":{"message_id":"synthetic-native-source","role":"User","text":"synthetic fact","quoted_or_pasted":false,"verified_personal_preference":false}});
+        let source_time_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let ticket = exchange(
+            &mut stream,
+            &json!({"method":"host.capture","channel":organizer}).to_string(),
+        )["ticket"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut ingest = json!({"method":"host.ingest_verified_captured","channel":organizer,"ticket":ticket,"source_time_ms":source_time_ms,"event":{"message_id":"synthetic-native-source","role":"User","text":"synthetic fact","quoted_or_pasted":false,"verified_personal_preference":false}});
         assert_eq!(exchange(&mut stream, &ingest.to_string())["accepted"], true);
+        ingest["ticket"] = exchange(
+            &mut stream,
+            &json!({"method":"host.capture","channel":organizer}).to_string(),
+        )["ticket"]
+            .clone();
         assert_eq!(
             exchange(
                 &mut stream,
