@@ -31,6 +31,23 @@ enum Envelope {
         #[serde(rename = "request")]
         _request: serde::de::IgnoredAny,
     },
+    #[serde(rename = "host.ingest_verified")]
+    Ingest {
+        channel: String,
+        event: crate::organizer::VerifiedTranscriptEvent,
+    },
+    #[serde(rename = "host.organizer.status")]
+    Status { channel: String },
+    #[serde(rename = "host.model.settings.get")]
+    ModelGet { channel: String },
+    #[serde(rename = "host.model.settings.configure")]
+    ModelConfigure {
+        channel: String,
+        endpoint: String,
+        model: String,
+        key: Option<String>,
+        explicit_ack: bool,
+    },
     #[serde(rename = "host.release")]
     Release { channel: String },
 }
@@ -45,7 +62,8 @@ struct Binding {
     connection_id: String,
 }
 pub struct Host {
-    service: Service,
+    service: std::sync::Arc<Service>,
+    runtime: crate::runtime::Runtime,
     channels: HashMap<String, Binding>,
     tickets: HashMap<String, (String, CaptureTicket)>,
     next: u64,
@@ -55,8 +73,11 @@ fn error(code: &str) -> Value {
 }
 impl Host {
     pub fn new(service: Service) -> Self {
+        let service = std::sync::Arc::new(service);
+        let runtime = crate::runtime::Runtime::new(service.clone());
         Self {
             service,
+            runtime,
             channels: HashMap::new(),
             tickets: HashMap::new(),
             next: 0,
@@ -130,6 +151,36 @@ impl Host {
                 );
                 json!({"channel":channel})
             }
+            Envelope::Ingest { channel, event } => match self.channels.get(&channel) {
+                Some(b) if b.context.actor == Actor::Organizer => {
+                    self.runtime.ingest(&b.context, event)
+                }
+                _ => error("Forbidden"),
+            },
+            Envelope::Status { channel } => match self.channels.get(&channel) {
+                Some(b) if b.context.actor == Actor::User => self.runtime.status(),
+                Some(b) => self
+                    .service
+                    .bind(b.context.clone())
+                    .dispatch(r#"{"id":1,"method":"memory.status","params":{}}"#),
+                _ => error("Forbidden"),
+            },
+            Envelope::ModelGet { channel } => match self.channels.get(&channel) {
+                Some(b) if b.context.actor == Actor::User => self.runtime.settings(),
+                _ => error("Forbidden"),
+            },
+            Envelope::ModelConfigure {
+                channel,
+                endpoint,
+                model,
+                key,
+                explicit_ack,
+            } => match self.channels.get(&channel) {
+                Some(b) if b.context.actor == Actor::User => {
+                    self.runtime.configure(endpoint, model, key, explicit_ack)
+                }
+                _ => error("Forbidden"),
+            },
             Envelope::Release { channel } => {
                 self.channels.remove(&channel);
                 self.tickets.retain(|_, (owner, _)| owner != &channel);

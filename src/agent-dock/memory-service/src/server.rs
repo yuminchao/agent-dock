@@ -70,6 +70,16 @@ enum WireScope {
     Project,
 }
 impl Service {
+    /// 在提交锁内取消模型，保证配置更新返回后旧请求不能提交。
+    /// Args: cancel: 在飞取消信号。Returns: 无。Raises: 无。
+    pub(crate) fn cancel_model(&self, cancel: &crate::model::Cancellation) {
+        if let Ok(_state) = self.state.lock() {
+            cancel.0.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+    pub(crate) fn model_settings_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("model-settings.json")
+    }
     /// 获取执行截止时间取消句柄，不暴露存储或管理能力。
     /// Args: 无。Returns: 当前 SQLite 中断句柄。Raises: 锁不可用时返回 None。
     pub(crate) fn interrupt_handle(&self) -> Option<rusqlite::InterruptHandle> {
@@ -440,6 +450,7 @@ impl Service {
             state.store.clear_organizer_pending(None)?;
             return Ok(Vec::new());
         }
+        state.cancellations.retain(|c| c.strong_count() > 0);
         let generation = state.settings.generation;
         let pending = state.store.organizer_pending(generation)?;
         let mut result = Vec::new();
@@ -515,7 +526,10 @@ impl Service {
         source: &str,
     ) -> Result<(), MemoryError> {
         let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
-        if !state.settings.enabled
+        if ticket
+            .cancellation
+            .load(std::sync::atomic::Ordering::Acquire)
+            || !state.settings.enabled
             || ticket.generation != state.settings.generation
             || !Arc::ptr_eq(&ticket.service_identity, &self.identity)
         {

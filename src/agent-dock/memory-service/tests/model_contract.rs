@@ -329,3 +329,41 @@ fn legitimate_request_has_expected_path_auth_and_schema() {
     assert!(c.extract(&input, &cancellation()).unwrap().is_empty());
     server.join().unwrap();
 }
+
+#[test]
+fn observed_cleanup_failure_survives_later_success_and_state_reads() {
+    struct FailOnce {
+        keys: Mutex<BTreeMap<String, String>>,
+        failed: std::sync::atomic::AtomicBool,
+    }
+    impl CredentialStore for FailOnce {
+        fn read(&self, t: &str) -> Result<Option<String>, SettingsError> {
+            Ok(self.keys.lock().unwrap().get(t).cloned())
+        }
+        fn write(&self, t: &str, k: &str) -> Result<(), SettingsError> {
+            self.keys.lock().unwrap().insert(t.into(), k.into());
+            Ok(())
+        }
+        fn delete(&self, t: &str) -> Result<(), SettingsError> {
+            if !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err(SettingsError);
+            }
+            self.keys.lock().unwrap().remove(t);
+            Ok(())
+        }
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut repo = SettingsRepository::new(
+        root.path().join("model.json"),
+        FailOnce {
+            keys: Mutex::default(),
+            failed: std::sync::atomic::AtomicBool::new(false),
+        },
+    )
+    .unwrap();
+    let local = || settings("http://127.0.0.1:1/v1".into());
+    repo.update(local(), Some("a")).unwrap();
+    assert!(repo.update(local(), Some("b")).unwrap().cleanup_pending);
+    assert!(repo.update(local(), Some("c")).unwrap().cleanup_pending);
+    assert!(repo.state().unwrap().unwrap().cleanup_pending);
+}

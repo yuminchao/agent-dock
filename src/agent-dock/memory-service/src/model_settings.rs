@@ -47,6 +47,7 @@ pub struct SettingsRepository<S: CredentialStore> {
     path: PathBuf,
     prefix: String,
     store: S,
+    cleanup_pending: bool,
 }
 impl<S: CredentialStore> SettingsRepository<S> {
     /// 创建根目录隔离的配置仓库，不访问任何既有用户配置。
@@ -65,6 +66,7 @@ impl<S: CredentialStore> SettingsRepository<S> {
             path,
             prefix,
             store,
+            cleanup_pending: false,
         })
     }
     pub fn state(&self) -> Result<Option<SettingsState>, SettingsError> {
@@ -83,7 +85,7 @@ impl<S: CredentialStore> SettingsRepository<S> {
         Ok(Some(SettingsState {
             settings,
             has_key,
-            cleanup_pending: false,
+            cleanup_pending: self.cleanup_pending,
         }))
     }
     /// 从明确配置及其所属凭据创建模型客户端，密钥不进入公开状态。
@@ -145,13 +147,14 @@ impl<S: CredentialStore> SettingsRepository<S> {
             }
             return Err(SettingsError);
         }
-        let cleanup_pending = old
+        let cleanup_failed = old
             .and_then(|s| s.settings.credential_target)
             .is_some_and(|t| self.store.delete(&t).is_err());
+        self.cleanup_pending |= cleanup_failed;
         Ok(SettingsState {
             settings,
             has_key: key.is_some(),
-            cleanup_pending,
+            cleanup_pending: self.cleanup_pending,
         })
     }
 }

@@ -145,6 +145,57 @@ mod windows {
         exchange(stream,&serde_json::json!({"method":"host.dispatch","channel":channel,"request":{"id":1,"method":method,"params":params}}).to_string())
     }
     #[test]
+    fn authenticated_parent_ingests_without_history_and_manages_model() {
+        use serde_json::json;
+        let mut host = Host::start(None, None, std::process::id());
+        let mut stream = host.connect();
+        host.auth(&mut stream);
+        let user = bind(&mut stream, "settings", "a", "User");
+        let organizer = bind(&mut stream, "capture", "a", "Organizer");
+        let ingest = json!({"method":"host.ingest_verified","channel":organizer,"event":{"message_id":"synthetic-native-source","role":"User","text":"synthetic fact","quoted_or_pasted":false,"verified_personal_preference":false}});
+        assert_eq!(exchange(&mut stream, &ingest.to_string())["accepted"], true);
+        assert_eq!(
+            exchange(
+                &mut stream,
+                &json!({"method":"host.organizer.status","channel":user}).to_string()
+            )["paused_reason"],
+            "model_not_configured"
+        );
+        assert_eq!(exchange(&mut stream,&json!({"method":"host.model.settings.configure","channel":organizer,"endpoint":"http://127.0.0.1:1/v1","model":"test","key":null,"explicit_ack":false}).to_string())["error"]["code"],"Forbidden");
+        assert_eq!(exchange(&mut stream,&json!({"method":"host.model.settings.configure","channel":user,"endpoint":"https://example.com/v1","model":"test","key":null,"explicit_ack":false}).to_string())["error"]["code"],"ConsentRequired");
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &user,
+                "memory.set_enabled",
+                json!({"enabled":false})
+            )["result"]["enabled"],
+            false
+        );
+        assert_eq!(
+            exchange(&mut stream, &ingest.to_string())["error"]["code"],
+            "Disabled"
+        );
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &user,
+                "memory.set_enabled",
+                json!({"enabled":true})
+            )["result"]["enabled"],
+            true
+        );
+        assert_eq!(
+            exchange(
+                &mut stream,
+                &json!({"method":"host.model.settings.get","channel":user}).to_string()
+            )["has_key"],
+            false
+        );
+        drop(stream);
+        host.wait();
+    }
+    #[test]
     fn real_process_binding_switch_ticket_isolation() {
         use serde_json::json;
         let mut host = Host::start(None, None, std::process::id());

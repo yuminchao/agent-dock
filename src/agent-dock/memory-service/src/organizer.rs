@@ -6,14 +6,15 @@ use crate::{
     server::{CaptureTicket, Service},
 };
 use std::collections::BTreeMap;
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub enum TranscriptRole {
     User,
     Assistant,
     Tool,
 }
 /// 只能由验证过传输来源的宿主构造；不得从模型 JSON 反序列化。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerifiedTranscriptEvent {
     pub message_id: String,
     pub role: TranscriptRole,
@@ -154,28 +155,7 @@ impl<'a> Organizer<'a> {
                 .load(std::sync::atomic::Ordering::Acquire)
         });
         let ticket = self.service.capture()?;
-        if event.role != TranscriptRole::User
-            || event.quoted_or_pasted
-            || event.message_id.is_empty()
-        {
-            return Ok(false);
-        }
-        if !self.service.organizer_seen(
-            context,
-            &event.message_id,
-            &ticket,
-            &serde_json::to_string(&SavedEvent {
-                text: event.text.clone(),
-                personal: event.verified_personal_preference,
-                retries: 0,
-                due: 0,
-                state: "pending".into(),
-                attempts: 0,
-                draft: None,
-            })
-            .map_err(|_| MemoryError::Unavailable)?,
-            now,
-        )? {
+        if !Self::persist(self.service, context, &event, now, &ticket)? {
             return Ok(false);
         }
         let batch = self
@@ -193,6 +173,41 @@ impl<'a> Organizer<'a> {
         batch.due = now.saturating_add(300_000);
         batch.retries = 0;
         batch.state = "pending".into();
+        Ok(true)
+    }
+    /// 保存原始宿主票据对应的可信来源，成功后才可报告接受。
+    /// Args: service/context/event/now/ticket: 原始绑定输入。Returns: 是否新增。Raises: 存储或代数错误。
+    pub(crate) fn persist(
+        service: &Service,
+        context: &Context,
+        event: &VerifiedTranscriptEvent,
+        now: u64,
+        ticket: &CaptureTicket,
+    ) -> Result<bool, MemoryError> {
+        if event.role != TranscriptRole::User
+            || event.quoted_or_pasted
+            || event.message_id.is_empty()
+        {
+            return Ok(false);
+        }
+        if !service.organizer_seen(
+            context,
+            &event.message_id,
+            ticket,
+            &serde_json::to_string(&SavedEvent {
+                text: event.text.clone(),
+                personal: event.verified_personal_preference,
+                retries: 0,
+                due: 0,
+                state: "pending".into(),
+                attempts: 0,
+                draft: None,
+            })
+            .map_err(|_| MemoryError::Unavailable)?,
+            now,
+        )? {
+            return Ok(false);
+        }
         Ok(true)
     }
     /// 执行一个到期项目，保留原输入票据并以时钟安排有限重试。
