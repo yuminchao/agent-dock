@@ -55,3 +55,19 @@ pwsh -NoProfile -File tools/agent-dock/Build-Portable.ps1 -Configuration Debug -
 预检仅核实当前实现列出的登记项；WinUI/.NET targeting pack 与 MSVC/SDK 工具文件的完整性尚需 Installer 和实际编译验证，不能将登记项通过视为完整环境就绪。原生失败偏好在 OpenConsole 模块脚本作用域设置，并在 finally 中恢复；跨模块契约运行未修改的真实包装器副本，受控依赖不会替代原生验收。
 
 开发者模式属于本地开发包部署条件，不是纯编译前置。关闭时包装器输出部署条件未满足警告，纯预检和编译仍可继续；脚本不会写注册表或切换系统模式。默认 TAEF 若实际依赖部署而失败，仍按真实非零退出传播，不跳过或降级为通过。完整原生部署和兼容验收门槛保持不变。
+
+## 独立分发目录与清单
+
+从最终源码目录运行以下命令，脚本默认先完整构建原生宿主和 Rust 服务，再打包到新的目录；目标已有内容时直接拒绝，不覆盖文件：
+
+```powershell
+pwsh -NoProfile -File tools/agent-dock/Build-Distribution.ps1 -Configuration Debug -OutputDirectory 'E:\java\agent-dock-dist' -VcpkgRoot 'C:\Users\NUC\.codex\deps\agent-dock-vcpkg'
+```
+
+分发包含根级 EXE／DLL／PRI／WINMD／XML、完整已知 XAML 组件目录、四种适配器与嵌套 vendor 依赖、许可证，以及新建的 `.portable` 标记。文件链接被读取后写成普通文件，目录重解析点被拒绝；不复制开发输出内的 settings、memory、history、chat、缓存、数据库或 Git 数据。`-IncludeSymbols` 可另附 PDB。运行时应保留整个目录并启动其中的 `WindowsTerminal.exe`，不能仅复制 EXE。
+
+`build-manifest.json` 记录源码提交和 dirty 状态、构建起止 UTC、打包 UTC、每个载荷文件大小与 SHA256，以及 EXE／DLL 的可用文件／产品版本（Rust 服务无版本资源时为 null，其精确身份由文件摘要记录）。清单不对自身计算摘要。脚本不启动程序、不执行交互验收、不更改默认终端。
+
+只检查已有布局时可显式使用 `-SkipBuild -RuntimeDirectory <完整运行布局>`。该模式将构建时间记为 null、来源标记为 `not-final-existing-layout-source-match-unproven`，表示没有证明现有二进制对应当前源码，不能作为最终从 E 盘源码构建的证据。默认完整构建仍需后续真实启动与功能验收，未签名目录不代表正式安装包。
+
+契约验证：`pwsh -NoProfile -File tools/agent-dock/Test-Distribution.ps1`。临时 fixture 检查语言与插件资源、用户数据排除、清单摘要、拒绝覆盖、缺依赖和目录链接；系统不允许创建文件符号链接时明确报告 SKIP。
