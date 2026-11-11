@@ -1684,15 +1684,14 @@ class UiaTextRangeTests
             // Set up the buffer's attributes.
             TextAttribute italicAttr;
             italicAttr.SetItalic(true);
-            auto iter{ _pUiaData->GetTextBuffer().GetCellDataAt(startPos) };
+            // 写入会修改属性游程，不能让缓存属性迭代器跨越 Write；用独立坐标推进。
+            auto expectedEndPos = startPos;
             for (auto i = 0; i < 5; ++i)
             {
-                _pTextBuffer->Write({ L"X", italicAttr }, iter.Pos());
-                ++iter;
+                _pTextBuffer->Write({ L"X", italicAttr }, expectedEndPos);
+                VERIFY_IS_TRUE(_pTextBuffer->GetSize().IncrementInBounds(expectedEndPos));
             }
-
-            // set the expected end (exclusive)
-            const auto expectedEndPos{ iter.Pos() };
+            // expectedEndPos 仍为写入五格后的独占终点。
 
             VARIANT var{};
             var.vt = VT_BOOL;

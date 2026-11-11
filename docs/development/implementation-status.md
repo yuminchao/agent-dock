@@ -19,9 +19,9 @@
 | terminalCore | 56/56 通过 | 原生实跑 |
 | terminalApp（ut_app） | 启动接线版本最近全量 85/85、进程退出 0；后续模型管理相关 7/7 | 包含新增生命周期、保存重试和 dsh TUI 检测；不能代替 UI 验证 |
 | localTerminalApp | 76 阻塞 | Te.Service 未运行，尚未进入用例 |
-| unitSettingsModel | 155 通过，3 失败 | 本地化名称与英文测试键冲突是静态诊断方向，尚待动态证实 |
+| unitSettingsModel | 本地化测试修复后 158/158；隔离 TE 退出 0，但测试宿主关闭警告 0xC0000409 | 原三项失败已消除；另行 /inproc 运行退出异常且无汇总，关闭问题仍须定位，不能算完全通过 |
 | unitControl | 29/29 通过 | 原生实跑 |
-| interactivityWin32 | 断言后取消，无完整汇总 | `small_vector` 末迭代器解引用，尚待定位修复 |
+| interactivityWin32 | 修复测试填充的失效迭代器后 52/52、进程退出 0 | 保留 FindAttribute 原断言；未改产品行为 |
 | terminal | 759 通过，1 跳过，0 失败 | 原生实跑 |
 | adapter | 413/413 通过 | 原生实跑 |
 | types | 18/18 通过 | 原生实跑 |
