@@ -44,9 +44,14 @@ try {
         }
         $env:PATH = (Split-Path $cargoExecutable -Parent) + [IO.Path]::PathSeparator + $env:PATH
     }
-    foreach ($service in @('history-service', 'memory-service')) {
-        & $cargoExecutable build --locked --release --manifest-path "src/agent-dock/$service/Cargo.toml"
-        if ($LASTEXITCODE -ne 0) { throw "$service 构建失败，退出码 $LASTEXITCODE" }
+    $services = @(
+        @{ Project = 'history-service'; Binary = 'history-service.exe' },
+        @{ Project = 'memory-service'; Binary = 'memory-service.exe' },
+        @{ Project = 'mcp-bridge'; Binary = 'agent-dock-mcp.exe' }
+    )
+    foreach ($service in $services) {
+        & $cargoExecutable build --locked --release --manifest-path "src/agent-dock/$($service.Project)/Cargo.toml"
+        if ($LASTEXITCODE -ne 0) { throw "$($service.Project) 构建失败，退出码 $LASTEXITCODE" }
     }
     Import-Module ./tools/OpenConsole.psm1 -Force
     Set-MsbuildDevEnvironment
@@ -61,9 +66,18 @@ try {
             throw "运行布局缺少 $requiredFile"
         }
     }
-    foreach ($service in @('history-service', 'memory-service')) {
-        Copy-Item -LiteralPath (Join-Path $repository "src/agent-dock/$service/target/release/$service.exe") -Destination $outputDirectory
+    foreach ($service in $services) {
+        Copy-Item -LiteralPath (Join-Path $repository "src/agent-dock/$($service.Project)/target/release/$($service.Binary)") -Destination $outputDirectory
     }
+    $adapterOutput = Join-Path $outputDirectory 'adapters'
+    New-Item -ItemType Directory -Path $adapterOutput -Force | Out-Null
+    foreach ($adapter in @('codex', 'claude-code', 'opencode', 'dsh')) {
+        Copy-Item -LiteralPath (Join-Path $repository "src/agent-dock/adapters/$adapter") -Destination $adapterOutput -Recurse -Force
+    }
+    $licenseOutput = Join-Path $outputDirectory 'licenses'
+    New-Item -ItemType Directory -Path $licenseOutput -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $licenseOutput 'Windows-Terminal-LICENSE')
+    Copy-Item -LiteralPath (Join-Path $repository 'third_party/codync-mem/LICENSE') -Destination (Join-Path $licenseOutput 'codync-mem-LICENSE')
     if ($Portable) {
         $marker = Join-Path $outputDirectory '.portable'
         if (!(Test-Path -LiteralPath $marker)) { New-Item -ItemType File -Path $marker | Out-Null }
