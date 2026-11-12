@@ -1,7 +1,9 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import Plugin from './plugin.mjs';
-import {captureEvent,mergeConfig} from './capture-core.mjs';
+import {captureEvent,captureOpening,mergeConfig} from './capture-core.mjs';
+import {sendCaptureFrame} from './capture-transport.mjs';
+import net from 'node:net';
 test('正式版本、会话及单消息快照约束', async()=>{
  const info={id:'msg_a',sessionID:'ses_a',role:'user',time:{created:10}};
  const event={type:'message.updated',properties:{info}};
@@ -16,6 +18,11 @@ test('SDK跨会话快照与parts身份拒绝',async()=>{
  const info={id:'m',sessionID:'s',role:'assistant'}; const event={type:'message.updated',properties:{info}};
  const client={session:{message:async()=>({data:{info,parts:[{id:'p',sessionID:'evil',messageID:'m'}]}})}};
  assert.equal(await captureEvent(event,{sessionID:'s'},client),null);
+});
+test('官方初始空消息容器等待part后再采集',async()=>{
+ const info={id:'m',sessionID:'s',role:'user',time:{created:1}};
+ const client={session:{message:async()=>({data:{info,parts:[]}})}};
+ assert.equal(await captureEvent({type:'message.updated',properties:{info}},{sessionID:'s'},client),null);
 });
 import {spawnSync} from 'node:child_process';
 import {mkdtempSync,writeFileSync} from 'node:fs';
@@ -41,6 +48,37 @@ test('积压64项dispose取消后有界返回并报告未发送',async()=>{
  process.env.AGENT_DOCK_EVENT_PIPE='fixture-unconnected';process.env.AGENT_DOCK_NATIVE_SESSION_ID='s';
  try{const p=await Plugin({client:{session:{message:()=>new Promise(()=>{})}}});const events=[];
  for(let i=0;i<65;i++)events.push(p.event({event:{type:'message.updated',properties:{info:{sessionID:'s',id:'m'+i}}}}));
- const start=Date.now();const result=await p.dispose();await Promise.all(events);assert.ok(Date.now()-start<3800);assert.equal(result.unsent,65);
+ const start=Date.now();const result=await p.dispose();await Promise.all(events);assert.ok(Date.now()-start<3800);assert.equal(result.unsent,66);
  }finally{if(oldPipe===undefined)delete process.env.AGENT_DOCK_EVENT_PIPE;else process.env.AGENT_DOCK_EVENT_PIPE=oldPipe;if(oldSession===undefined)delete process.env.AGENT_DOCK_NATIVE_SESSION_ID;else process.env.AGENT_DOCK_NATIVE_SESSION_ID=oldSession;}
+});
+test('恢复只读明确session.get元数据，不读取既有消息',async()=>{
+ let calls=0;const info={id:'s',version:'1.17.11',directory:'work',time:{created:1}};
+ const client={session:{get:async options=>{calls++;assert.equal(options.path.id,'s');return {data:info};}}};
+ assert.equal((await captureOpening({sessionID:'s'},client,'work')).native_event.type,'session.bound');
+ assert.equal(await captureOpening({sessionID:'other'},client,'work').catch(()=>null),null);
+ assert.equal(await captureOpening({sessionID:'s'},client,'other'),null);assert.equal(calls,3);
+});
+test('命名管道必须等待明确收据，拒绝未知收据及写成功假阳性',async()=>{
+ const pipe=process.platform==='win32'?'\\\\.\\pipe\\dock-opencode-ack-'+process.pid:path.join(tmpdir(),'dock-opencode-ack-'+process.pid);
+ let receipt={capture_outcome:'Retry'};const received=[];
+ const server=net.createServer(s=>s.on('data',d=>{received.push(d.toString());s.end(JSON.stringify(receipt)+'\n');}));
+ await new Promise(r=>server.listen(pipe,r));
+ try{const body=Buffer.from('{"event_id":"same"}');const signal=new AbortController().signal;
+ assert.equal(await sendCaptureFrame(pipe,body,signal),'Retry');receipt={capture_outcome:'Accepted'};
+ assert.equal(await sendCaptureFrame(pipe,body,signal),'Accepted');assert.equal(received[0],received[1]);
+ receipt={capture_outcome:'Saved'};assert.equal(await sendCaptureFrame(pipe,body,signal),'Unsent');
+ receipt={capture_outcome:'Revoked'};assert.equal(await sendCaptureFrame(pipe,body,signal),'Revoked');
+ }finally{await new Promise(r=>server.close(r));}
+});
+test('插件Busy重发完全相同frame，不重新读取SDK正文',async()=>{
+ const pipe=process.platform==='win32'?'\\\\.\\pipe\\dock-opencode-retry-'+process.pid:path.join(tmpdir(),'dock-opencode-retry-'+process.pid);
+ const previous={pipe:process.env.AGENT_DOCK_EVENT_PIPE,native:process.env.AGENT_DOCK_NATIVE_SESSION_ID};
+ const bodies=[];let calls=0;const server=net.createServer(s=>s.on('data',d=>{bodies.push(d.toString());s.end(JSON.stringify({capture_outcome:bodies.length===2?'Retry':'Accepted'})+'\n');}));
+ await new Promise(r=>server.listen(pipe,r));process.env.AGENT_DOCK_EVENT_PIPE=pipe;delete process.env.AGENT_DOCK_NATIVE_SESSION_ID;
+ try{const info={id:'m',sessionID:'s',role:'assistant',time:{created:1}};
+ const plugin=await Plugin({directory:'work',client:{session:{message:async()=>{calls++;return {data:{info,parts:[{id:'p',sessionID:'s',messageID:'m',type:'text',text:'synthetic'}]}};}}}});
+ await plugin.event({event:{type:'session.created',properties:{info:{id:'s',version:'1.17.11',directory:'work'}}}});
+ await plugin.event({event:{type:'message.updated',properties:{info}}});
+ assert.equal((await plugin.dispose()).unsent,0);assert.equal(calls,1);assert.equal(bodies.length,3);assert.equal(bodies[1],bodies[2]);
+ }finally{for(const [key,value] of [['AGENT_DOCK_EVENT_PIPE',previous.pipe],['AGENT_DOCK_NATIVE_SESSION_ID',previous.native]])if(value===undefined)delete process.env[key];else process.env[key]=value;await new Promise(r=>server.close(r));}
 });

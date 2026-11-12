@@ -18,8 +18,23 @@ export async function captureEvent(event,state,client,signal) {
  const response=await boundedRequest(()=>client.session.message({path:{id:sid,messageID:mid},signal:requestSignal}),requestSignal);
  const message=response.data;
  if (!message || message.info?.sessionID!==sid || message.info?.id!==mid || !['user','assistant'].includes(message.info.role) || !Array.isArray(message.parts)) return null;
+ // 官方先发布空消息容器，再发布part；无正文容器不构造History的无效空snapshot。
+ if(message.parts.length===0)return null;
  if (message.parts.some(x=>x.sessionID!==sid || x.messageID!==mid || typeof x.id!=='string')) return null;
  return {source_version:'1.17.11',native_event:event,message};
+}
+
+/** 只读取宿主明确指定的恢复会话元数据，不枚举旧消息。
+ * Args: state 预绑定会话；client SDK；directory 项目目录；signal 取消。
+ * Returns: 元数据opening或null。Raises: SDK失败或deadline。
+ */
+export async function captureOpening(state,client,directory,signal) {
+ if(!state.sessionID)return null;
+ const requestSignal=signal?AbortSignal.any([signal,AbortSignal.timeout(2000)]):AbortSignal.timeout(2000);
+ const response=await boundedRequest(()=>client.session.get({path:{id:state.sessionID},signal:requestSignal}),requestSignal);
+ const info=response.data;
+ if(!info||info.id!==state.sessionID||info.directory!==directory||info.version!=='1.17.11')return null;
+ return {source_version:'1.17.11',request:'opening',native_event:{type:'session.bound',properties:{info}}};
 }
 
 /** 即使SDK忽略signal也按deadline返回。Args: request SDK调用；signal 取消信号。Returns: 响应。Raises: 超时或SDK错误。 */

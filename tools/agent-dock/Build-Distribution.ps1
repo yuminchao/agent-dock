@@ -50,6 +50,7 @@ $required += @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalA
 # 四种正式适配入口的本地运行依赖闭包（外部客户端自带模块除外）。
 $required += @('adapters/claude-code/hooks/forward.cjs','adapters/claude-code/hooks/hooks.json','adapters/claude-code/.claude-plugin/plugin.json','adapters/codex/strict-json.mjs','adapters/codex/forward.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/package.json','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/format.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js')
 $resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses')
+$required += @('adapters/opencode/capture-transport.mjs')
 $required += @('licenses/third-party/manifest.json','licenses/third-party/upstream/Windows-Terminal-NOTICE.md')
 foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "布局缺少 $name" } }
 foreach ($name in $resourceDirectories + @('adapters/codex','adapters/claude-code','adapters/opencode','adapters/dsh')) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Container)) { throw "布局缺少 $name" } }

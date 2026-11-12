@@ -26,7 +26,9 @@ try{
  assert.ok(first.event.native_event.data.header.system.includes('PROJECT_MEMORY_FIXTURE'));
  assert.ok(first.event.native_event.data.header.system.includes('INDEX_ONLY_FIXTURE'));
  const events=frames.filter(x=>x.event.native_event);
- for(const type of ['user/message','assistant/message','tool/call','tool/result','assistant/chunk'])assert.ok(events.some(x=>x.event.native_event.type===type),type);
+ for(const type of ['user/message','assistant/message','tool/result'])assert.ok(events.some(x=>x.event.native_event.type===type),type);
+ assert.ok(events.every(x=>!['assistant/chunk','tool/call'].includes(x.event.native_event.type)));
+ assert.ok(events.some(x=>x.event.native_event.type==='assistant/message'&&x.event.native_event.data.message.content.some(block=>block.type==='tool-call'&&block.id)));
  assert.equal(new Set(events.map(x=>x.event.session.id)).size,1);
  assert.equal(new Set(events.map(x=>x.event_id)).size,events.length);
  console.log(JSON.stringify({cwd,frames:frames.length,types:[...new Set(events.map(x=>x.event.native_event.type))]}));

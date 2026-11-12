@@ -31,7 +31,7 @@ export function request(endpoint, frame, reply=false, signal) {
   const timer=setTimeout(()=>finish(null),1500);timer.unref();
   signal?.addEventListener('abort',abort,{once:true});
   socket.on('error',()=>finish(null));socket.on('end',()=>finish(null));
-  socket.on('connect',()=>{socket.write(body,()=>{if(!reply)finish(true);});});
+  socket.on('connect',()=>{if(done||signal?.aborted)return;socket.write(body,()=>{if(!reply)finish(true);});});
   socket.on('data',chunk=>{if(buffer.length+chunk.length>LIMIT){finish(null);return;}buffer=Buffer.concat([buffer,chunk]);const end=buffer.indexOf(10);if(end>=0){try{finish(JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buffer.subarray(0,end))));}catch{finish(null);}}});
  });
 }
@@ -43,22 +43,35 @@ export function request(endpoint, frame, reply=false, signal) {
  */
 export function apply(ctx, config={}) {
  const endpoint=config.endpoint??process.env.AGENT_DOCK_EVENT_PIPE;
- let disposed=false,bytes=0,chain=Promise.resolve();
+ let disposed=false,closing=false,bytes=0,chain=Promise.resolve();
  const announced=new Set();
  const pendingOpenings=new Set();
  const remove=ctx.on('session/event',(session,event)=>{
-  if(disposed)return;
+  if(disposed||closing)return;
   try{
-   announce(session);const frame=eventFrame(session,event);if(!frame)return;
-   const size=Buffer.byteLength(JSON.stringify(frame));if(bytes+size>LIMIT)return;
-   bytes+=size;chain=chain.then(()=>disposed?null:request(endpoint,frame)).catch(()=>null).finally(()=>{bytes-=size;});
+   announce(session);
+   // 分片和待执行调用没有完整消息身份；正式 assembled message 保留内容块和调用 ID。
+   if(event.type==='assistant/chunk'||event.type==='tool/call')return;
+   const frame=eventFrame(session,event);if(!frame)return;
+   const frozen=JSON.parse(JSON.stringify(frame));
+   const size=Buffer.byteLength(JSON.stringify(frozen));if(bytes+size>LIMIT)return;
+   bytes+=size;chain=chain.then(async()=>{
+    const deadline=Date.now()+5000;
+    while(!disposed&&Date.now()<deadline){
+     const reply=await request(endpoint,frozen,true);
+     if(reply&&reply.capture_outcome!=='Retry')return reply;
+     if(disposed)return null;
+     await new Promise(resolve=>{const timer=setTimeout(resolve,25);timer.unref();});
+    }
+    return null;
+   }).catch(()=>null).finally(()=>{bytes-=size;});
   }catch{}
  });
  let memoryText='';
  let openingReady=Promise.resolve();
  const removeAssembly=ctx.on('system-prompt/assemble',async (assembly,_context,next)=>{await openingReady;if(!disposed&&memoryText)assembly.sections.push({name:'agent-dock-memory',text:memoryText});return next();});
  function announce(session){
-  if(disposed||announced.has(session.id))return;announced.add(session.id);
+  if(disposed||closing||announced.has(session.id))return;announced.add(session.id);
   const frame={protocol:'agent-dock-dsh-plugin-v1',event_id:`dsh:${session.id}:opening`,event:{source_version:'0.0.1',source_revision:REVISION,session:session.header,request:'opening',cwd:session.header.cwd??process.cwd()}};
   const size=Buffer.byteLength(JSON.stringify(frame));
   if(bytes+size>LIMIT)return;
@@ -82,6 +95,11 @@ export function apply(ctx, config={}) {
   chain=openingReady;
  }
  const removeCreated=ctx.on('session/created',announce);
- ctx.on('dispose',()=>{disposed=true;for(const controller of pendingOpenings)controller.abort();remove();removeCreated();removeAssembly();memoryText='';});
+ ctx.on('dispose',()=>{
+  closing=true;for(const controller of pendingOpenings)controller.abort();remove();removeCreated();removeAssembly();memoryText='';
+  // 官方退出等待 fiber.dispose；最多保活 1500ms 排空既有完整消息队列。
+  let timer;
+  return Promise.race([chain,new Promise(resolve=>{timer=setTimeout(resolve,1500);})]).finally(()=>{clearTimeout(timer);disposed=true;});
+ });
 }
 export default {name,inject,apply};

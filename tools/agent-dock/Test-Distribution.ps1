@@ -116,7 +116,7 @@ foreach ($markup in @('Microsoft.Terminal.Control/TermControl.xaml','Microsoft.T
     [IO.File]::WriteAllText($markupPath, 'fixture')
 }
 # 对四种工具真实入口和本地依赖分别删除，确保拒绝而非静默产出坏包。
-$dependencies = @('claude-code/hooks/forward.cjs','claude-code/hooks/hooks.json','claude-code/.claude-plugin/plugin.json','codex/strict-json.mjs','codex/forward.mjs','opencode/capture-core.mjs','opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','opencode/vendor/jsonc-parser/lib/umd/impl/format.js','opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js','dsh/runtime-merge.mjs')
+$dependencies = @('claude-code/hooks/forward.cjs','claude-code/hooks/hooks.json','claude-code/.claude-plugin/plugin.json','codex/strict-json.mjs','codex/forward.mjs','opencode/capture-core.mjs','opencode/capture-transport.mjs','opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','opencode/vendor/jsonc-parser/lib/umd/impl/format.js','opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js','dsh/runtime-merge.mjs')
 foreach ($dependency in $dependencies) {
     $dependencyPath = Join-Path $runtime ('adapters/' + $dependency)
     $saved = [IO.File]::ReadAllBytes($dependencyPath)

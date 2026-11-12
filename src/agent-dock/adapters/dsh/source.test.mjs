@@ -49,3 +49,55 @@ test('registration never enumerates seed history and dispose removes listeners',
  const ctx={on(name,fn){hooks.set(name,fn);return()=>{removed++;};},systemPrompt:{section(){throw Error('off must not inject');}}};
  apply(ctx,{});assert.ok(hooks.has('session/event'));hooks.get('dispose')();assert.equal(removed,3);
 });
+
+test('Retry reuses immutable original frame and terminal acknowledgement stops resending',async()=>{
+ const bodies=[];let finish;const done=new Promise(resolve=>{finish=resolve;});
+ const pipe=await pipeServer(socket=>socket.once('data',data=>{
+  const frame=JSON.parse(data);
+  if(frame.event.request==='opening'){socket.end('{}\n');return;}
+  bodies.push(data.toString());socket.end(JSON.stringify({capture_outcome:bodies.length===1?'Retry':'Accepted'})+'\n');
+  if(bodies.length===2)finish();
+ }));
+ const hooks=new Map();const ctx={on(name,fn){hooks.set(name,fn);return()=>{};},systemPrompt:{}};
+ try{
+  apply(ctx,{endpoint:pipe.endpoint});
+  const event={type:'user/message',seq:1,time:2,data:{id:'native',role:'user',source:{kind:'user'},content:[{type:'text',text:'original'}]}};
+  hooks.get('session/event')({id:'session',header:{id:'session',createdAt:1}},event);
+  event.data.content[0].text='mutated after trigger';
+  await Promise.race([done,delay(2000).then(()=>{throw Error('missing retry acknowledgement');})]);
+  await delay(75);assert.equal(bodies.length,2);assert.equal(bodies[0],bodies[1]);assert.equal(JSON.parse(bodies[0]).event.native_event.data.content[0].text,'original');
+ }finally{hooks.get('dispose')();await pipe.close();}
+});
+
+test('dispose drains queued final assembled messages with a bounded deadline',async()=>{
+ const delivered=[];const pipe=await pipeServer(socket=>socket.once('data',async data=>{
+  const frame=JSON.parse(data);await delay(40);
+  if(frame.event.native_event)delivered.push(frame.event.native_event.type);
+  socket.end('{"capture_outcome":"Accepted"}\n');
+ }));
+ const hooks=new Map();const ctx={on(name,fn){hooks.set(name,fn);return()=>{};},systemPrompt:{}};
+ try{
+  apply(ctx,{endpoint:pipe.endpoint});
+  const session={id:'session',header:{id:'session',createdAt:1}};
+  hooks.get('session/created')(session);
+  hooks.get('session/event')(session,{type:'assistant/message',seq:1,time:2,data:{message:{id:'native',role:'assistant',source:{kind:'model'},content:[{type:'text',text:'final'}]}}});
+  const start=Date.now();await hooks.get('dispose')();
+  assert.ok(Date.now()-start<1800);assert.deepEqual(delivered,['assistant/message']);
+ }finally{await pipe.close();}
+});
+
+test('dispose drains a real-service-latency stream queue before final assembled message',async()=>{
+ const delivered=[];const pipe=await pipeServer(socket=>socket.once('data',async data=>{
+  const frame=JSON.parse(data);await delay(25);if(frame.event.native_event)delivered.push(frame.event.native_event);
+  socket.end('{"capture_outcome":"Accepted"}\n');
+ }));
+ const hooks=new Map();const ctx={on(name,fn){hooks.set(name,fn);return()=>{};},systemPrompt:{}};
+ try{
+  apply(ctx,{endpoint:pipe.endpoint});const session={id:'session',header:{id:'session',createdAt:1}};
+  for(let seq=0;seq<80;seq++)hooks.get('session/event')(session,{type:'assistant/chunk',seq,time:seq,data:{}});
+  hooks.get('session/event')(session,{type:'assistant/message',seq:80,time:80,data:{message:{id:'final-native',role:'assistant',source:{kind:'model'},content:[{type:'text',text:'final'}]}}});
+  const start=Date.now();await hooks.get('dispose')();assert.ok(Date.now()-start<5500);
+  assert.equal(delivered.length,1);assert.equal(delivered.at(-1).data.message.id,'final-native');
+  assert.ok(delivered.every(event=>event.type!=='assistant/chunk'&&event.type!=='tool/call'));
+ }finally{await pipe.close();}
+});
