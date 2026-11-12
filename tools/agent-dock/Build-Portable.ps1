@@ -84,6 +84,7 @@ try {
     New-Item -ItemType Directory -Path $licenseOutput -Force | Out-Null
     Copy-Item -LiteralPath (Join-Path $repository 'LICENSE') -Destination (Join-Path $licenseOutput 'Windows-Terminal-LICENSE')
     Copy-Item -LiteralPath (Join-Path $repository 'third_party/codync-mem/LICENSE') -Destination (Join-Path $licenseOutput 'codync-mem-LICENSE')
+    & (Join-Path $PSScriptRoot 'Export-ThirdPartyNotices.ps1') -OutputDirectory $licenseOutput -CargoExecutable $cargoExecutable | Out-Host
     if ($Portable) {
         $marker = Join-Path $outputDirectory '.portable'
         if (!(Test-Path -LiteralPath $marker)) { New-Item -ItemType File -Path $marker | Out-Null }

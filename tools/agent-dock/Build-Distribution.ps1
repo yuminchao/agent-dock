@@ -50,8 +50,102 @@ $required += @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalA
 # 四种正式适配入口的本地运行依赖闭包（外部客户端自带模块除外）。
 $required += @('adapters/claude-code/hooks/forward.cjs','adapters/claude-code/hooks/hooks.json','adapters/claude-code/.claude-plugin/plugin.json','adapters/codex/strict-json.mjs','adapters/codex/forward.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/package.json','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/format.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js')
 $resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses')
+$required += @('licenses/third-party/manifest.json','licenses/third-party/upstream/Windows-Terminal-NOTICE.md')
 foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "布局缺少 $name" } }
 foreach ($name in $resourceDirectories + @('adapters/codex','adapters/claude-code','adapters/opencode','adapters/dsh')) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Container)) { throw "布局缺少 $name" } }
+function Resolve-NoticePath([string]$Root,[string]$Relative) {
+    <#
+    验证规范包内路径并拒绝原文或目录重解析点。
+    Args:
+        Root: 声明根目录。
+        Relative: 使用斜杠的规范相对路径。
+    Returns:
+        根内绝对路径。
+    Raises:
+        路径逸出、别名或重解析点时抛错。
+    #>
+    if(!$Relative -or $Relative -match '[\\:]|^/|/$|//' -or @($Relative.Split('/') | Where-Object {$_ -in @('.','..') -or $_.EndsWith(' ') -or $_.EndsWith('.')}).Count) { throw "invalid-notice-path: $Relative" }
+    $full=[IO.Path]::GetFullPath((Join-Path $Root $Relative))
+    if(!$full.StartsWith($Root+[IO.Path]::DirectorySeparatorChar,[StringComparison]::OrdinalIgnoreCase)) { throw 'notice-path-escape' }
+    $current=$full
+    while($current) {
+        if((Test-Path -LiteralPath $current) -and ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'notice-reparse-path' }
+        $current=Split-Path $current -Parent
+    }
+    return $full
+}
+function Test-Notices([string]$Root) {
+    <#
+    核实声明清单、原文身份以及每个包必要正文的精确映射。
+    Args:
+        Root: third-party 声明目录。
+    Raises:
+        版本、目标、哈希、重复记录、原文引用或必要映射无效时抛错。
+    #>
+    $notice=Get-Content -LiteralPath (Resolve-NoticePath $Root 'manifest.json') -Raw | ConvertFrom-Json
+    if($notice.schemaVersion -ne 1 -or $notice.target -cne 'x86_64-pc-windows-msvc' -or !$notice.files.Count -or !$notice.packages.Count) { throw 'invalid-notice-schema-or-target' }
+    # 使用仓库内独立审核的固定 Windows 默认依赖集合，而非输入清单自报完整性。
+    $authority=Get-Content -LiteralPath (Join-Path $PSScriptRoot 'ThirdPartyLicenseRules.json') -Raw | ConvertFrom-Json
+    if($authority.schemaVersion -ne 1 -or !$authority.packages.Count) { throw 'invalid-notice-authority' }
+    $expectedPackages=@{}
+    $expectedFiles=@{}
+    foreach($rule in $authority.packages) {
+        $key="$($rule.name)|$($rule.version)|$($rule.source)"
+        if($expectedPackages.ContainsKey($key) -or !$rule.requiredTexts.Count) { throw 'invalid-notice-authority-package' }
+        $expectedPackages[$key]=$rule
+        $hash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($rule.source))).Substring(0,12).ToLowerInvariant()
+        $base="crates/$($rule.name)-$($rule.version)-$hash"
+        foreach($text in $rule.requiredTexts) { $expectedFiles["$base/$($text.path)"]=$text.sha256 }
+    }
+    foreach($mapping in @(@('LICENSE','Windows-Terminal-LICENSE'),@('NOTICE.md','Windows-Terminal-NOTICE.md'),@('third_party/codync-mem/LICENSE','codync-mem-LICENSE'),@('third_party/codync-mem/LOCAL-PATCHES.md','codync-mem-LOCAL-PATCHES.md'),@('third_party/codync-mem/upstream-lock.json','codync-mem-upstream-lock.json'))) {
+        $source=Resolve-NoticePath $repository $mapping[0]
+        $expectedFiles["upstream/$($mapping[1])"]=(Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
+    }
+    if($notice.packages.Count -ne $expectedPackages.Count -or $notice.files.Count -ne $expectedFiles.Count) { throw 'incomplete-notice-authority-coverage' }
+    $index=@{}
+    foreach($record in $notice.files) {
+        $path=Resolve-NoticePath $Root $record.path
+        if($index.ContainsKey($record.path)) { throw 'duplicate-notice-path' }
+        if(!$expectedFiles.ContainsKey($record.path) -or $record.sha256 -ine $expectedFiles[$record.path]) { throw "notice-authority-original-mismatch: $($record.path)" }
+        if(!(Test-Path -LiteralPath $path -PathType Leaf) -or $record.bytes -le 0 -or (Get-Item -LiteralPath $path).Length -ne $record.bytes -or $record.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ine $record.sha256) { throw "invalid-notice-original: $($record.path)" }
+        $index[$record.path]=$record
+    }
+    foreach($upstream in 'Windows-Terminal-LICENSE','Windows-Terminal-NOTICE.md','codync-mem-LICENSE','codync-mem-LOCAL-PATCHES.md','codync-mem-upstream-lock.json') {
+        if(!$index.ContainsKey("upstream/$upstream")) { throw "missing-upstream-notice: $upstream" }
+    }
+    $identities=@{}
+    foreach($package in $notice.packages) {
+        if(!$package.name -or !$package.version -or !$package.source -or !$package.license -or !$package.files.Count -or !$package.requiredTexts.Count) { throw 'invalid-notice-package' }
+        $identity="$($package.name)|$($package.version)|$($package.source)"
+        if($identities.ContainsKey($identity)) { throw 'duplicate-notice-package' }
+        if(!$expectedPackages.ContainsKey($identity)) { throw 'unreviewed-notice-package' }
+        $trusted=$expectedPackages[$identity]
+        if($package.license -cne $trusted.expression -or $package.licensePolicy -cne $trusted.policy -or $package.requiredTexts.Count -ne $trusted.requiredTexts.Count -or $package.files.Count -ne $trusted.requiredTexts.Count) { throw 'notice-authority-package-mismatch' }
+        $trustedTexts=@{}
+        foreach($text in $trusted.requiredTexts) { $trustedTexts[$text.path]=$text.sha256 }
+        $identities[$identity]=$true
+        $sourceHash=[Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($package.source))).Substring(0,12).ToLowerInvariant()
+        $expectedBase="crates/$($package.name)-$($package.version)-$sourceHash"
+        $null=Resolve-NoticePath $Root $expectedBase
+        if($package.basePath -cne $expectedBase) { throw 'invalid-notice-package-base' }
+        $packageFiles=@{}
+        foreach($path in $package.files) {
+            $null=Resolve-NoticePath $Root $path
+            if(!$path.StartsWith($expectedBase+'/',[StringComparison]::Ordinal) -or !$index.ContainsKey($path) -or $packageFiles.ContainsKey($path)) { throw 'invalid-notice-package-reference' }
+            $packageFiles[$path]=$true
+        }
+        $requiredPaths=@{}
+        foreach($requiredText in $package.requiredTexts) {
+            if(!$trustedTexts.ContainsKey($requiredText.path) -or $requiredText.sha256 -ine $trustedTexts[$requiredText.path]) { throw 'notice-authority-required-text-mismatch' }
+            $null=Resolve-NoticePath (Join-Path $Root $expectedBase) $requiredText.path
+            $exactPath="$expectedBase/$($requiredText.path)"
+            if(!$packageFiles.ContainsKey($exactPath) -or $requiredPaths.ContainsKey($exactPath) -or $requiredText.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $requiredText.sha256 -ine $index[$exactPath].sha256) { throw 'invalid-required-notice-text' }
+            $requiredPaths[$exactPath]=$true
+        }
+        if($requiredPaths.Count -ne $packageFiles.Count) { throw 'incomplete-required-notice-mapping' }
+    }
+}
+Test-Notices (Join-Path $runtime 'licenses/third-party')
 $excludedDirectories = @('settings','memory','history','chat','chats','cache','caches','.cache','.git')
 # vendor 可以包含插件的运行依赖，不按扩展名裁剪资源目录。
 function Get-DistributionFiles {

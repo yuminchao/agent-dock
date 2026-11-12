@@ -12,6 +12,14 @@ foreach ($name in @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','Term
     [IO.File]::WriteAllText($path, 'fixture')
 }
 $repository = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+$noticesRoot=Join-Path $runtime 'licenses/third-party'
+$cargo=Get-Command cargo.exe -ErrorAction SilentlyContinue
+$cargoPath=if($cargo){$cargo.Source}else{Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'}
+& (Join-Path $PSScriptRoot 'Export-ThirdPartyNotices.ps1') -OutputDirectory (Join-Path $runtime 'licenses') -CargoExecutable $cargoPath | Out-Null
+$noticeManifestPath=Join-Path $noticesRoot 'manifest.json'
+$noticeManifest=Get-Content $noticeManifestPath -Raw | ConvertFrom-Json
+$unicode=$noticeManifest.packages | Where-Object name -eq 'unicode-ident'
+$crateBase=$unicode.basePath
 Copy-Item -LiteralPath (Join-Path $repository 'src/agent-dock/adapters') -Destination $runtime -Recurse
 foreach ($private in @('adapters/codex/history/private.db','adapters/codex/.git/config')) {
     $privatePath = Join-Path $runtime $private
@@ -34,7 +42,63 @@ function Reject($arguments) {
     Assert $rejected '必须拒绝无效分发输入'
 }
 $out = Join-Path $fixture 'out'
+$noticeOriginal=[IO.File]::ReadAllBytes($noticeManifestPath)
+foreach($fault in 'synchronized-unicode-removal','removed-package','rewritten-upstream','rewritten-unicode','policy','expression','missing-text','tampered-text','missing-record','missing-required','escape','duplicate','wrong-scope','schema','target') {
+    $broken=Get-Content $noticeManifestPath -Raw | ConvertFrom-Json
+    $crateLicense=Join-Path $noticesRoot "$crateBase/LICENSE-UNICODE"
+    $originalText=[IO.File]::ReadAllBytes($crateLicense)
+    $upstreamPath=Join-Path $noticesRoot 'upstream/Windows-Terminal-NOTICE.md'
+    $upstreamOriginal=[IO.File]::ReadAllBytes($upstreamPath)
+    switch($fault) {
+        'synchronized-unicode-removal' {
+            $u=$broken.packages | Where-Object name -eq 'unicode-ident'
+            $u.requiredTexts=@($u.requiredTexts | Where-Object path -ne 'LICENSE-UNICODE')
+            $u.files=@($u.files | Where-Object {$_ -cne "$crateBase/LICENSE-UNICODE"})
+            $broken.files=@($broken.files | Where-Object path -cne "$crateBase/LICENSE-UNICODE")
+            Remove-Item $crateLicense
+        }
+        'removed-package' {
+            $broken.packages=@($broken.packages | Where-Object name -ne 'unicode-ident')
+            $broken.files=@($broken.files | Where-Object {-not $_.path.StartsWith($crateBase+'/')})
+            Remove-Item $crateLicense
+        }
+        'rewritten-upstream' {
+            [IO.File]::WriteAllText($upstreamPath,'self-consistent changed upstream notice')
+            $record=$broken.files | Where-Object path -eq 'upstream/Windows-Terminal-NOTICE.md'
+            $record.bytes=(Get-Item $upstreamPath).Length
+            $record.sha256=(Get-FileHash $upstreamPath).Hash
+        }
+        'rewritten-unicode' {
+            [IO.File]::WriteAllText($crateLicense,'self-consistent changed Unicode notice')
+            $record=$broken.files | Where-Object path -eq "$crateBase/LICENSE-UNICODE"
+            $record.bytes=(Get-Item $crateLicense).Length
+            $record.sha256=(Get-FileHash $crateLicense).Hash
+            $u=$broken.packages | Where-Object name -eq 'unicode-ident'
+            ($u.requiredTexts | Where-Object path -eq 'LICENSE-UNICODE').sha256=$record.sha256
+        }
+        'policy' { $broken.packages[0].licensePolicy='unreviewed-policy' }
+        'expression' { $broken.packages[0].license='MIT' }
+        'missing-text' { Remove-Item $crateLicense }
+        'tampered-text' { [IO.File]::WriteAllText($crateLicense,'tampered') }
+        'missing-record' { $broken.files=@($broken.files | Where-Object path -notlike 'crates/*') }
+        'missing-required' { $broken.packages[0].requiredTexts=@() }
+        'escape' { $broken.files[0].path='../outside' }
+        'duplicate' { $broken.files+=@($broken.files[0]) }
+        'wrong-scope' { $broken.packages[0].requiredTexts[0].path='../../upstream/Windows-Terminal-LICENSE' }
+        'schema' { $broken.schemaVersion=99 }
+        'target' { $broken.target='aarch64-apple-darwin' }
+    }
+    $broken | ConvertTo-Json -Depth 20 | Set-Content $noticeManifestPath
+    $badOutput=Join-Path $fixture ("invalid-notices-$fault")
+    Reject @{SkipBuild=$true;RuntimeDirectory=$runtime;OutputDirectory=$badOutput}
+    Assert (!(Test-Path $badOutput)) '声明验证必须在创建输出前失败'
+    [IO.File]::WriteAllBytes($noticeManifestPath,$noticeOriginal)
+    [IO.File]::WriteAllBytes($crateLicense,$originalText)
+    [IO.File]::WriteAllBytes($upstreamPath,$upstreamOriginal)
+}
 & $script -SkipBuild -RuntimeDirectory $runtime -OutputDirectory $out | Out-Null
+Assert ($noticeManifest.packages.Count -eq 127 -and $noticeManifest.files.Count -eq 225) '真实许可集合不是预期127包225原文'
+Assert (!(Get-Content $noticeManifestPath -Raw).Contains($env:USERPROFILE)) '声明泄漏缓存绝对路径'
 Assert (Test-Path (Join-Path $out 'adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js')) 'vendor资源丢失'
 Assert (Test-Path (Join-Path $out '_xaml/zh-CN/view.xbf')) '语言资源丢失'
 Assert (!(Test-Path (Join-Path $out 'settings'))) '泄漏settings'
