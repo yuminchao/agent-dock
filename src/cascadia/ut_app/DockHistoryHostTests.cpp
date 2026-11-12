@@ -6,6 +6,96 @@ using namespace WEX::TestExecution;
 class DockHistoryHostTests
 {
     TEST_CLASS(DockHistoryHostTests);
+    TEST_METHOD(QueryCancellationIsolatedAndLatched)
+    {
+        auto first = agent_dock::HistoryQueryCancellation::Create();
+        auto second = agent_dock::HistoryQueryCancellation::Create();
+        VERIFY_IS_TRUE(first && second);
+        VERIFY_IS_TRUE(first->EventName() != second->EventName());
+        wil::unique_handle observer{OpenEventW(SYNCHRONIZE, FALSE, first->EventName().c_str())};
+        VERIFY_IS_TRUE(static_cast<bool>(observer));
+        VERIFY_ARE_EQUAL(DWORD{WAIT_TIMEOUT}, WaitForSingleObject(observer.get(), 0));
+        first->Cancel(); first->Cancel();
+        VERIFY_IS_TRUE(first->IsCancelled());
+        VERIFY_ARE_EQUAL(DWORD{WAIT_OBJECT_0}, WaitForSingleObject(observer.get(), 0));
+        VERIFY_IS_FALSE(second->IsCancelled());
+        second->Complete(); second->Cancel();
+        VERIFY_IS_FALSE(second->IsCancelled());
+    }
+    TEST_METHOD(QueryPreCancelDoesNotRequireService)
+    {
+        agent_dock::DockHistoryHost host;
+        auto token = agent_dock::HistoryQueryCancellation::Create();
+        VERIFY_IS_TRUE(static_cast<bool>(token));
+        token->Cancel();
+        Json::Value request; request["request_id"] = "pre"; request["method"] = "search";
+        request["params"] = Json::Value{Json::objectValue};
+        VERIFY_IS_TRUE(host.RequestQuery(request, token).error == agent_dock::HistoryHostError::Cancelled);
+        request["method"] = "delete_session";
+        VERIFY_IS_TRUE(host.RequestQuery(request, token).error == agent_dock::HistoryHostError::InvalidFrame);
+    }
+    TEST_METHOD(QueryCancellationDrainsAndKeepsNextRequest)
+    {
+        const auto name = L"\\\\.\\pipe\\history-cancel-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        wil::unique_handle server{CreateNamedPipeW(name.c_str(), PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0, nullptr)};
+        VERIFY_IS_TRUE(static_cast<bool>(server));
+        wil::unique_handle client{CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr)};
+        VERIFY_IS_TRUE(static_cast<bool>(client));
+        VERIFY_IS_TRUE(ConnectNamedPipe(server.get(), nullptr) || GetLastError() == ERROR_PIPE_CONNECTED);
+        auto token = agent_dock::HistoryQueryCancellation::Create();
+        VERIFY_IS_TRUE(static_cast<bool>(token));
+        std::atomic<bool> observed{}, ordinary{};
+        std::thread responder([&] {
+            const auto read = [&] {
+                std::string bytes; char ch{}; DWORD count{};
+                while (ReadFile(server.get(), &ch, 1, &count, nullptr) && count && ch != '\n') bytes += ch;
+                Json::Value frame; Json::Reader parser; parser.parse(bytes, frame); return frame;
+            };
+            const auto send = [&](const char* bytes) { DWORD count{}; WriteFile(server.get(), bytes, static_cast<DWORD>(strlen(bytes)), &count, nullptr); };
+            const auto frame = read();
+            const auto eventName = frame["cancel_event"].asString();
+            const std::wstring wide(eventName.begin(), eventName.end());
+            wil::unique_handle event{OpenEventW(SYNCHRONIZE, FALSE, wide.c_str())};
+            token->Cancel();
+            observed = frame["transport_version"] == 1 && frame["body"]["request_id"] == "query" && event && WaitForSingleObject(event.get(), 1000) == WAIT_OBJECT_0;
+            send("{\"request_id\":\"query\",\"error\":{\"code\":\"Cancelled\",\"message\":\"cancelled\"}}\n");
+            const auto next = read();
+            ordinary = next["request_id"] == "next" && !next.isMember("cancel_event") && !next.isMember("body");
+            send("{\"request_id\":\"next\",\"result\":{\"enabled\":true}}\n");
+        });
+        agent_dock::DockHistoryHost host; host.AttachTestPipe(client.release());
+        Json::Value request; request["request_id"] = "query"; request["method"] = "search"; request["params"] = Json::Value{Json::objectValue};
+        const auto cancelled = host.RequestQuery(request, token);
+        const auto running = host.IsRunning();
+        token->Cancel();
+        request["request_id"] = "next"; request["method"] = "status";
+        const auto next = host.Request(request);
+        CancelSynchronousIo(responder.native_handle()); responder.join();
+        VERIFY_IS_TRUE(observed.load()); VERIFY_IS_TRUE(ordinary.load());
+        VERIFY_IS_TRUE(cancelled.ok()); VERIFY_IS_TRUE(cancelled.response["error"]["code"] == "Cancelled");
+        VERIFY_IS_TRUE(running); VERIFY_IS_TRUE(next.ok()); VERIFY_IS_TRUE(next.response["result"]["enabled"].asBool());
+    }
+    TEST_METHOD(RealQueryCancellationProtocol)
+    {
+        wchar_t executable[32768]{};
+        const auto length = GetEnvironmentVariableW(L"AGENT_DOCK_HISTORY_CANCEL_TEST_EXE", executable, ARRAYSIZE(executable));
+        VERIFY_IS_TRUE(length && length < ARRAYSIZE(executable), L"必须指定隔离构建的新取消协议服务，禁止使用旧target");
+        VERIFY_IS_TRUE(std::filesystem::is_regular_file(executable));
+        wchar_t temp[MAX_PATH]{}; GetTempPathW(MAX_PATH, temp);
+        const auto directory = std::filesystem::path(temp) / (L"history-cancel-protocol-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        std::filesystem::create_directories(directory);
+        auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(directory); });
+        agent_dock::DockHistoryHost host;
+        VERIFY_IS_TRUE(host.Start(executable, directory.wstring()).ok());
+        Json::Value request; request["request_id"] = "cancel-protocol"; request["method"] = "list_sessions"; request["params"] = Json::Value{Json::objectValue};
+        const auto result = host.RequestQuery(request, agent_dock::HistoryQueryCancellation::Create());
+        VERIFY_IS_TRUE(result.ok()); VERIFY_IS_TRUE(result.response["result"]["sessions"].isArray());
+        auto cancelled = agent_dock::HistoryQueryCancellation::Create(); cancelled->Cancel();
+        VERIFY_IS_TRUE(host.RequestQuery(request, cancelled).error == agent_dock::HistoryHostError::Cancelled);
+        request["request_id"] = "after";
+        VERIFY_IS_TRUE(host.RequestQuery(request, agent_dock::HistoryQueryCancellation::Create()).response["result"]["sessions"].isArray());
+        VERIFY_IS_TRUE(host.IsRunning()); host.Stop();
+    }
     TEST_METHOD(FragmentedResponseHonorsTotalDeadline)
     {
         const auto name = L"\\\\.\\pipe\\history-deadline-test-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());

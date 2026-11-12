@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <array>
 #include <atomic>
+#include <sddl.h>
 #pragma comment(lib, "bcrypt.lib")
 namespace agent_dock
 {
@@ -12,7 +13,7 @@ namespace agent_dock
         constexpr size_t MaxFrame = 1048576;
         HistoryHostResult Failure(HistoryHostError code)
         {
-            const auto message = code == HistoryHostError::Busy ? L"历史服务忙" : code == HistoryHostError::Timeout ? L"历史请求超时，结果未知" : code == HistoryHostError::InvalidFrame ? L"历史响应无效" : code == HistoryHostError::Unauthorized ? L"历史服务授权失败" : L"历史服务不可用";
+            const auto message = code == HistoryHostError::Cancelled ? L"查询已取消" : code == HistoryHostError::Busy ? L"历史服务忙" : code == HistoryHostError::Timeout ? L"历史请求超时，结果未知" : code == HistoryHostError::InvalidFrame ? L"历史响应无效" : code == HistoryHostError::Unauthorized ? L"历史服务授权失败" : L"历史服务不可用";
             return {code, {}, message};
         }
         // 精确转义 Windows argv；不经过 shell。
@@ -55,6 +56,34 @@ namespace agent_dock
             return EqualSid(reinterpret_cast<TOKEN_USER*>(av.data())->User.Sid, reinterpret_cast<TOKEN_USER*>(bv.data())->User.Sid) != FALSE;
         }
     }
+    std::shared_ptr<HistoryQueryCancellation> HistoryQueryCancellation::Create()
+    {
+        wil::unique_handle token;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put())) return {};
+        DWORD size{};
+        GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+        std::vector<unsigned char> storage(size);
+        if (!GetTokenInformation(token.get(), TokenUser, storage.data(), size, &size)) return {};
+        wil::unique_hlocal_string sid;
+        if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(storage.data())->User.Sid, sid.put())) return {};
+        const auto dacl = std::wstring{L"D:P(A;;GA;;;SY)(A;;GA;;;"} + sid.get() + L")";
+        wil::unique_hlocal_security_descriptor descriptor;
+        if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(dacl.c_str(), SDDL_REVISION_1, descriptor.put(), nullptr)) return {};
+        SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor.get(), FALSE};
+        for (unsigned attempt = 0; attempt < 8; ++attempt)
+        {
+            std::array<unsigned char, 32> random{};
+            if (BCryptGenRandom(nullptr, random.data(), static_cast<ULONG>(random.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return {};
+            auto result = std::make_shared<HistoryQueryCancellation>();
+            const auto hex = Hex(random.data(), random.size());
+            result->_name = L"Local\\AgentDockHistoryQueryCancel-" + std::wstring(hex.begin(), hex.end());
+            result->_event.reset(CreateEventW(&attributes, TRUE, FALSE, result->_name.c_str()));
+            const auto error = GetLastError();
+            if (!result->_event) return {};
+            if (error != ERROR_ALREADY_EXISTS) return result;
+        }
+        return {};
+    }
     struct DockHistoryHost::State
     {
         wil::unique_handle job, process, pipe;
@@ -92,7 +121,7 @@ namespace agent_dock
         }
         // 逐行传输并严格限制 JSON 大小和截止时间。
         // Args: request: JSON；end: 总期限。 Returns: 原始响应。 Raises: 内存分配失败。
-        HistoryHostResult Exchange(const Json::Value& request, ULONGLONG end)
+        HistoryHostResult Exchange(const Json::Value& request, ULONGLONG end, const std::shared_ptr<HistoryQueryCancellation>& cancellation = {})
         {
             if (GetTickCount64() >= end) return Failure(HistoryHostError::Timeout);
             Json::StreamWriterBuilder writer;
@@ -101,6 +130,7 @@ namespace agent_dock
             if (GetTickCount64() >= end) return Failure(HistoryHostError::Timeout);
             if (bytes.size() > MaxFrame) return Failure(HistoryHostError::InvalidFrame);
             bytes += '\n';
+            if (cancellation && cancellation->IsCancelled()) return Failure(HistoryHostError::Cancelled);
             size_t offset = 0;
             while (offset < bytes.size())
             {
@@ -233,16 +263,36 @@ namespace agent_dock
         if (!request.isObject() || !request["request_id"].isString() || request["request_id"].asString().empty()) return Failure(HistoryHostError::InvalidFrame);
         return ExchangeValidated(request, timeoutMs, [&](const Json::Value& response) { return response["request_id"] == request["request_id"]; });
     }
-    HistoryHostResult DockHistoryHost::ExchangeValidated(const Json::Value& request, unsigned timeoutMs, const std::function<bool(const Json::Value&)>& validate)
+    HistoryHostResult DockHistoryHost::RequestQuery(const Json::Value& request, const std::shared_ptr<HistoryQueryCancellation>& cancellation, unsigned timeoutMs)
     {
+        if (!request.isObject() || !request["request_id"].isString() || request["request_id"].asString().empty() ||
+            !request["method"].isString() || !cancellation) return Failure(HistoryHostError::InvalidFrame);
+        const auto method = request["method"].asString();
+        if (method != "search" && method != "list_sessions" && method != "context") return Failure(HistoryHostError::InvalidFrame);
+        if (cancellation->IsCancelled()) return Failure(HistoryHostError::Cancelled);
+        Json::Value envelope{Json::objectValue};
+        envelope["transport_version"] = 1;
+        envelope["body"] = request;
+        const auto& name = cancellation->EventName();
+        // 事件名称由固定ASCII前缀及小写hex构成，逐字符显式窄化不受代码页影响。
+        std::string asciiName;
+        for (const auto character : name) asciiName.push_back(static_cast<char>(character));
+        envelope["cancel_event"] = std::move(asciiName);
+        auto result = ExchangeValidated(envelope, timeoutMs, [&](const Json::Value& response) { return response["request_id"] == request["request_id"]; }, cancellation);
+        cancellation->Complete();
+        return result;
+    }
+    HistoryHostResult DockHistoryHost::ExchangeValidated(const Json::Value& request, unsigned timeoutMs, const std::function<bool(const Json::Value&)>& validate, const std::shared_ptr<HistoryQueryCancellation>& cancellation)
+    {
+        if (cancellation && cancellation->IsCancelled()) return Failure(HistoryHostError::Cancelled);
         std::unique_lock lock{_requests, std::try_to_lock};
         if (!lock.owns_lock()) return Failure(HistoryHostError::Busy);
         auto state = _state.load();
         if (!state || state->stopped) return Failure(HistoryHostError::Unavailable);
         if (!timeoutMs || timeoutMs > 10000 || !request.isObject()) return Failure(HistoryHostError::InvalidFrame);
-        auto result = state->Exchange(request, GetTickCount64() + timeoutMs);
+        auto result = state->Exchange(request, GetTickCount64() + timeoutMs, cancellation);
         if (result.ok() && !validate(result.response)) result = Failure(HistoryHostError::InvalidFrame);
-        if (!result.ok()) { state->stopped = true; TerminateJobObject(state->job.get(), 1); _state.store({}); }
+        if (!result.ok() && result.error != HistoryHostError::Cancelled) { state->stopped = true; TerminateJobObject(state->job.get(), 1); _state.store({}); }
         return result;
     }
     void DockHistoryHost::Stop() noexcept

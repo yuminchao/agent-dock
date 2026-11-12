@@ -3,6 +3,7 @@
 #include "DockHistoryQuery.h"
 #include "DockHistoryFilters.h"
 #include "DockHistoryPages.h"
+#include "DockHistoryLabels.h"
 #include <filesystem>
 #include <shlobj.h>
 
@@ -26,7 +27,8 @@ namespace agent_dock::history_ui
         ComboBox scope;
         ComboBox client;
         ToggleSwitch recording;
-        Button search, previous, next, locate, remove, confirm;
+        Button search, previous, next, locate, remove, confirm, cancel;
+        std::shared_ptr<HistoryQueryCancellation> activeQuery;
         TextBlock status, details;
         ListView results;
         std::vector<Json::Value> hits;
@@ -39,6 +41,7 @@ namespace agent_dock::history_ui
         std::atomic<bool> closed{};
         bool busy{}, updating{}, confirming{}, statusKnown{};
         std::function<bool(const std::string&, const std::string&)> focus;
+        std::function<void(Json::Value&)> names;
 
         // 使用纯文本控件，服务正文永不参与标记或终端解释。
         // Args: text: 原始文本。 Returns: 可换行控件。 Raises: XAML 错误。
@@ -63,6 +66,7 @@ namespace agent_dock::history_ui
         void Busy(bool value)
         {
             busy = value;
+            cancel.IsEnabled(value && activeQuery && !activeQuery->IsCancelled());
             search.IsEnabled(!value);
             previous.IsEnabled(!value && pages.CanMove(false));
             next.IsEnabled(!value && pages.CanMove(true));
@@ -144,23 +148,29 @@ namespace agent_dock::history_ui
             if (self->closed || self->busy) co_return;
             const auto dispatcher = self->dialog.Dispatcher();
             const auto generation = ++self->generation;
+            const auto cancellable = method == "refresh_search" || method == "refresh_sessions" || method == "context";
+            auto cancellation = cancellable ? HistoryQueryCancellation::Create() : nullptr;
+            if (cancellable && !cancellation) { self->status.Text(L"无法创建查询取消事件，请重试"); co_return; }
+            self->activeQuery = cancellation;
             self->Busy(true);
             self->status.Text(L"正在读取本地历史…");
             HistoryHostResult response;
             std::optional<bool> enabled;
             co_await resume_background();
-            try { if (!self->closed) {
+            try { {
                 if (method == "refresh_search" || method == "refresh_sessions") {
-                    response = Exchange("status", Json::Value{ Json::objectValue });
+                    response = Exchange("status", Json::Value{ Json::objectValue }, cancellation);
                     if (response.ok() && response.response["result"]["enabled"].isBool()) {
                         enabled = response.response["result"]["enabled"].asBool();
-                        if (!self->closed) response = Exchange(method == "refresh_search" ? "search" : "list_sessions", std::move(params));
+                        response = Exchange(method == "refresh_search" ? "search" : "list_sessions", std::move(params), cancellation);
                     }
-                } else response = Exchange(method, std::move(params));
+                } else response = Exchange(method, std::move(params), cancellation);
             } }
             catch (...) { response = { HistoryHostError::Unavailable, {}, L"历史服务无法启动或数据目录不可用，请重试" }; }
+            if (cancellation) cancellation->Complete();
             co_await resume_foreground(dispatcher);
             if (self->closed || generation != self->generation) co_return;
+            if (self->activeQuery == cancellation) self->activeQuery.reset();
             try
             {
                 if (enabled) { self->updating = true; self->recording.IsOn(*enabled); self->updating = false; self->statusKnown = true; }
@@ -168,6 +178,7 @@ namespace agent_dock::history_ui
                 if (!response.ok())
                 {
                     if (method == "set_recording") { self->statusKnown = false; self->Busy(false); }
+                    if (response.error == HistoryHostError::Cancelled) { self->pages.Invalidate(); self->Busy(false); self->status.Text(L"查询已取消"); co_return; }
                     self->status.Text(response.error == HistoryHostError::Timeout ? L"历史服务超时，结果未知，请刷新确认（不要直接重复删除）" : response.message.empty() ? L"历史服务不可用，请重试" : hstring{ response.message });
                     co_return;
                 }
@@ -175,6 +186,7 @@ namespace agent_dock::history_ui
                 {
                     if (method == "set_recording") { self->statusKnown = false; self->Busy(false); }
                     const auto& error = response.response["error"];
+                    if (error["code"] == "Cancelled") { self->pages.Invalidate(); self->Busy(false); self->status.Text(L"查询已取消"); co_return; }
                     self->status.Text(error["code"].asString() == "Timeout" ? L"历史请求超时，结果未知，请刷新确认（不要直接重复删除）" :
                         to_hstring(error["code"].asString() + ": " + error["message"].asString()));
                     co_return;
@@ -184,7 +196,7 @@ namespace agent_dock::history_ui
                 {
                     if (!result["hits"].isArray() || result["hits"].size() > 20) throw std::invalid_argument("hits");
                     std::vector<Json::Value> parsed;
-                    for (const auto& hit : result["hits"]) { RowId(hit); parsed.push_back(hit); }
+                    for (const auto& hit : result["hits"]) { RowId(hit);auto display=hit;if(self->names)self->names(display);parsed.push_back(std::move(display)); }
                     self->hits = std::move(parsed);
                     self->pages.Complete(static_cast<unsigned>(self->hits.size()));
                     self->results.Items().Clear();
@@ -194,7 +206,7 @@ namespace agent_dock::history_ui
                             "\n本地时间: " + DisplayTime(hit["occurred_at_ms"].asInt64()) + "\n" + hit["snippet"].asString();
                         self->results.Items().Append(Text(to_hstring(label)));
                     }
-                    self->status.Text(self->hits.empty() ? L"尚无已采集消息／未找到匹配记录。CLI 聊天采集尚未接入。" :
+                    self->status.Text(self->hits.empty() ? L"尚无已采集消息／未找到匹配记录。请检查会话采集状态和录制开关。" :
                         hstring{ L"第 " + std::to_wstring(self->pages.Offset() / 20 + 1) + L" 页；每页 20 条。翻页期间新记录可能改变排序。" });
                 }
                 else if (method == "refresh_sessions")
@@ -206,7 +218,7 @@ namespace agent_dock::history_ui
                             if (!row[key].isString()) throw std::invalid_argument("session field");
                         if ((!row["native_session_id"].isNull() && !row["native_session_id"].isString()) || (row["message_count"].type() != Json::uintValue && row["message_count"].type() != Json::intValue) || !row["message_count"].isUInt64() ||
                             (!row["last_message_at"].isNull() && row["last_message_at"].type() != Json::intValue && row["last_message_at"].type() != Json::uintValue) || (!row["last_message_at"].isNull() && !row["last_message_at"].isInt64())) throw std::invalid_argument("session count/time");
-                        rows.push_back(row);
+                        auto display=row;if(self->names)self->names(display);rows.push_back(std::move(display));
                     }
                     self->sessions.RootNodes().Clear(); self->sessionNodes.clear();
                     std::map<std::string, winrt::Microsoft::UI::Xaml::Controls::TreeViewNode> projects, agents;
@@ -230,8 +242,9 @@ namespace agent_dock::history_ui
                         for (auto key : { "role", "text", "workspace_id", "client_id", "session_id", "pane_id", "native_session_id" })
                             if (!message[key].isString()) throw std::invalid_argument("message");
                         if (!message["occurred_at_ms"].isInt64()) throw std::invalid_argument("time");
+                        auto display=message;if(self->names)self->names(display);
                         text += "[" + message["role"].asString() + "] 本地时间: " + DisplayTime(message["occurred_at_ms"].asInt64()) +
-                            "\n来源: " + message["workspace_id"].asString() + " / " + message["client_id"].asString() + " / " + message["session_id"].asString() +
+                            "\n来源: " + (display["workspace_name"].isString()?display["workspace_name"].asString():message["workspace_id"].asString()) + " / " + message["client_id"].asString() + " / " + (display["session_name"].isString()?display["session_name"].asString():message["session_id"].asString()) +
                             " / pane=" + message["pane_id"].asString() + " / native=" + message["native_session_id"].asString() + "\n" + message["text"].asString() + "\n";
                         if (!message["content_blocks"].isNull()) text += message["content_blocks"].toStyledString() + "\n";
                         text += "\n";
@@ -261,11 +274,12 @@ namespace agent_dock::history_ui
         // Args: current: 当前项目；options: 客户端过滤选项；focusSession: 本窗口定位回调。
         // Returns: 对话框状态。 Raises: XAML 错误。
         static std::shared_ptr<View> Create(std::string current, const std::vector<std::pair<std::string, std::wstring>>& options,
-            std::function<bool(const std::string&, const std::string&)> focusSession)
+            std::function<bool(const std::string&, const std::string&)> focusSession, std::function<void(Json::Value&)> names = {})
         {
             auto self = std::make_shared<View>();
             self->workspace = std::move(current);
             self->focus = std::move(focusSession);
+            self->names = std::move(names);
             self->dialog.Title(box_value(L"聊天历史"));
             self->dialog.CloseButtonText(L"关闭");
             self->dialog.MaxWidth(1000);
@@ -289,6 +303,8 @@ namespace agent_dock::history_ui
             self->recording.Header(box_value(L"记录聊天历史（独立于长期记忆）"));
             self->recording.IsEnabled(false);
             self->search = Action(L"搜索／重试");
+            self->cancel = Action(L"取消查询");
+            self->cancel.Click([weak = std::weak_ptr<View>{self}](auto&&, auto&&) { if (auto s = weak.lock(); s && s->busy && s->activeQuery) { s->activeQuery->Cancel(); s->cancel.IsEnabled(false); s->status.Text(L"正在取消…"); } });
             self->previous = Action(L"上一页"); self->next = Action(L"下一页");
             self->locate = Action(L"定位当前窗口会话"); self->remove = Action(L"删除选中会话历史");
             self->confirm = Action(L"确认删除聊天历史（长期记忆不受影响）");
@@ -301,7 +317,7 @@ namespace agent_dock::history_ui
             context.HorizontalScrollBarVisibility(ScrollBarVisibility::Disabled);
             for (const auto& control : { self->scope.as<UIElement>(), self->client.as<UIElement>(), self->query.as<UIElement>(), self->role.as<UIElement>(), self->fromTime.as<UIElement>(), self->toTime.as<UIElement>(), self->recording.as<UIElement>() }) content.Children().Append(control);
             StackPanel actions; actions.Orientation(Orientation::Horizontal); actions.Spacing(8);
-            for (const auto& button : { self->search, self->previous, self->next }) actions.Children().Append(button);
+            for (const auto& button : { self->search, self->previous, self->next, self->cancel }) actions.Children().Append(button);
             content.Children().Append(self->sessionLabel); content.Children().Append(self->allSessions); content.Children().Append(self->browse); content.Children().Append(self->moreSessions); content.Children().Append(self->sessions);
             content.Children().Append(actions); content.Children().Append(self->status); content.Children().Append(self->results);
             StackPanel selectionActions; selectionActions.Orientation(Orientation::Horizontal); selectionActions.Spacing(8);
@@ -352,7 +368,7 @@ namespace agent_dock::history_ui
                 Json::Value p; p["session_id"] = s->selected["session_id"]; Run(s, "delete_session", p);
             } });
             self->dialog.Opened([weak](auto&&, auto&&) { if (auto s = weak.lock()) Run(s, "status", Json::Value{ Json::objectValue }); });
-            self->dialog.Closed([weak](auto&&, auto&&) { if (auto s = weak.lock()) { s->closed = true; ++s->generation; } });
+            self->dialog.Closed([weak](auto&&, auto&&) { if (auto s = weak.lock()) { s->closed = true; ++s->generation; if (s->activeQuery) s->activeQuery->Cancel(); } });
             self->Busy(false);
             return self;
         }
