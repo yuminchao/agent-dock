@@ -34,6 +34,7 @@ test('opening config uses official mcp_tool and only SessionStart',()=>{
  const args=openingConfig('C:/synthetic/node.exe','C:/synthetic/hook-mcp.mjs');
  assert.ok(args.some(v=>v.startsWith('hooks.SessionStart=')&&v.includes('mcp_tool')));
  assert.ok(!args.some(v=>v.includes('UserPromptSubmit')));
+ assert.ok(!args.some(v=>v.includes('bypass')||v.includes('skip-trust')));
  assert.throws(()=>openingConfig('relative.exe','C:/synthetic/helper.mjs'));
 });
 test('model-visible MCP cannot submit forged user history',async()=>{

@@ -4,7 +4,7 @@ export function openingConfig(nodePath,helperPath) {
  const literal=JSON.stringify;
  const fields=['hook_event_name','session_id','cwd','transcript_path','source'];
  const input='{event={'+fields.map(key=>key+'='+literal('${'+key+'}')).join(',')+'}}';
- return ['--enable','hooks','--dangerously-bypass-hook-trust',
+ return ['--enable','hooks',
   '-c','mcp_servers.agent_dock_hook.command='+literal(nodePath),
   '-c','mcp_servers.agent_dock_hook.args=['+literal(helperPath)+']',
   '-c','mcp_servers.agent_dock_hook.env_vars=["AGENT_DOCK_EVENT_PIPE"]',
