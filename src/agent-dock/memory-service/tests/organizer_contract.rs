@@ -505,7 +505,7 @@ fn overbudget_pause_survives_restart_without_extract() {
         let c = Candidate::Write {
             scope: Scope::Project("a".into()),
             name: "MEMORY.md".into(),
-            content: "字".repeat(10000),
+            content: "字".repeat(100000),
             expected_version: 0,
             evidence: vec!["1".into()],
         };
@@ -631,4 +631,117 @@ fn reserved_unfinished_attempt_is_reported_as_interrupted_across_restart() {
         assert_eq!(o.paused_reason(), Some("previous_organization_interrupted"));
     }
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn oversized_valid_candidate_becomes_linked_notes_without_losing_body() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path().into()).unwrap();
+    let body = (0..35)
+        .map(|n| format!("## Section {n}\n\n{} unique-{n}\n\n", "事实".repeat(70)))
+        .collect::<String>();
+    let mut organizer = Organizer::new(
+        &service,
+        Some(Box::new(Fake {
+            calls: Arc::new(AtomicUsize::new(0)),
+            retry: false,
+            candidates: vec![Candidate::Write {
+                scope: Scope::Project("a".into()),
+                name: "MEMORY.md".into(),
+                content: body.clone(),
+                expected_version: 0,
+                evidence: vec!["split".into()],
+            }],
+        })),
+    );
+    organizer.ingest(&context(), event("split"), 0).unwrap();
+    assert_eq!(organizer.run_due(300000), RunOutcome::Committed(1));
+    let base = dir.path().join("workspaces/a/memory");
+    let index = std::fs::read_to_string(base.join("MEMORY.md")).unwrap();
+    assert!(index.contains("["));
+    assert!(index.len() < body.len() / 4);
+    let mut recovered = String::new();
+    for entry in std::fs::read_dir(base.join("topics")).unwrap() {
+        let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(text.contains("description:"));
+        assert!(text.contains("../MEMORY.md"));
+        recovered.push_str(&text);
+    }
+    for line in body.lines().filter(|s| !s.is_empty()) {
+        assert!(recovered.contains(line), "missing {line}");
+    }
+}
+
+#[test]
+fn oversized_lesson_keeps_fixed_entry_and_problem_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path().into()).unwrap();
+    let body = format!(
+        "---\ndescription: 相似问题时阅读\nverification: unverified\n---\n{}",
+        (0..18)
+            .map(|n| format!(
+                "## 问题{n}\n- 根因：推测\n- 验证：待验证\n{}\n\n",
+                "证据".repeat(100)
+            ))
+            .collect::<String>()
+    );
+    let mut organizer = Organizer::new(
+        &service,
+        Some(Box::new(Fake {
+            calls: Arc::new(AtomicUsize::new(0)),
+            retry: false,
+            candidates: vec![Candidate::Write {
+                scope: Scope::Project("a".into()),
+                name: "lesson.md".into(),
+                content: body,
+                expected_version: 0,
+                evidence: vec!["lesson".into()],
+            }],
+        })),
+    );
+    organizer.ingest(&context(), event("lesson"), 0).unwrap();
+    assert_eq!(organizer.run_due(300000), RunOutcome::Committed(1));
+    let entry = std::fs::read_to_string(dir.path().join("workspaces/a/memory/lesson.md")).unwrap();
+    assert!(entry.contains("verification: unverified"));
+    assert!(entry.contains("[问题"));
+    assert!(entry.contains("topics/lesson-"));
+}
+#[test]
+fn production_lesson_keeps_separate_verification_and_complete_code_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = Service::new(dir.path().into()).unwrap();
+    let block = "```md\n[example](relative.md)\n```\n";
+    let text = format!(
+        "---\ndescription: lesson\nverification: unverified\n---\n## issue\n- conclusion: fix\n- verification: not verified\n{block}{}",
+        "details\n".repeat(1500)
+    );
+    let mut organizer = Organizer::new(
+        &service,
+        Some(Box::new(Fake {
+            calls: Arc::new(AtomicUsize::new(0)),
+            retry: false,
+            candidates: vec![Candidate::Write {
+                scope: Scope::Project("a".into()),
+                name: "lesson.md".into(),
+                content: text,
+                expected_version: 0,
+                evidence: vec!["code-lesson".into()],
+            }],
+        })),
+    );
+    organizer
+        .ingest(&context(), event("code-lesson"), 0)
+        .unwrap();
+    assert_eq!(organizer.run_due(300000), RunOutcome::Committed(1));
+    let base = dir.path().join("workspaces/a/memory");
+    let index = std::fs::read_to_string(base.join("lesson.md")).unwrap();
+    assert!(index.contains("verification: not verified"));
+    let details = std::fs::read_dir(base.join("topics"))
+        .unwrap()
+        .map(|p| std::fs::read_to_string(p.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        details.iter().filter(|body| body.contains(block)).count(),
+        1
+    );
 }

@@ -68,6 +68,7 @@ pub(crate) fn metadata(
     for k in map.keys() {
         if ![
             "description",
+            "verification",
             "status",
             "replacement",
             "date",

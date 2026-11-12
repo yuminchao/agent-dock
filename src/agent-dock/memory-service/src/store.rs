@@ -32,6 +32,8 @@ pub struct Store {
     root: PathBuf,
     conn: Connection,
     budget_failure: Option<crate::opening::BudgetFailure>,
+    #[cfg(test)]
+    migration_fault_after: Option<usize>,
     _root_guards: Vec<File>,
     _db_guards: Vec<File>,
 }
@@ -46,6 +48,8 @@ pub(crate) struct Journal {
     pub author: String,
     pub cause: String,
     pub source: Option<String>,
+    #[serde(default)]
+    pub inherited_sources: Vec<String>,
 }
 fn err<T>(_: T) -> MemoryError {
     MemoryError::Unavailable
@@ -257,6 +261,8 @@ impl Store {
             root,
             conn,
             budget_failure: None,
+            #[cfg(test)]
+            migration_fault_after: None,
             _root_guards: _g,
             _db_guards: db_guards,
         })
@@ -312,6 +318,7 @@ impl Store {
                 author: "computer".into(),
                 cause: "edit".into(),
                 source: None,
+                inherited_sources: Vec::new(),
             };
             record(&self.conn, &j, observed_time(path)?)?;
         }
@@ -491,6 +498,36 @@ impl Store {
         cause: Cause,
         source: Option<&str>,
     ) -> Result<Document> {
+        self.change_planned(
+            ctx,
+            scope,
+            name,
+            expected,
+            content,
+            cause,
+            source,
+            false,
+            None,
+            &[],
+        )
+    }
+    /// 统一执行迁移预检与正式提交；预检不生成文件版本。
+    /// Args: dry: 仅检查；relocated: 已逐字保留的关联自动正文；其余同 change。
+    /// Returns: 原版本或提交版本。Raises: 权限、CAS、遗忘或预算错误。
+    #[allow(clippy::too_many_arguments)]
+    fn change_planned(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        content: Option<&str>,
+        cause: Cause,
+        source: Option<&str>,
+        dry: bool,
+        relocated: Option<&str>,
+        inherited: &[String],
+    ) -> Result<Document> {
         reconcile::recover(&self.root, &self.conn)?;
         let (bot, directory, path, _guards) = self.target(ctx, &scope, name)?;
         if name.starts_with("adr/") {
@@ -501,10 +538,10 @@ impl Store {
             inventory(&self.root.join(base).join("adr"), "adr/", &mut names)?;
             // 历史编号与名称绑定，即使正文已删除，也不能换 slug 重新使用。
             let mut statement = self.conn.prepare(
-                "SELECT DISTINCT name FROM memory_file_versions WHERE bot IS ?1 AND name LIKE 'adr/%'"
+                "SELECT DISTINCT name FROM memory_file_versions WHERE bot = ?1 AND name LIKE 'adr/%'"
             ).map_err(err)?;
             let historical = statement
-                .query_map([bot.as_deref()], |r| r.get::<_, String>(0))
+                .query_map([bot.as_deref().unwrap_or("")], |r| r.get::<_, String>(0))
                 .map_err(err)?;
             for other in historical {
                 names.push(other.map_err(err)?);
@@ -525,7 +562,16 @@ impl Store {
             .find(|v| v.author.is_users())
             .and_then(|v| v.content.as_deref());
         policy::check(ctx.actor, protected, content)?;
-        if ctx.actor == Actor::Organizer && name == "MEMORY.md" {
+        if ctx.actor == Actor::Organizer
+            && name == "MEMORY.md"
+            && !relocated.is_some_and(|text| {
+                text.contains(
+                    protected
+                        .and_then(|p| before.content.strip_prefix(p))
+                        .unwrap_or(&before.content),
+                )
+            })
+        {
             policy::check_summary_quota(&before.content, protected, content.unwrap_or_default())?;
         }
         if ctx.actor != Actor::User {
@@ -563,6 +609,9 @@ impl Store {
                 }
             }
         }
+        if dry {
+            return Ok(before);
+        }
         let j = Journal {
             directory,
             bot: bot.clone(),
@@ -586,6 +635,7 @@ impl Store {
             }
             .into(),
             source: source.map(str::to_owned),
+            inherited_sources: inherited.to_vec(),
         };
         reconcile::commit(&self.root, &self.conn, &j, &path)?;
         self.observe(j.bot.as_deref(), name, &path)
@@ -640,6 +690,15 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
                 if let Some(s) = source {
                     sources.push(s);
                 }
+            }
+            let mut stmt = tx.prepare("SELECT DISTINCT source FROM dock_relocation_sources WHERE version IN (SELECT id FROM memory_file_versions WHERE bot = ?1 AND name=?2) AND isvalid=1").map_err(err)?;
+            let rows = stmt
+                .query_map(params![j.bot.as_deref().unwrap_or(""), j.name], |r| {
+                    r.get::<_, String>(0)
+                })
+                .map_err(err)?;
+            for row in rows {
+                sources.push(row.map_err(err)?);
             }
             sources.push(String::new());
             for s in sources {
@@ -699,6 +758,9 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
             params![v.id, s, t],
         )
         .map_err(err)?;
+    }
+    for source in &j.inherited_sources {
+        tx.execute("INSERT OR IGNORE INTO dock_relocation_sources(version,source,isvalid,ctime,mtime) VALUES(?1,?2,1,?3,?3)",params![v.id,source,t]).map_err(err)?;
     }
     tx.commit().map_err(err)
 }
@@ -955,9 +1017,9 @@ impl Store {
         let _g = guard(&self.root, &format!("{base}/adr"))?;
         let mut names = Vec::new();
         inventory(&self.root.join(base).join("adr"), "adr/", &mut names)?;
-        let mut statement=self.conn.prepare("SELECT DISTINCT name FROM memory_file_versions WHERE bot IS ?1 AND name LIKE 'adr/%'").map_err(err)?;
+        let mut statement=self.conn.prepare("SELECT DISTINCT name FROM memory_file_versions WHERE bot = ?1 AND name LIKE 'adr/%'").map_err(err)?;
         let historical = statement
-            .query_map([bot.as_deref()], |r| r.get::<_, String>(0))
+            .query_map([bot.as_deref().unwrap_or("")], |r| r.get::<_, String>(0))
             .map_err(err)?;
         for name in historical {
             names.push(name.map_err(err)?)
@@ -1218,6 +1280,10 @@ impl Store {
     /// 查询尚未由新输入确认的中断原因。
     /// Args: 无。Returns: 是否存在中断。Raises: 数据库错误。
     pub(crate) fn organizer_interrupted(&self) -> Result<bool> {
+        if self.root.join("migration.json").exists() {
+            disk_regular(&self.root.join("migration.json"))?;
+            return Ok(true);
+        }
         self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_organizer_outcomes WHERE reason='interrupted' AND isvalid=1)",[],|r|r.get(0)).map_err(err)
     }
     /// 持久确认模型终态；删除原文失败不再重发模型。
@@ -1229,5 +1295,428 @@ impl Store {
             tx.execute("UPDATE dock_organizer_pending SET payload=json_set(payload,'$.state','done'),mtime=?3 WHERE workspace=?1 AND message=?2",params![workspace,message,t]).map_err(err)?;
         }
         tx.commit().map_err(err)
+    }
+}
+
+impl Store {
+    /// 将超预算自动正文无损搬入主题；入口最后提交，中断意图留待人工恢复。
+    /// Args: ctx/scope/name/expected/content/source: 原候选；cancelled: 原始票据取消信号。
+    /// Returns: 空值。Raises: CAS、手动保护、遗忘、预算或存储错误。
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn organize_write(
+        &mut self,
+        ctx: &Context,
+        scope: Scope,
+        name: &str,
+        expected: u64,
+        content: &str,
+        source: &str,
+        cancelled: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(MemoryError::Disabled);
+        }
+        if crate::opening::measure(&scope, name, content).is_none() {
+            return self
+                .write_with_source(ctx, scope, name, expected, content, source)
+                .map(|_| ());
+        }
+        let _lock = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        let intent = self.root.join("migration.json");
+        if intent.exists() {
+            disk_regular(&intent)?;
+            return Err(MemoryError::Unavailable);
+        }
+        let (bot, _, path, _guards) = self.target(ctx, &scope, name)?;
+        let before = self.observe(bot.as_deref(), name, &path)?;
+        if before.version != expected {
+            return Err(MemoryError::Conflict);
+        }
+        let versions =
+            files::versions(&self.conn, bot.as_deref(), name, usize::MAX).map_err(err)?;
+        let protected = versions
+            .iter()
+            .find(|v| v.author.is_users())
+            .and_then(|v| v.content.as_deref())
+            .unwrap_or("");
+        policy::check(
+            ctx.actor,
+            (!protected.is_empty()).then_some(protected),
+            Some(content),
+        )?;
+        // 对拆分前的原始行也检查遗忘，避免切段改变指纹。
+        for fact in content.lines().chain(std::iter::once(content)) {
+            let blocked: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))", params![bot.as_deref().unwrap_or(""),fingerprint(fact),source], |r| r.get(0)).map_err(err)?;
+            if blocked {
+                return Err(MemoryError::Forbidden);
+            }
+        }
+        if name.starts_with("adr/")
+            && crate::opening::metadata(content)?
+                .get("status")
+                .is_some_and(|s| s != "proposed")
+        {
+            return Err(MemoryError::Forbidden);
+        }
+        let mut inherited = Vec::new();
+        for version in &versions {
+            let mut stmt = self.conn.prepare("SELECT source FROM dock_sources WHERE version=?1 UNION SELECT source FROM dock_relocation_sources WHERE version=?1").map_err(err)?;
+            let rows = stmt
+                .query_map([version.id], |r| r.get::<_, String>(0))
+                .map_err(err)?;
+            for row in rows {
+                let old_source = row.map_err(err)?;
+                let blocked: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND source=?2 AND source<>'' AND isvalid=1)",params![bot.as_deref().unwrap_or(""),old_source],|r|r.get(0)).map_err(err)?;
+                if blocked {
+                    return Err(MemoryError::Forbidden);
+                }
+                if !inherited.contains(&old_source) {
+                    inherited.push(old_source);
+                }
+            }
+        }
+        let writes = crate::migration::plan(&scope, name, content, protected)?;
+        // 只有所有旧自动字节出现在搬移集合中，才属于 relocation。
+        let automatic = before
+            .content
+            .strip_prefix(protected)
+            .ok_or(MemoryError::Forbidden)?;
+        let relocated = content
+            .strip_prefix(protected)
+            .ok_or(MemoryError::Forbidden)?;
+        if !relocated.contains(automatic) {
+            return Err(MemoryError::Forbidden);
+        }
+        for (target, text) in &writes {
+            crate::opening::description(target, text)?;
+            self.change_planned(
+                ctx,
+                scope.clone(),
+                target,
+                if target == name { expected } else { 0 },
+                Some(text),
+                Cause::Edit,
+                Some(source),
+                true,
+                Some(relocated),
+                &inherited,
+            )?;
+        }
+        if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(MemoryError::Disabled);
+        }
+        let plan = serde_json::json!({"state":"interrupted_until_complete","scope":bot,"source":source,"name":name,"expected":expected,"draft":content,"inherited_sources":inherited,"targets":writes});
+        durable(&intent, &serde_json::to_vec(&plan).map_err(err)?)?;
+        for (position, (target, text)) in writes.iter().enumerate() {
+            #[cfg(not(test))]
+            let _ = position;
+            #[cfg(test)]
+            if self.migration_fault_after == Some(position) {
+                return Err(MemoryError::Unavailable);
+            }
+            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(MemoryError::Unavailable);
+            }
+            self.change_planned(
+                ctx,
+                scope.clone(),
+                target,
+                if target == name { expected } else { 0 },
+                Some(text),
+                Cause::Edit,
+                Some(source),
+                false,
+                Some(relocated),
+                &inherited,
+            )
+            .map_err(|_| MemoryError::Unavailable)?;
+        }
+        fs::remove_file(intent).map_err(err)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+    fn context(actor: Actor) -> Context {
+        Context {
+            workspace_id: "a".into(),
+            actor,
+        }
+    }
+    fn scope() -> Scope {
+        Scope::Project("a".into())
+    }
+    fn body() -> String {
+        (0..24)
+            .map(|n| format!("## 问题{n}\n{}\n\n", "详细证据".repeat(40)))
+            .collect()
+    }
+    #[test]
+    fn migration_keeps_manual_prefix_versions_and_opening_body_private() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(root.path().into()).unwrap();
+        let manual = "手动约定必须保留\n";
+        let first = store
+            .write(&context(Actor::User), scope(), "MEMORY.md", 0, manual)
+            .unwrap();
+        let text = format!("{manual}{}", body());
+        store
+            .organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                first.version,
+                &text,
+                "new",
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let opening = store.opening_snapshot(&context(Actor::Agent)).unwrap();
+        assert!(opening.project_summary.starts_with(manual));
+        assert!(!opening.notes.is_empty());
+        assert!(!opening.project_summary.contains("详细证据详细证据"));
+        assert_eq!(
+            store
+                .versions(&context(Actor::User), scope(), "MEMORY.md")
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(!root.path().join("migration.json").exists());
+    }
+    #[test]
+    fn migration_preflight_refuses_manual_target_and_stale_version() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(root.path().into()).unwrap();
+        let text = body();
+        let plan = crate::migration::plan(&scope(), "MEMORY.md", &text, "").unwrap();
+        store
+            .write(
+                &context(Actor::User),
+                scope(),
+                &plan[1].0,
+                0,
+                "---\ndescription: manual\n---\nprotected",
+            )
+            .unwrap();
+        assert!(matches!(
+            store.organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                0,
+                &text,
+                "new",
+                &AtomicBool::new(false)
+            ),
+            Err(MemoryError::Conflict)
+        ));
+        assert!(!root.path().join("migration.json").exists());
+        assert!(
+            !root
+                .path()
+                .join("workspaces/a/memory")
+                .join(&plan[0].0)
+                .exists()
+        );
+        assert!(matches!(
+            store.organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                99,
+                &text,
+                "new",
+                &AtomicBool::new(false)
+            ),
+            Err(MemoryError::Conflict)
+        ));
+    }
+    #[test]
+    fn migration_interruption_preserves_full_plan_and_never_claims_complete() {
+        let root = tempfile::tempdir().unwrap();
+        let text = body();
+        {
+            let mut store = Store::new(root.path().into()).unwrap();
+            store.migration_fault_after = Some(1);
+            assert!(matches!(
+                store.organize_write(
+                    &context(Actor::Organizer),
+                    scope(),
+                    "MEMORY.md",
+                    0,
+                    &text,
+                    "new",
+                    &AtomicBool::new(false)
+                ),
+                Err(MemoryError::Unavailable)
+            ));
+            assert!(store.organizer_interrupted().unwrap());
+        }
+        let store = Store::new(root.path().into()).unwrap();
+        assert!(store.organizer_interrupted().unwrap());
+        let plan: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(root.path().join("migration.json")).unwrap())
+                .unwrap();
+        assert_eq!(plan["draft"], text);
+        assert!(plan["targets"].as_array().unwrap().len() > 2);
+        assert!(!root.path().join("workspaces/a/memory/MEMORY.md").exists());
+    }
+    #[test]
+    fn migration_inherits_old_source_when_new_evidence_updates_summary() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(root.path().into()).unwrap();
+        let first = store
+            .write_with_source(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                0,
+                "old fact\n",
+                "old-source",
+            )
+            .unwrap();
+        let text = format!("old fact\n{}", body());
+        store
+            .organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                first.version,
+                &text,
+                "new-source",
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let plan = crate::migration::plan(&scope(), "MEMORY.md", &text, "").unwrap();
+        let detail = store
+            .read(&context(Actor::User), scope(), &plan[0].0)
+            .unwrap();
+        store
+            .delete(&context(Actor::User), scope(), &plan[0].0, detail.version)
+            .unwrap();
+        assert!(matches!(
+            store.write_with_source(
+                &context(Actor::Organizer),
+                scope(),
+                "topics/rephrased.md",
+                0,
+                "new phrasing",
+                "old-source"
+            ),
+            Err(MemoryError::Forbidden)
+        ));
+        assert_eq!(
+            store
+                .versions(&context(Actor::User), scope(), "MEMORY.md")
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    #[test]
+    fn personal_migration_delete_blocks_old_source_paraphrase() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(root.path().into()).unwrap();
+        let first = store
+            .write_with_source(
+                &context(Actor::Organizer),
+                Scope::Personal,
+                "MEMORY.md",
+                0,
+                "old fact\n",
+                "old-source",
+            )
+            .unwrap();
+        let text = format!("old fact\n{}", "个人细节".repeat(180));
+        store
+            .organize_write(
+                &context(Actor::Organizer),
+                Scope::Personal,
+                "MEMORY.md",
+                first.version,
+                &text,
+                "new-source",
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+        let plan = crate::migration::plan(&Scope::Personal, "MEMORY.md", &text, "").unwrap();
+        let detail = store
+            .read(&context(Actor::User), Scope::Personal, &plan[0].0)
+            .unwrap();
+        store
+            .delete(
+                &context(Actor::User),
+                Scope::Personal,
+                &plan[0].0,
+                detail.version,
+            )
+            .unwrap();
+        assert!(matches!(
+            store.write_with_source(
+                &context(Actor::Organizer),
+                Scope::Personal,
+                "topics/rephrased.md",
+                0,
+                "new phrasing",
+                "old-source"
+            ),
+            Err(MemoryError::Forbidden)
+        ));
+        assert_eq!(
+            store
+                .versions(&context(Actor::User), Scope::Personal, "MEMORY.md")
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+    #[test]
+    fn migration_does_not_reanimate_forgotten_line_or_cancelled_ticket() {
+        let root = tempfile::tempdir().unwrap();
+        let mut store = Store::new(root.path().into()).unwrap();
+        let old = store
+            .write_with_source(
+                &context(Actor::Agent),
+                scope(),
+                "topics/old.md",
+                0,
+                "---\ndescription: old\n---\nforgotten fact\n",
+                "old-source",
+            )
+            .unwrap();
+        store
+            .delete(&context(Actor::User), scope(), "topics/old.md", old.version)
+            .unwrap();
+        let text = format!("forgotten fact\n{}", body());
+        assert!(matches!(
+            store.organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                0,
+                &text,
+                "fresh-source",
+                &AtomicBool::new(false)
+            ),
+            Err(MemoryError::Forbidden)
+        ));
+        assert!(matches!(
+            store.organize_write(
+                &context(Actor::Organizer),
+                scope(),
+                "MEMORY.md",
+                0,
+                &body(),
+                "fresh-source",
+                &AtomicBool::new(true)
+            ),
+            Err(MemoryError::Disabled)
+        ));
+        assert!(!root.path().join("migration.json").exists());
     }
 }

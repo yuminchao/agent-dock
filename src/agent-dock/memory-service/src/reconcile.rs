@@ -52,6 +52,7 @@ fn archive(root: &Path) -> Result<()> {
 /// Raises: 存储错误；无法验证的日志保持原样。
 pub(crate) fn recover(root: &Path, conn: &Connection) -> Result<()> {
     conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_sources(version INTEGER PRIMARY KEY,source TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0);").map_err(err)?;
+    conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_relocation_sources(version INTEGER NOT NULL,source TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(version,source));").map_err(err)?;
     let Some(raw) = disk(&root.join("transaction.json"))? else {
         if [
             "transaction.stage",
@@ -235,6 +236,7 @@ mod tests {
                 author: "user".into(),
                 cause: "edit".into(),
                 source: None,
+                inherited_sources: Vec::new(),
             };
             fs::create_dir_all(d.path().join(directory)).unwrap();
             fs::write(
@@ -282,6 +284,7 @@ mod tests {
                     author: "user".into(),
                     cause: if content.is_some() { "edit" } else { "delete" }.into(),
                     source: None,
+                    inherited_sources: Vec::new(),
                 };
                 // 模拟读取核对完成后、原子替换前，非协作编辑器的落盘。
                 fs::write(&target, "external newer user text").unwrap();
@@ -338,6 +341,7 @@ mod tests {
                 author: "user".into(),
                 cause: "edit".into(),
                 source: None,
+                inherited_sources: Vec::new(),
             };
             let target = d.path().join("workspaces/a/memory/lesson.md");
             assert!(commit_at(d.path(), &conn, &j, &target, Some(phase)).is_err());

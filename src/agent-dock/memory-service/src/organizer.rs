@@ -466,6 +466,10 @@ impl<'a> Organizer<'a> {
                     }
                     return RunOutcome::Paused("over_budget_draft_retained");
                 }
+                Err(MemoryError::Unavailable) => {
+                    let _ = self.service.organizer_reconcile(&key, &messages);
+                    return RunOutcome::Paused("previous_organization_interrupted");
+                }
                 Err(_) => return RunOutcome::Rejected,
             }
         }

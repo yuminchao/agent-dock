@@ -603,13 +603,14 @@ impl Service {
         )? {
             return Ok(());
         }
-        state.store.write_with_source(
+        state.store.organize_write(
             &context,
             scope.clone(),
             name,
             *expected_version,
             content,
             source,
+            &ticket.cancellation,
         )?;
         Ok(())
     }
