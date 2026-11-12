@@ -16,8 +16,165 @@ struct CaptureLease {
     created: Instant,
 }
 
+#[cfg(all(test, windows))]
+mod query_cancellation_tests {
+    use super::*;
+    use agent_dock_local_transport::{
+        Handler, QUERY_CANCEL_PREFIX, QueryCancellation, dispatch_authenticated_request,
+    };
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        System::Threading::{CreateEventW, SetEvent},
+    };
+    struct TestHandler {
+        dispatcher: Dispatcher,
+        interrupted: Option<std::sync::mpsc::Sender<()>>,
+    }
+    impl Handler for TestHandler {
+        fn supports_query_cancellation(&self) -> bool {
+            true
+        }
+        fn dispatch_bytes(&mut self, bytes: &[u8]) -> Value {
+            self.dispatcher.dispatch_bytes(bytes)
+        }
+        fn dispatch_cancellable_bytes(
+            &mut self,
+            bytes: &[u8],
+            state: Arc<QueryCancellation>,
+        ) -> Value {
+            self.dispatcher.dispatch_cancellable_bytes(bytes, state)
+        }
+        fn cancellation(&self) -> Box<dyn FnOnce() + Send> {
+            let interrupt = self.dispatcher.interrupt_handle();
+            let sender = self.interrupted.clone();
+            Box::new(move || {
+                interrupt.interrupt();
+                if let Some(tx) = sender {
+                    let _ = tx.send(());
+                }
+            })
+        }
+    }
+    #[test]
+    fn real_named_event_cancels_sqlite_vm_and_late_signal_cannot_poison_followup() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(5)).unwrap();
+        for i in 0..100 {
+            let response = dispatcher.dispatch_bytes(&serde_json::to_vec(&json!({"request_id":"r","method":"register","params":{"workspace_id":"w","workspace_name":"w","client_id":"c","agent_kind":"test","session_id":format!("s{i}"),"session_name":"s","native_session_id":format!("n{i}")}})).unwrap());
+            assert_eq!(response["result"]["registered"], true);
+        }
+        let capture = dispatcher.dispatch_bytes(&serde_json::to_vec(&json!({"request_id":"capture","method":"capture_session","params":{"workspace_id":"w","client_id":"c","session_id":"s0","pane_id":"p","native_session_id":"n0"}})).unwrap());
+        let ticket = capture["result"]["ticket"].as_str().unwrap().to_owned();
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (interrupt_tx, interrupt_rx) = std::sync::mpsc::channel();
+        dispatcher.query_progress_gate = Some(Box::new(move || {
+            entered_tx.send(()).unwrap();
+            interrupt_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        }));
+        let mut random = [0u8; 32];
+        getrandom::fill(&mut random).unwrap();
+        let name = format!(
+            "{QUERY_CANCEL_PREFIX}{}",
+            random
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
+        assert!(!event.is_null());
+        let worker = std::thread::spawn(move || {
+            let mut handler = TestHandler {
+                dispatcher,
+                interrupted: Some(interrupt_tx),
+            };
+            let bytes = serde_json::to_vec(&json!({"transport_version":1,"cancel_event":name,"body":{"request_id":"vm","method":"list_sessions","params":{}}})).unwrap();
+            let result = dispatch_authenticated_request(&mut handler, &bytes);
+            assert_eq!(result["request_id"], "vm");
+            assert_eq!(result["error"]["code"], "Cancelled");
+            // 同一 Dispatcher、同一管理连接必须恢复；原事件保持 signaled。
+            let next = handler
+                .dispatch_bytes(br#"{"request_id":"next","method":"list_sessions","params":{}}"#);
+            assert_eq!(next["result"]["sessions"].as_array().unwrap().len(), 20);
+            let status =
+                handler.dispatch_bytes(br#"{"request_id":"status","method":"status","params":{}}"#);
+            assert_eq!(status["result"]["enabled"], true);
+            let ingest = handler.dispatch_bytes(&serde_json::to_vec(&json!({"request_id":"ingest","method":"ingest_captured","params":{"ticket":ticket,"event":{"event_id":"after","workspace_id":"w","client_id":"c","session_id":"s0","pane_id":"p","native_session_id":"n0","message_id":"m","role":"assistant","revision":1,"operation":"snapshot","text":"after cancellation","content_blocks":[],"occurred_at_ms":100,"is_final":true,"quoted_or_pasted":false}}})).unwrap());
+            assert_eq!(ingest["result"]["outcome"], "Saved");
+        });
+        entered_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+        let start = Instant::now();
+        assert_ne!(unsafe { SetEvent(event) }, 0);
+        worker.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(1));
+        unsafe {
+            CloseHandle(event);
+        }
+    }
+    #[test]
+    fn terminal_state_and_nonread_rejection_preserve_service() {
+        let state = Arc::new(QueryCancellation::default());
+        assert!(state.complete());
+        assert!(!state.cancel());
+        assert!(!state.is_cancelled());
+        let directory = tempfile::tempdir().unwrap();
+        let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(5)).unwrap();
+        let state = Arc::new(QueryCancellation::default());
+        state.cancel();
+        let response = dispatcher.dispatch_cancellable_bytes(
+            br#"{"request_id":"write","method":"set_recording","params":{"enabled":false}}"#,
+            state,
+        );
+        assert_eq!(response["error"]["code"], "InvalidParams");
+        assert!(
+            dispatcher
+                .dispatch_bytes(br#"{"request_id":"s","method":"status","params":{}}"#)
+                .get("result")
+                .is_some()
+        );
+    }
+    #[test]
+    fn progress_latch_cancels_without_interrupt_and_error_scope_cleans_hook() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(5)).unwrap();
+        for i in 0..20 {
+            let response = dispatcher.dispatch_bytes(&serde_json::to_vec(&json!({"request_id":"r","method":"register","params":{"workspace_id":"w","workspace_name":"w","client_id":"c","agent_kind":"test","session_id":format!("s{i}"),"session_name":"s","native_session_id":format!("n{i}")}})).unwrap());
+            assert_eq!(response["result"]["registered"], true);
+        }
+        let state = Arc::new(QueryCancellation::default());
+        let latch = state.clone();
+        dispatcher.query_progress_gate = Some(Box::new(move || {
+            assert!(latch.cancel());
+        }));
+        let response = dispatcher.dispatch_cancellable_bytes(
+            br#"{"request_id":"hook","method":"list_sessions","params":{}}"#,
+            state,
+        );
+        assert_eq!(response["error"]["code"], "Cancelled");
+        let state = Arc::new(QueryCancellation::default());
+        let response = dispatcher.dispatch_cancellable_bytes(
+            br#"{"request_id":"invalid","method":"list_sessions","params":{"limit":0}}"#,
+            state.clone(),
+        );
+        assert_eq!(response["error"]["code"], "InvalidParams");
+        // 解码失败尚未进入查询；随后取消旧锁存也不能污染管理连接。
+        assert!(state.cancel());
+        assert_eq!(
+            dispatcher
+                .dispatch_bytes(br#"{"request_id":"clean","method":"list_sessions","params":{}}"#)
+                ["result"]["sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            20
+        );
+    }
+}
+
 /// 一个数据库对应唯一 Service 和写队列；管理连接负责查询、登记及删除。
 pub struct Dispatcher {
+    #[cfg(test)]
+    query_progress_gate: Option<Box<dyn FnMut() + Send>>,
     service: Arc<Service>,
     queue: WriteQueue,
     history: History,
@@ -25,6 +182,74 @@ pub struct Dispatcher {
     captures: HashMap<String, CaptureLease>,
 }
 impl Dispatcher {
+    /// 执行请求级只读取消；进度钩子覆盖 VM 启动前取消竞态。
+    /// Args: bytes: 原业务请求；cancel: 仅属于本请求的锁存。Returns: 相关响应。Raises: 错误编码为协议响应。
+    #[cfg(windows)]
+    pub fn dispatch_cancellable_bytes(
+        &mut self,
+        bytes: &[u8],
+        cancel: Arc<agent_dock_local_transport::QueryCancellation>,
+    ) -> Value {
+        let request = match decode_request(bytes) {
+            Ok(r) => r,
+            Err(e) => return json!(e),
+        };
+        if !matches!(
+            request.method,
+            Method::Search(_) | Method::ListSessions(_) | Method::Context(_)
+        ) {
+            return json!({"request_id":request.request_id,"error":{"code":"InvalidParams","message":"只允许取消只读查询"}});
+        }
+        struct QueryGuard<'a>(&'a mut Dispatcher);
+        impl Drop for QueryGuard<'_> {
+            fn drop(&mut self) {
+                self.0
+                    .history
+                    .connection
+                    .progress_handler(0, None::<fn() -> bool>)
+                    .expect("exclusive query progress hook cleanup");
+            }
+        }
+        let progress = cancel.clone();
+        #[cfg(test)]
+        let mut gate = self.query_progress_gate.take();
+        if self
+            .history
+            .connection
+            .progress_handler(
+                100,
+                Some(move || {
+                    #[cfg(test)]
+                    if let Some(mut callback) = gate.take() {
+                        callback();
+                    }
+                    progress.is_cancelled()
+                }),
+            )
+            .is_err()
+        {
+            return json!({"request_id":request.request_id,"error":{"code":"Unavailable","message":"查询不可用"}});
+        }
+        let guard = QueryGuard(self);
+        let result = if cancel.is_cancelled() {
+            Err(ErrorCode::Cancelled)
+        } else {
+            guard.0.execute(request.method)
+        };
+        // 与 monitor 原子竞争终态，取消胜出时丢弃所有部分只读结果。
+        let result = if cancel.complete() {
+            result
+        } else {
+            Err(ErrorCode::Cancelled)
+        };
+        drop(guard);
+        match result {
+            Ok(result) => json!({"request_id":request.request_id,"result":result}),
+            Err(code) => {
+                json!({"request_id":request.request_id,"error":{"message":message(&code),"code":code}})
+            }
+        }
+    }
     /// 打开独立历史目录，仅供已绑定可信身份的宿主调用。
     /// Args:
     ///     directory: 已存在的独占服务目录；timeout: 收据等待上限。
@@ -53,6 +278,8 @@ impl Dispatcher {
         let history = History::open(&path).map_err(QueueError::History)?;
         let queue = WriteQueue::open_with_test_gate(&path, service.clone(), gate)?;
         Ok(Self {
+            #[cfg(test)]
+            query_progress_gate: None,
             service,
             queue,
             history,

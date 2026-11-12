@@ -1,6 +1,20 @@
 #![cfg(windows)]
 //! Windows 本机可信宿主传输。所有 I/O 均有截止时间，单连接顺序执行。
 pub trait Handler {
+    /// 声明是否显式接受已认证的查询取消信封，旧处理器默认关闭。
+    /// Returns: 是否支持请求级只读取消。
+    fn supports_query_cancellation(&self) -> bool {
+        false
+    }
+    /// 分派显式取消请求；仅支持该能力的处理器覆盖此入口。
+    /// Args: request: 原业务帧；cancel: 本请求锁存。Returns: JSON响应。Raises: 错误编码在响应中。
+    fn dispatch_cancellable_bytes(
+        &mut self,
+        request: &[u8],
+        _cancel: std::sync::Arc<QueryCancellation>,
+    ) -> serde_json::Value {
+        self.dispatch_bytes(request)
+    }
     /// 在完成管道认证后分发一次请求。
     /// Args: request: 有界原始帧。Returns: JSON 响应。Raises: 错误由响应编码。
     fn dispatch_bytes(&mut self, request: &[u8]) -> serde_json::Value;
@@ -36,6 +50,128 @@ pub fn bounded_id(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// 请求完成与取消共用的线性化状态；完成后旧事件不能再次触发中断。
+#[derive(Default)]
+pub struct QueryCancellation(std::sync::atomic::AtomicU8);
+impl QueryCancellation {
+    pub fn cancel(&self) -> bool {
+        self.0
+            .compare_exchange(
+                0,
+                1,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) == 1
+    }
+    pub fn complete(&self) -> bool {
+        self.0
+            .compare_exchange(
+                0,
+                2,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_ok()
+    }
+}
+pub const QUERY_CANCEL_PREFIX: &str = "Local\\AgentDockHistoryQueryCancel-";
+/// 仅在认证之后解包显式只读信封；事件仅申请监听权限。
+/// Args: handler: 协议处理器；request: 原始帧。Returns: 完整响应。Raises: 错误编码为固定响应。
+#[doc(hidden)]
+pub fn dispatch_authenticated_request(
+    handler: &mut impl Handler,
+    request: &[u8],
+) -> serde_json::Value {
+    use std::sync::Arc;
+    let parsed: serde_json::Value = serde_json::from_slice(request).unwrap_or_default();
+    let envelope = parsed.get("transport_version").is_some()
+        || parsed.get("cancel_event").is_some()
+        || parsed.get("body").is_some();
+    let error = |code: &str| serde_json::json!({"request_id":bounded_id(&parsed["body"]["request_id"]),"error":{"code":code,"message":"查询取消请求无效"}});
+    let mut body = Vec::new();
+    let mut event = None;
+    if envelope {
+        if !handler.supports_query_cancellation()
+            || parsed.as_object().is_none_or(|o| o.len() != 3)
+            || parsed["transport_version"] != 1
+            || !parsed["body"].is_object()
+            || !matches!(
+                parsed["body"]["method"].as_str(),
+                Some("search" | "list_sessions" | "context")
+            )
+        {
+            return error("InvalidParams");
+        }
+        let Some(name) = parsed["cancel_event"].as_str() else {
+            return error("InvalidParams");
+        };
+        let Some(suffix) = name.strip_prefix(QUERY_CANCEL_PREFIX) else {
+            return error("InvalidParams");
+        };
+        if suffix.len() != 64
+            || !suffix
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return error("InvalidParams");
+        }
+        event = match owned(unsafe { OpenEventW(SYNCHRONIZE, 0, wide(name).as_ptr()) }) {
+            Ok(e) => Some(e),
+            Err(_) => return error("Unavailable"),
+        };
+        body = serde_json::to_vec(&parsed["body"]).expect("JSON value serialization");
+    }
+    let state = Arc::new(QueryCancellation::default());
+    if event
+        .as_ref()
+        .is_some_and(|e| unsafe { WaitForSingleObject(e.0, 0) } == WAIT_OBJECT_0)
+    {
+        state.cancel();
+    }
+    let interrupt = handler.cancellation();
+    let monitor_state = state.clone();
+    let raw = event.as_ref().map(|e| e.0 as usize);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let timer = std::thread::spawn(move || {
+        let deadline = Instant::now() + IO_TIMEOUT;
+        let mut interrupt = Some(interrupt);
+        loop {
+            match done_rx.recv_timeout(Duration::from_millis(5)) {
+                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if raw.is_some_and(|e| unsafe { WaitForSingleObject(e as HANDLE, 0) } == WAIT_OBJECT_0)
+                && monitor_state.cancel()
+                && let Some(callback) = interrupt.take()
+            {
+                callback();
+            }
+            if Instant::now() >= deadline {
+                if let Some(callback) = interrupt.take() {
+                    callback();
+                }
+                if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                    eprintln!("历史请求执行超时");
+                    std::process::exit(1);
+                }
+                return;
+            }
+        }
+    });
+    let response = if envelope {
+        handler.dispatch_cancellable_bytes(&body, state.clone())
+    } else {
+        handler.dispatch_bytes(request)
+    };
+    state.complete();
+    let _ = done_tx.send(());
+    let _ = timer.join();
+    response
+}
 #[doc(hidden)]
 pub struct Handle(HANDLE);
 impl Drop for Handle {
@@ -295,20 +431,7 @@ pub fn run<H: Handler>(
                 send(&pipe, &parent, b"{\"shutdown\":true}\n")?;
                 return Ok(());
             }
-            let interrupt = dispatcher.cancellation();
-            let (done_tx, done_rx) = std::sync::mpsc::channel();
-            let timer = std::thread::spawn(move || {
-                if done_rx.recv_timeout(Duration::from_secs(10)).is_err() {
-                    interrupt();
-                    if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
-                        eprintln!("历史请求执行超时");
-                        std::process::exit(1);
-                    }
-                }
-            });
-            let response = dispatcher.dispatch_bytes(&request);
-            let _ = done_tx.send(());
-            let _ = timer.join();
+            let response = dispatch_authenticated_request(&mut dispatcher, &request);
             let mut output = serialize_response(&dispatcher, &response)?;
             output.push(b'\n');
             send(&pipe, &parent, &output)?;
@@ -603,6 +726,13 @@ mod serialization_tests {
         fn cancellation(&self) -> Box<dyn FnOnce() + Send> {
             Box::new(|| {})
         }
+    }
+    #[test]
+    fn legacy_handler_rejects_optin_envelope_without_dispatch() {
+        let bytes = serde_json::to_vec(&serde_json::json!({"transport_version":1,"body":{"request_id":"legacy","method":"list_sessions","params":{}},"cancel_event":format!("{QUERY_CANCEL_PREFIX}{}","0".repeat(64))})).unwrap();
+        let response = dispatch_authenticated_request(&mut TestHandler, &bytes);
+        assert_eq!(response["request_id"], "legacy");
+        assert_eq!(response["error"]["code"], "InvalidParams");
     }
     #[test]
     fn final_writer_overflow_preserves_bounded_correlation() {

@@ -14,6 +14,77 @@ fn executable_exposes_help() {
 
 #[cfg(windows)]
 mod windows {
+    #[test]
+    fn query_envelope_precancel_and_followup() {
+        use windows_sys::Win32::{
+            Foundation::CloseHandle,
+            System::Threading::{CreateEventW, SetEvent},
+        };
+        let name = format!(
+            "Local\\AgentDockHistoryQueryCancel-{:064x}",
+            std::process::id()
+        );
+        let wide: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 1, wide.as_ptr()) };
+        assert!(!event.is_null());
+        let mut host = Host::start(None, None, std::process::id());
+        let mut stream = host.connect();
+        host.auth(&mut stream);
+        for (method, event_name, version, code) in [
+            ("set_recording", name.clone(), 1, "InvalidParams"),
+            ("list_sessions", "Global\\bad".into(), 1, "InvalidParams"),
+            ("list_sessions", format!("{name}x"), 1, "InvalidParams"),
+            ("list_sessions", name.clone(), 2, "InvalidParams"),
+            (
+                "list_sessions",
+                format!("Local\\AgentDockHistoryQueryCancel-{}", "f".repeat(64)),
+                1,
+                "Unavailable",
+            ),
+        ] {
+            let request = serde_json::json!({"transport_version":version,"body":{"request_id":"bad","method":method,"params":{}},"cancel_event":event_name});
+            let response = exchange(&mut stream, &request.to_string());
+            assert_eq!(response["request_id"], "bad");
+            assert_eq!(response["error"]["code"], code);
+        }
+        let request = serde_json::json!({"transport_version":1,"body":{"request_id":"q","method":"list_sessions","params":{}},"cancel_event":name});
+        let response = exchange(&mut stream, &request.to_string());
+        assert_eq!(response["request_id"], "q");
+        assert_eq!(response["error"]["code"], "Cancelled");
+        assert!(
+            exchange(
+                &mut stream,
+                r#"{"request_id":"next","method":"list_sessions","params":{}}"#
+            )["result"]["sessions"]
+                .is_array()
+        );
+        unsafe {
+            CloseHandle(event);
+        }
+        // 新事件先完成，再迟到 SetEvent；下一帧仍在原连接成功。
+        let fresh = format!(
+            "Local\\AgentDockHistoryQueryCancel-{:064x}",
+            u64::from(std::process::id()) + 1
+        );
+        let wide: Vec<u16> = fresh.encode_utf16().chain(Some(0)).collect();
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, wide.as_ptr()) };
+        assert!(!event.is_null());
+        let request = serde_json::json!({"transport_version":1,"body":{"request_id":"success","method":"list_sessions","params":{}},"cancel_event":fresh});
+        assert!(exchange(&mut stream, &request.to_string())["result"]["sessions"].is_array());
+        unsafe {
+            assert_ne!(SetEvent(event), 0);
+        }
+        assert!(
+            exchange(
+                &mut stream,
+                r#"{"request_id":"late","method":"list_sessions","params":{}}"#
+            )["result"]["sessions"]
+                .is_array()
+        );
+        unsafe {
+            CloseHandle(event);
+        }
+    }
     use std::{
         fs::OpenOptions,
         io::{BufRead, BufReader, Write},

@@ -2,6 +2,16 @@ use agent_dock_history::dispatcher::Dispatcher;
 use std::{io, time::Duration};
 struct History(Dispatcher);
 impl agent_dock_local_transport::Handler for History {
+    fn supports_query_cancellation(&self) -> bool {
+        true
+    }
+    fn dispatch_cancellable_bytes(
+        &mut self,
+        request: &[u8],
+        cancel: std::sync::Arc<agent_dock_local_transport::QueryCancellation>,
+    ) -> serde_json::Value {
+        self.0.dispatch_cancellable_bytes(request, cancel)
+    }
     fn dispatch_bytes(&mut self, request: &[u8]) -> serde_json::Value {
         self.0.dispatch_bytes(request)
     }

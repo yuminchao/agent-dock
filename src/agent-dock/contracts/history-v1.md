@@ -95,3 +95,19 @@ schema v3 兼容 v1/v2，保留消息行号、ctime/mtime、事件、索引及�
 `list_sessions` 的每个 SessionSummary 增加 `client_version` 字符串供界面展示。该字段不是每条消息产生时的版本溯源，旧消息没有逐条版本记录；不得把当前快照解释为全部旧消息的产生版本。
 
 schema v4 在单一事务内从 v3 增加列与推进 user_version；兼容 v1/v2 原有迁移。已有会话默认空，保留消息主键、正文、事件 payload_hash、ctime/mtime、来源引用和捕获代数；升级不重算事件摘要。已有生命周期约束不变，新登记显式写入 UTC 毫秒，更新不改 ctime。未知未来版本及不符合版本字段约束的弱结构拒绝打开，迁移失败回滚。
+
+## 请求级只读取消传输附录（2026-11-12）
+
+仅在 bootstrap/SID/PID 认证成功后，History transport 显式支持以下信封；旧业务帧保持兼容，Memory/默认 Handler 不支持信封。不得把取消元数据放入业务 params。
+
+```json
+{"transport_version":1,"body":{"request_id":"q","method":"list_sessions","params":{}},"cancel_event":"Local\\AgentDockHistoryQueryCancel-<64个小写十六进制字符>"}
+```
+
+信封必须恰好含上述三个字段，版本必须为整数1，body必须为原业务对象。只允许 search、list_sessions、context；包括 status 在内的其余方法在执行前返回 InvalidParams。错误关联 body.request_id；错误消息不得包含事件名称。事件名称为精确前缀 `Local\AgentDockHistoryQueryCancel-` 加32字节密码学随机数的64位小写hex，不接受其它命名空间、路径、大小写变化或额外字符。非法信封/名称返回 InvalidParams；事件无法打开返回 Unavailable，均不执行 SQL。原帧和信封共用既有1MiB帧预算。
+
+宿主为每个真正发送的只读请求创建独立 manual-reset event，采用当前SID与SYSTEM受限DACL；BCryptGenRandom产生32随机字节，ERROR_ALREADY_EXISTS时重新生成，绝不 ResetEvent 或复用旧事件。宿主保持句柄至完整相关响应排空；取消只 SetEvent，不关闭管道、不 CancelIoEx、不杀 Job、不停止共用服务。服务仅以 SYNCHRONIZE 权限 OpenEventW；事件名不写日志、命令行或配置。本方案沿用当前用户可信边界，不抵抗同用户恶意进程。
+
+请求监控约每5ms检查事件，以 Active→CancelRequested/Completed 原子状态决定取消与完成的胜负。预取消直接返回 Cancelled；执行中只中断管理查询连接，SQLite progress handler 同时检查锁存以覆盖VM启动前窗口。成功、协议/SQL失败和取消均移除进度钩子；回收监控线程后才发送响应/接收下一请求。CancelRequested胜出时丢弃部分结果，Completed胜出后的旧事件无效。录制开关、独立写队列与捕获票据不由取消修改。
+
+取消响应沿用业务错误格式和原request_id，error.code=Cancelled。原十秒执行期限、十二秒生命周期最终保障仍是故障处理，不能当正常取消；宿主只有排空并验证原ID的Cancelled响应或尚未发送的本地预取消，才可报告取消成功。
