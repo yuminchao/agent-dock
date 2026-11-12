@@ -1,6 +1,6 @@
 {
   "resume_cli_mechanism_verified": true,
-  "unavailable_reason": "MCP session bridge and authenticated event receiver not connected; complete native transcript unavailable",
+  "unavailable_reason": "Opening verified for 2.1.283; complete tools, streaming, Page/ConPTY and user-fact extraction not yet validated",
   "version": "2.1.283",
   "source": "@anthropic-ai/claude-code",
   "official_reference": "https://code.claude.com/docs/en/hooks",
@@ -9,11 +9,11 @@
     "liveRefresh": false,
     "write": false,
     "read": false,
-    "opening": false,
+    "opening": true,
     "structuredTranscript": false
   },
-  "environment": "Windows native ConPTY",
-  "verified_at": "2026-11-09",
+  "environment": "Windows native root/descendant fixture; actual CLI print and loopback mock; Page/ConPTY not yet validated",
+  "verified_at": "2026-11-11",
   "fixture_origin": "synthetic; no user content",
   "resume_runtime_verified": false,
   "launch_args": [],
@@ -21,9 +21,22 @@
     "--resume",
     "<native-session-id>"
   ],
-  "extension_status": "Unavailable: authenticated receiver and MCP bridge not wired",
+  "extension_status": "Session-scoped official hooks, root-authenticated receiver and explicit transcript cursor connected",
   "extension_args": [
     "--plugin-dir",
     "<absolute-resource-directory>"
-  ]
+  ],
+  "opening_evidence": {
+    "validated": true,
+    "cli_version": "2.1.283",
+    "official_hook": "SessionStart",
+    "actual_store": true,
+    "actual_cli": true,
+    "local_mock_model": true,
+    "root": "native PowerShell root and actual CLI descendants",
+    "page_conpty_validated": false,
+    "topic_body_in_opening": false,
+    "off_injection": false,
+    "log": "structured-capture-real-transcript-parent-tests.log"
+  }
 }

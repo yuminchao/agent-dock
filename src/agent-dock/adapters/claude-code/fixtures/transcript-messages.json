@@ -1,0 +1,74 @@
+[
+  {
+    "parentUuid": "2a4315bc-5149-45b5-b6e4-874df4397461",
+    "isSidechain": false,
+    "promptId": "af6f2c32-0e8a-4ca1-8c5d-3f4f52ffae31",
+    "type": "user",
+    "message": {
+      "role": "user",
+      "content": "Synthetic local source probe"
+    },
+    "uuid": "53cfcc54-eeaf-441b-9030-6d172f83ac22",
+    "timestamp": "2026-11-11T12:40:08.293Z",
+    "permissionMode": "default",
+    "promptSource": "sdk",
+    "turnOrigin": "sdk",
+    "userType": "external",
+    "entrypoint": "sdk-cli",
+    "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-real-claude-gHWDGt",
+    "sessionId": "8fed9680-3b8c-4310-b858-16976427ebeb",
+    "version": "2.1.283",
+    "gitBranch": "HEAD"
+  },
+  {
+    "parentUuid": "01a38d44-b9d0-4f74-abcc-b2d11b734881",
+    "isSidechain": false,
+    "message": {
+      "id": "msg_fixture",
+      "type": "message",
+      "role": "assistant",
+      "model": "mock-local",
+      "content": [
+        {
+          "type": "text",
+          "text": "Synthetic local reply"
+        }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+        "input_tokens": 1,
+        "cache_creation_input_tokens": 0,
+        "cache_read_input_tokens": 0,
+        "output_tokens": 1,
+        "output_tokens_details": {
+          "thinking_tokens": 0
+        },
+        "server_tool_use": {
+          "web_search_requests": 0,
+          "web_fetch_requests": 0
+        },
+        "service_tier": "standard",
+        "cache_creation": {
+          "ephemeral_1h_input_tokens": 0,
+          "ephemeral_5m_input_tokens": 0
+        },
+        "inference_geo": "",
+        "iterations": [],
+        "speed": "standard"
+      }
+    },
+    "apiBlockIndex": 0,
+    "type": "assistant",
+    "uuid": "27bbfa69-6261-46f9-8771-19d5d64cd8dd",
+    "timestamp": "2026-11-11T12:40:08.415Z",
+    "effort": "medium",
+    "perTurnEffort": "medium",
+    "userType": "external",
+    "entrypoint": "sdk-cli",
+    "cwd": "C:\\Users\\NUC\\AppData\\Local\\Temp\\dock-real-claude-gHWDGt",
+    "sessionId": "8fed9680-3b8c-4310-b858-16976427ebeb",
+    "version": "2.1.283",
+    "gitBranch": "HEAD"
+  }
+]

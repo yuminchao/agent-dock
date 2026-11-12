@@ -1,11 +1,38 @@
 #include "precomp.h"
 #include "../TerminalApp/DockMemoryHost.h"
+#include "../TerminalApp/DockStructuredCapture.h"
 #include "../TerminalApp/DockMemoryModelRecovery.h"
 #include <filesystem>
 using namespace WEX::TestExecution;
 class DockMemoryHostTests
 {
     TEST_CLASS(DockMemoryHostTests);
+    // 传输未知不能确认 Memory cursor；只读证明排除后再推进，History 故障不阻断该流程。
+    // Args: 无。Returns: 真实服务及注入传输故障断言。Raises: 测试断言或文件系统错误。
+    TEST_METHOD(UnknownCaptureWaitsForReadOnlyAdmissionReceipt)
+    {
+        auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/memory-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
+        const auto root=std::filesystem::temp_directory_path()/(L"memory-unknown-"+std::to_wstring(GetTickCount64()));std::filesystem::create_directory(root);
+        auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(root);});
+        auto host=std::make_shared<agent_dock::DockMemoryHost>();VERIFY_IS_TRUE(host->Start((source/L"src/agent-dock/memory-service/target/release").wstring(),root.wstring()).ok());
+        auto organizer=host->Bind("w",agent_dock::MemoryActor::Organizer).channel;VERIFY_IS_TRUE(static_cast<bool>(organizer));
+        unsigned submissions{},queries{};
+        host->_capturedFaultForTest=[&](const Json::Value&)->std::optional<agent_dock::HistoryHostResult>{++submissions;return agent_dock::HistoryHostResult{agent_dock::HistoryHostError::Timeout,{},L"injected unknown reply"};};
+        host->_receiptReadForTest=[&]{++queries;};
+        Json::Value rows;{std::ifstream input{source/L"src/agent-dock/adapters/claude-code/fixtures/transcript-messages.json"};input>>rows;}
+        const auto native=rows[0]["sessionId"].asString();const auto file=root/(std::wstring{winrt::to_hstring(native).c_str()}+L".jsonl");{std::ofstream output{file};}
+        agent_dock::EventBindings binding{"w","c","s","p",native,"unused","unused",1,1};
+        agent_dock::DockStructuredCapture capture{binding,agent_dock::AgentKind::ClaudeCode,root.wstring(),{},{},1,[]{return Json::Value{};},{},root/L"cursor.json",
+            [](const std::string&,Json::Value){return agent_dock::HistoryHostResult{agent_dock::HistoryHostError::Unavailable,{},L"history unavailable"};}};
+        capture.UseMemory(host,organizer);Json::Value frame;frame["protocol"]="agent-dock-claude-hook-v2";frame["event_id"]="00000000-0000-4000-8000-000000000001";
+        frame["event"]["hook_event_name"]="SessionStart";frame["event"]["session_id"]=native;frame["event"]["cwd"]=winrt::to_string(root.wstring());frame["event"]["transcript_path"]=winrt::to_string(file.wstring());capture.Receive(frame,1);
+        auto row=rows[0];row["cwd"]=winrt::to_string(root.wstring());Json::StreamWriterBuilder writer;writer["indentation"]="";{std::ofstream output{file,std::ios::app};output<<Json::writeString(writer,row)<<'\n';}
+        frame["event"]["hook_event_name"]="Stop";capture.Receive(frame,1);
+        Json::Value cursor;{std::ifstream input{root/L"cursor.json.memory.json"};input>>cursor;}VERIFY_IS_TRUE(cursor["offset"].asUInt64()==0);VERIFY_ARE_EQUAL(1u,submissions);VERIFY_ARE_EQUAL(0u,queries);
+        capture.Receive(frame,1);{std::ifstream input{root/L"cursor.json.memory.json"};input>>cursor;}
+        VERIFY_IS_TRUE(cursor["offset"].asUInt64()>0);VERIFY_ARE_EQUAL(1u,submissions);VERIFY_ARE_EQUAL(1u,queries);
+        host->Stop();
+    }
     TEST_METHOD(ModelAcknowledgementRejectsDispatcherDelayEpochChange)
     {
         std::mutex gate;
@@ -41,6 +68,21 @@ class DockMemoryHostTests
         auto other = host.Bind("project-two", agent_dock::MemoryActor::Agent).channel;
         auto organizer = host.Bind("project-one", agent_dock::MemoryActor::Organizer).channel;
         VERIFY_IS_TRUE(user && agent && other && organizer);
+        // 可信 source 必须携带读前原票；只读收据不授予重投权限，也不声称笔记已保存。
+        Json::Value sourceEvent;sourceEvent["message_id"]="fixture-native-source";sourceEvent["role"]="User";sourceEvent["text"]="Synthetic trusted source only";
+        sourceEvent["quoted_or_pasted"]=true;sourceEvent["verified_personal_preference"]=false;
+        Json::Value plain{Json::arrayValue};plain.append(sourceEvent);
+        VERIFY_IS_FALSE(host.SourceReceipts(agent,plain).ok());
+        auto capturedSource=host.Capture(organizer).ticket;VERIFY_IS_TRUE(static_cast<bool>(capturedSource));
+        Json::Value sourceBatch{Json::arrayValue},entry;entry["event"]=sourceEvent;
+        entry["source_time_ms"]=Json::UInt64{static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count())};sourceBatch.append(entry);
+        auto sourceReceipt=host.IngestVerifiedCaptured(capturedSource,sourceBatch);VERIFY_IS_TRUE(sourceReceipt.ok());
+        VERIFY_IS_TRUE(sourceReceipt.response["results"][0]["accepted"]==false);
+        VERIFY_IS_TRUE(host.SourceReceipts(organizer,plain).response["results"][0]["status"]=="Excluded");
+        VERIFY_IS_FALSE(host.IngestVerifiedCaptured(capturedSource,sourceBatch).ok());
+        auto discarded=host.Capture(organizer).ticket;VERIFY_IS_TRUE(static_cast<bool>(discarded));
+        VERIFY_IS_TRUE(host.ReleaseCapture(discarded).response["released"]==true);
+        VERIFY_IS_FALSE(host.IngestVerifiedCaptured(discarded,sourceBatch).ok());
         // 管理方法只能由本实例 User 能力调用，绝不使用真实云端或用户密钥。
         VERIFY_IS_FALSE(host.GetModelSettings(agent).ok());
         VERIFY_IS_FALSE(host.ConfigureModel(agent,"http://127.0.0.1:9/v1","fixture-model","",false).ok());

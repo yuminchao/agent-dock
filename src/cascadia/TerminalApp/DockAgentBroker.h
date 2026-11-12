@@ -18,6 +18,7 @@ namespace agent_dock
     class DockAgentBroker final
     {
     public:
+        using CaptureHandler = std::function<Json::Value(const Json::Value&, DWORD)>;
         // 创建未启动端点。 Args: 无。 Returns: 实例。 Raises: 无。
         DockAgentBroker() = default;
         // 立即撤销端点；后台状态在有界宿主调用完成后清理。 Args: 无。 Returns: 无。 Raises: 无。
@@ -28,7 +29,7 @@ namespace agent_dock
         // 后台启动并立即复制真实 RootProcessHandle()；根句柄未就绪时返回 Unavailable，调用者可有限重试。
         // Args: host: 可信宿主；workspace: 宿主工作区；root: ConPTY 根进程句柄；publicPipeName: 预生成公开定位符或空；cancellation: 发布前后共享撤销状态或空。
         // Returns: 启动结果；PipeName 仅成功后有效。 Raises: 内存分配或线程创建失败。
-        HistoryHostResult Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName = {}, std::shared_ptr<DockAgentCancellation> cancellation = {});
+        HistoryHostResult Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName = {}, std::shared_ptr<DockAgentCancellation> cancellation = {}, CaptureHandler capture = {});
         // 立即撤销端点并唤醒 I/O，后台有界清理；不终止终端根进程。
         // Args: 无。 Returns: 无。 Raises: 无。
         void Stop() noexcept;

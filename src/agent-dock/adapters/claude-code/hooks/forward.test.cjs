@@ -26,8 +26,9 @@ test('official hook forwards bounded payload without CLI identities', async () =
     }}));
     const result = await frame;
     assert.equal(await exited, 0);
-    assert.deepEqual(result, { protocol: 'agent-dock-claude-hook-v1', event: {
-      hook_event_name: 'UserPromptSubmit', prompt: fixture.prompt
+    assert.match(result.event_id, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(result, { protocol: 'agent-dock-claude-hook-v2', event_id: result.event_id, event: {
+      hook_event_name: 'UserPromptSubmit', session_id: fixture.session_id, cwd: fixture.cwd
     }});
   } finally { server.close(); }
 });
@@ -50,7 +51,7 @@ for (const [name, payload] of [
   ['nested duplicate keys', '{"hook_event_name":"UserPromptSubmit","prompt":"synthetic","extra":{"x":1,"x":2}}'],
   ['escaped duplicate keys', '{"hook_event_name":"UserPromptSubmit","prompt":"synthetic","extra":{"x":1,"\\u0078":2}}'],
   ['invalid UTF8', Buffer.concat([Buffer.from('{"hook_event_name":"UserPromptSubmit","prompt":"'), Buffer.from([0xff]), Buffer.from('"}')])],
-  ['oversize', JSON.stringify({hook_event_name: 'UserPromptSubmit', prompt: 'x'.repeat(65537)})]
+  ['oversize', JSON.stringify({hook_event_name: 'UserPromptSubmit', prompt: 'x'.repeat(1114113)})]
 ]) {
   test('rejects ' + name + ' silently', { timeout: 5000 }, async () => {
     const pipe = '\\\\.\\pipe\\agent-dock-invalid-' + process.pid + '-' + name.replace(/\W/g, '');
@@ -66,11 +67,58 @@ for (const [name, payload] of [
       child.stderr.on('data', data => stderr += data);
       const exited = new Promise(resolve => child.once('close', resolve));
       child.stdin.on('error', () => {});
-      child.stdin.end(payload);
+      let input = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+      if (input[0] === 123) input = Buffer.concat([Buffer.from('{"session_id":'+JSON.stringify(fixture.session_id)+',"cwd":'+JSON.stringify(fixture.cwd)+','),input.subarray(1)]);
+      child.stdin.end(input);
       assert.equal(await exited, 0);
       assert.equal(stdout, '');
       assert.equal(stderr, '');
       assert.equal(connections, 0);
     } finally { server.close(); }
   });
+}
+
+for (const enabled of [true,false]) {
+ test('SessionStart formal context is '+(enabled?'scoped summaries and index':'silent when disabled'),async()=>{
+  const pipe='\\\\.\\pipe\\agent-dock-opening-'+process.pid+'-'+enabled;
+  const server=net.createServer(socket=>{
+   let input='';socket.on('data',chunk=>{
+    input+=chunk.toString();if(!input.includes('\n'))return;
+    const frame=JSON.parse(input.trim());assert.equal(frame.event.hook_event_name,'SessionStart');
+    socket.end(JSON.stringify({opening:enabled?{personal_summary:'personal',project_summary:'project',notes:[{scope:'project',name:'topic.md',description:'index-only'}]}:null})+'\n');
+   });
+  });
+  await new Promise(r=>server.listen(pipe,r));
+  try {
+   const child=spawn(process.execPath,[path.join(__dirname,'forward.cjs')],{env:{...process.env,AGENT_DOCK_EVENT_PIPE:pipe},stdio:['pipe','pipe','pipe']});
+   let output='';child.stdout.on('data',c=>output+=c.toString());
+   const exit=new Promise(r=>child.once('exit',r));
+   child.stdin.end(JSON.stringify({hook_event_name:'SessionStart',session_id:fixture.session_id,cwd:fixture.cwd}));
+   assert.equal(await exit,0);
+   if(!enabled)assert.equal(output,'');
+   else {
+    const result=JSON.parse(output);assert.equal(result.hookSpecificOutput.hookEventName,'SessionStart');
+    const context=JSON.parse(result.hookSpecificOutput.additionalContext);
+    assert.equal(context.personal_summary,'personal');assert.equal(context.project_summary,'project');
+    assert.deepEqual(context.notes,[{scope:'project',name:'topic.md',description:'index-only'}]);
+   }
+  }finally{server.close();}
+ });
+}
+for (const text of ['偏好使用中文回复','项目摘要与索引']) {
+ test('SessionStart preserves split UTF8 '+text,async()=>{
+  const pipe='\\\\.\\pipe\\agent-dock-utf8-'+process.pid+'-'+Buffer.byteLength(text);
+  const server=net.createServer(socket=>{let input='';socket.on('data',chunk=>{input+=chunk.toString();if(!input.includes('\n'))return;
+   const bytes=Buffer.from(JSON.stringify({opening:{personal_summary:text,project_summary:'项目',notes:[]}})+'\n');
+   const split=bytes.indexOf(Buffer.from(text))+1;socket.write(bytes.subarray(0,split));setTimeout(()=>socket.end(bytes.subarray(split)),20);
+  });});
+  await new Promise(r=>server.listen(pipe,r));
+  try{
+   const child=spawn(process.execPath,[path.join(__dirname,'forward.cjs')],{env:{...process.env,AGENT_DOCK_EVENT_PIPE:pipe},stdio:['pipe','pipe','pipe']});
+   let output='';child.stdout.setEncoding('utf8');child.stdout.on('data',chunk=>output+=chunk);
+   const exited=new Promise(r=>child.once('exit',r));child.stdin.end(JSON.stringify({hook_event_name:'SessionStart',session_id:fixture.session_id,cwd:fixture.cwd}));
+   assert.equal(await exited,0);const result=JSON.parse(output);
+   assert.equal(JSON.parse(result.hookSpecificOutput.additionalContext).personal_summary,text);
+  }finally{server.close();}
+ });
 }

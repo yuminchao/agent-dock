@@ -85,6 +85,8 @@ namespace agent_dock
         std::mutex issuance;
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
+        CaptureHandler capture;
+        DWORD peerPid{};
         std::shared_ptr<MemoryChannel> channel;
         // 取得共享的发起门，使发布前的关闭也与 I/O 发起线性化。
         // Args: 无。 Returns: 发起互斥锁。 Raises: 无。
@@ -139,14 +141,18 @@ namespace agent_dock
                 Json::Value envelope;
                 std::string errors;
                 Json::Value response;
-                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || !Allowed(envelope)) response = Failure(Json::nullValue, "InvalidRequest");
+                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !Allowed(envelope))) response = Failure(Json::nullValue, "InvalidRequest");
                 else
                 {
                     const auto now = GetTickCount64();
                     if (now >= deadline) return;
-                    auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
-                    if (result.ok()) response = std::move(result.response);
-                    else response = Failure(envelope["id"], result.error == HistoryHostError::Busy ? "Busy" : result.error == HistoryHostError::Timeout ? "Timeout" : "Unavailable");
+                    if (capture) response = capture(envelope, peerPid);
+                    else
+                    {
+                        auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
+                        if (result.ok()) response = std::move(result.response);
+                        else response = Failure(envelope["id"], result.error == HistoryHostError::Busy ? "Busy" : result.error == HistoryHostError::Timeout ? "Timeout" : "Unavailable");
+                    }
                 }
                 if (!Active()) return;
                 Json::StreamWriterBuilder writer; writer["indentation"] = "";
@@ -200,24 +206,24 @@ namespace agent_dock
                         continue;
                     }
                     ULONG pid{};
-                    if (Active() && GetNamedPipeClientProcessId(pipe.get(), &pid) && Descendant(pid, root.get())) Serve();
+                    if (Active() && GetNamedPipeClientProcessId(pipe.get(), &pid) && Descendant(pid, root.get())) { peerPid = pid; Serve(); }
                     DisconnectNamedPipe(pipe.get());
                 }
             }
             catch (...) {}
             { std::lock_guard lock{Issuance()}; pipe.reset(); }
-            try { host->Release(channel); } catch (...) {}
+            try { if (host) host->Release(channel); } catch (...) {}
         }
     };
     DockAgentBroker::~DockAgentBroker() { Stop(); }
-    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation)
+    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation, CaptureHandler capture)
     {
         if (_state) return {HistoryHostError::Busy, {}, L"会话端点已启动"};
         auto state = std::make_shared<State>();
         state->cancellation = std::move(cancellation);
         if (state->cancellation && (!state->cancellation->event || WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)) return {HistoryHostError::Unavailable, {}, L"会话已关闭"};
         HANDLE copy{};
-        if (!host || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
+        if ((!host && !capture) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->root.reset(copy);
         if (!Created(copy)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -239,19 +245,23 @@ namespace agent_dock
         if (!state->name.starts_with(L"\\\\.\\pipe\\agent-dock-session-") || state->name.size() > 128 || state->name.find_first_of(L"/\\", 9) != std::wstring::npos) return {HistoryHostError::InvalidFrame, {}, L"端点名称无效"};
         state->pipe.reset(CreateNamedPipeW(state->name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &attributes));
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
-        auto bound = host->Bind(workspace, MemoryActor::Agent);
-        if (!bound.result.ok() || !bound.channel) return bound.result.ok() ? HistoryHostResult{HistoryHostError::Unauthorized, {}, L"绑定失败"} : bound.result;
-        if (state->cancellation && WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)
-        { host->Release(bound.channel); return {HistoryHostError::Unavailable, {}, L"会话已关闭"}; }
+        state->capture = std::move(capture);
+        if (!state->capture)
+        {
+            auto bound = host->Bind(workspace, MemoryActor::Agent);
+            if (!bound.result.ok() || !bound.channel) return bound.result.ok() ? HistoryHostResult{HistoryHostError::Unauthorized, {}, L"绑定失败"} : bound.result;
+            if (state->cancellation && WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)
+            { host->Release(bound.channel); return {HistoryHostError::Unavailable, {}, L"会话已关闭"}; }
+            state->host = std::move(host);
+            state->channel = std::move(bound.channel);
+        }
         state->beforeWriteForTest = _beforeWriteForTest;
-        state->host = std::move(host);
-        state->channel = std::move(bound.channel);
         // 分离 worker 要求代码长于 WinRT owner；显式进程期 pin，状态仍按期限回收。
         HMODULE module{};
         if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                reinterpret_cast<LPCWSTR>(&Created), &module))
         {
-            state->host->Release(state->channel);
+            if (state->host) state->host->Release(state->channel);
             return {HistoryHostError::Unavailable, {}, L"模块保活失败"};
         }
         _worker = std::thread([state] { state->Run(); });

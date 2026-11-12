@@ -92,6 +92,58 @@ namespace agent_dock
         if (result.ok() && result.response.isMember("ticket") && Valid(channel)) ticket.reset(new MemoryTicket(channel, result.response["ticket"].asString()));
         return {std::move(result), std::move(ticket)};
     }
+    HistoryHostResult DockMemoryHost::IngestVerifiedCaptured(const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& events)
+    {
+        std::unique_lock lock{_requests,std::try_to_lock};
+        if(!lock.owns_lock())return MemoryFailure(HistoryHostError::Busy);
+        if(!ticket||!ticket->_active||!Valid(ticket->_channel)||ticket->_channel->_actor!=MemoryActor::Organizer)return MemoryFailure();
+        if(!events.isArray()||events.empty()||events.size()>256)return MemoryFailure(HistoryHostError::InvalidFrame);
+        Json::Value envelope;envelope["method"]="host.ingest_verified_batch_captured";envelope["channel"]=ticket->_channel->_wire;
+        envelope["ticket"]=ticket->_wire;envelope["events"]=events;
+        auto intercepted=_capturedFaultForTest?_capturedFaultForTest(envelope):std::optional<HistoryHostResult>{};
+        auto result=intercepted?std::move(*intercepted):Sanitize(_transport.ExchangeValidated(envelope,1500,[&](const Json::Value& value){
+            if(ManagementError(value))return true;
+            if(!value.isObject()||value.size()!=1||!value["results"].isArray()||value["results"].size()!=events.size())return false;
+            for(const auto& item:value["results"])
+            {
+                const bool error=item.isObject()&&item.size()==1&&item["error"].isObject()&&item["error"].size()==2&&item["error"]["code"].isString()&&item["error"]["details"].isNull();
+                if(!error&&(!item.isObject()||item.size()!=1||!item["accepted"].isBool()))return false;
+            }
+            return true;
+        }));
+        bool busy=result.error==HistoryHostError::Busy||result.response["error"]["code"]=="Busy";
+        if(result.response["results"].isArray())for(const auto& item:result.response["results"])busy=busy||item["error"]["code"]=="Busy";
+        const bool uncertain=!result.ok()||result.response["error"]["code"]=="Forbidden";
+        if(!busy&&!uncertain)ticket->_active=false;
+        return result;
+    }
+    HistoryHostResult DockMemoryHost::ReleaseCapture(const std::shared_ptr<MemoryTicket>& ticket)
+    {
+        std::unique_lock lock{_requests,std::try_to_lock};if(!lock.owns_lock())return MemoryFailure(HistoryHostError::Busy);
+        if(!ticket||!ticket->_active||!Valid(ticket->_channel)||ticket->_channel->_actor!=MemoryActor::Organizer)return MemoryFailure();
+        Json::Value envelope;envelope["method"]="host.release_capture";envelope["channel"]=ticket->_channel->_wire;envelope["ticket"]=ticket->_wire;
+        auto result=Sanitize(_transport.ExchangeValidated(envelope,1500,[](const Json::Value& value){return ManagementResponse(value,"released");}));
+        if(result.ok()&&result.response["error"]["code"]!="Busy"&&result.response["error"]["code"]!="Forbidden")ticket->_active=false;
+        return result;
+    }
+    HistoryHostResult DockMemoryHost::SourceReceipts(const std::shared_ptr<MemoryChannel>& channel,const Json::Value& events)
+    {
+        std::unique_lock lock{_requests,std::try_to_lock};if(!lock.owns_lock())return MemoryFailure(HistoryHostError::Busy);
+        if(!Valid(channel)||channel->_actor!=MemoryActor::Organizer)return MemoryFailure();
+        if(!events.isArray()||events.empty()||events.size()>256)return MemoryFailure(HistoryHostError::InvalidFrame);
+        if(_receiptReadForTest)_receiptReadForTest();
+        Json::Value envelope;envelope["method"]="host.source_receipts";envelope["channel"]=channel->_wire;envelope["events"]=events;
+        return Sanitize(_transport.ExchangeValidated(envelope,1500,[&](const Json::Value& value){
+            if(ManagementError(value))return true;
+            if(!value.isObject()||value.size()!=1||!value["results"].isArray()||value["results"].size()!=events.size())return false;
+            for(Json::ArrayIndex i=0;i<events.size();++i)
+            {
+                const auto& item=value["results"][i];if(!item.isObject()||item.size()!=2||item["message_id"]!=events[i]["message_id"]||
+                    (item["status"]!="KnownAdmitted"&&item["status"]!="Excluded"&&item["status"]!="Unknown"))return false;
+            }
+            return true;
+        }));
+    }
     HistoryHostResult DockMemoryHost::CallCaptured(const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& request, unsigned timeoutMs)
     {
         std::unique_lock lock{_requests, std::try_to_lock};

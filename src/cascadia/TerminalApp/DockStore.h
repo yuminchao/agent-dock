@@ -55,6 +55,9 @@ namespace agent_dock
         // Args: id: 已登记会话 ID。name: 非空名称。
         // Raises: std::invalid_argument: 会话不存在或名称为空。
         void RenameSession(const std::wstring& id, const std::wstring& name);
+        // 将正式 source 身份一次绑定到固定应用会话；拒绝跨项目、客户端或重新绑定。
+        // Args: id/workspaceId/clientId: 原绑定；nativeId: 正式来源 ID。 Returns: 无。 Raises: invalid_argument 身份不符。
+        void BindNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
         // 更新会话状态，归档会话不可恢复活动状态。
         // Args: id: 已登记会话 ID。state: 合法状态。
         // Raises: std::invalid_argument: 参数无效；std::logic_error: 归档会话请求活动状态。

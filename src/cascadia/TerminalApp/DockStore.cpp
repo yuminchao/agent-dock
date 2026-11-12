@@ -108,6 +108,13 @@ void DockStore::RenameSession(const std::wstring& id, const std::wstring& name)
 // 校验状态与归档约束后更新会话，不限制其他状态转换。
 // Args: id: 已登记会话 ID。state: Starting、Running、Exited 或 Failed。
 // Raises: std::invalid_argument: 会话或状态无效；std::logic_error: 归档会话请求活动状态。
+void DockStore::BindNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId)
+{
+    auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
+    if (nativeId.empty() || nativeId.size() > 128 || session == _sessions.end() || session->workspaceId != workspaceId || session->clientId != clientId ||
+        (!session->nativeId.empty() && session->nativeId != nativeId)) throw std::invalid_argument{"Native session binding mismatch"};
+    session->nativeId = nativeId;
+}
 void DockStore::SetState(const std::wstring& id, SessionState state)
 {
     const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });

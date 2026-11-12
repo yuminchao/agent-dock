@@ -698,7 +698,14 @@ namespace winrt::TerminalApp::implementation
             co_await winrt::resume_background();
             std::shared_ptr<agent_dock::DockAgentLaunch> runtime;
             std::exception_ptr prepareError;
-            try { runtime = agent_dock::DockAgentLaunch::Prepare(client, boundWorkspace, application, directory); }
+            try
+            {
+                PWSTR profile{};
+                THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile,0,nullptr,&profile));
+                auto cleanup=wil::scope_exit([&]{CoTaskMemFree(profile);});
+                const auto checkpoint=std::filesystem::path{profile}/L".agent-dock/history/cursors"/(sessionId+L".json");
+                runtime = agent_dock::DockAgentLaunch::Prepare(client, boundWorkspace, application, directory, checkpoint);
+            }
             catch (...) { prepareError = std::current_exception(); }
             co_await winrt::resume_foreground(dispatcher);
             if (prepareError) std::rethrow_exception(prepareError);
@@ -730,7 +737,7 @@ namespace winrt::TerminalApp::implementation
                 std::unique_lock stateLock{dockStateMutex};
                 // 先固定运行时归属，保存失败继续保留草稿和真实终端。
                 auto candidate = dockLifecycle.Snapshot(*_dockStore);
-                const auto session = candidate.AddSession({sessionId, workspaceId, clientId, std::filesystem::path{client.executable}.filename().wstring(), {}, agent_dock::SessionState::Running, false});
+                const auto session = candidate.AddSession({sessionId, workspaceId, clientId, std::filesystem::path{client.executable}.filename().wstring(), runtime->nativeSessionId, agent_dock::SessionState::Running, false});
                 dockLifecycle.pending[session.id] = session;
                 dockContents[control.ContentId()] = DockContentOwner{session.id, get_abi(created), false, false};
                 dockAgentLaunches[control.ContentId()] = runtime;
@@ -738,6 +745,52 @@ namespace winrt::TerminalApp::implementation
                 try { candidate.Save(); *_dockStore = std::move(candidate); dockLifecycle.pending.clear(); }
                 catch (...) { LOG_CAUGHT_EXCEPTION(); }
             }
+            runtime->ConfigureCapture(client, boundWorkspace, sessionId, std::to_wstring(control.ContentId()), {},
+                [weak = get_weak(), dispatcher, workspaceId, clientId, sessionId, contentId = control.ContentId(),
+                 expected = std::weak_ptr<agent_dock::DockAgentLaunch>{runtime}](const std::string& nativeId) {
+                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                        [weak, workspaceId, clientId, sessionId, contentId, expected, nativeId] {
+                            const auto self = weak.get();
+                            const auto runtime = expected.lock();
+                            if (!self || !runtime) return;
+                            try
+                            {
+                                std::unique_lock lock{dockStateMutex};
+                                const auto owner = dockAgentLaunches.find(contentId);
+                                if (!self->_dockStore || owner == dockAgentLaunches.end() || owner->second != runtime) return;
+                                auto candidate = dockLifecycle.Snapshot(*self->_dockStore);
+                                candidate.BindNativeSession(sessionId, workspaceId, clientId, winrt::to_hstring(nativeId).c_str());
+                                for (const auto& session : candidate.Sessions(workspaceId))
+                                    if (session.id == sessionId) dockLifecycle.pending[session.id] = session;
+                                candidate.Save(); *self->_dockStore = std::move(candidate); dockLifecycle.pending.clear();
+                            }
+                            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+                        });
+                }, [weak = get_weak(), dispatcher, sessionId](const std::string& status) {
+                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, sessionId, status] {
+                        if (const auto self = weak.get())
+                        {
+                            std::wstring text;
+                            if (status == "OpeningAvailable") text = L"开场摘要与索引已提供";
+                            else if (status == "OpeningDisabledOrUnavailable") text = L"开场记忆未提供（开关关闭或服务不可用）";
+                            else if (status == "SourceOpened") text = L"结构化来源已绑定";
+                            else if (status == "HistorySavedQuotedUnknown") text = L"聊天已保存；引用分类未知，不作为用户事实提炼";
+                            else if (status == "HistoryDisabledQuotedUnknown") text = L"历史录制已关闭；来源的引用分类未知";
+                            else if (status == "NativeBindingMismatch") text = L"采集已拒绝：来源会话或目录不匹配";
+                            else if (status == "PriorToAttachment") text = L"未导入接入前的消息";
+                            else if (status == "MissingSourceOpening") text = L"等待客户端建立新会话来源";
+                            else if (status == "PendingIntegration") text = L"客户端结构化接线仍待验证，尚未录制聊天";
+                            else if (status == "MemoryUnavailable") text = L"记忆采集暂不可用，聊天历史独立处理";
+                            else if (status == "MemoryUnknownReceipt") text = L"记忆接收结果未知，正在核对原来源；聊天历史独立处理";
+                            else if (status == "MemoryAdmissionResolved") text = L"记忆来源资格已核对；整理结果请查看记忆页";
+                            else if (status == "HistoryRegisterFailed" || status == "HistoryWriteFailed" || status == "HistoryUnavailable") text = L"历史服务写入失败，可继续使用终端";
+                            else if (status == "TranscriptUnavailable") text = L"结构化来源文件暂不可读取，开场记忆独立提供";
+                            else if (status == "CursorCapacity") text = L"来源跟踪容量已满，采集已停止";
+                            else text = L"客户端事件格式尚未支持，未采集该消息";
+                            get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(L"会话 " + sessionId.substr(0, 8) + L"：" + text);
+                        }
+                    });
+                });
             runtime->Bind([conpty] { return conpty.RootProcessHandle(); }, winrt::to_string(workspaceId));
             _RefreshDock();
             get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Agent 已启动；记忆工具仅在真实终端身份绑定成功后可用，完整能力待验证");

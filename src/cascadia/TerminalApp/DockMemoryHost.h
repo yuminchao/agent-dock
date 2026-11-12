@@ -1,5 +1,7 @@
 #pragma once
 #include "DockHistoryHost.h"
+#include <optional>
+class DockMemoryHostTests;
 namespace agent_dock
 {
     enum class MemoryActor { User, Agent, Organizer };
@@ -51,6 +53,15 @@ namespace agent_dock
         // 为 Organizer 当前输入采集一次性票据。
         // Args: channel: Organizer 能力。 Returns: 票据或错误。 Raises: 内存分配失败。
         MemoryCaptureResult Capture(const std::shared_ptr<MemoryChannel>& channel);
+        // 提交读取前取得的原票据批次；Busy 仅允许同票同正文重试，不重新 capture。
+        // Args: ticket: Organizer 原票；events: 固定事件与可信原生 UTC 时间。Returns: 逐条收据。Raises: 内存分配失败。
+        HistoryHostResult IngestVerifiedCaptured(const std::shared_ptr<MemoryTicket>& ticket, const Json::Value& events);
+        // 放弃未消费或 Busy 票据，不授予新世代。
+        // Args: ticket: 原票。Returns: 清理结果。Raises: 内存分配失败。
+        HistoryHostResult ReleaseCapture(const std::shared_ptr<MemoryTicket>& ticket);
+        // 只读解析原稳定来源是否曾被接纳；不重新捕获或重投旧输入。
+        // Args: channel: 当前同项目 Organizer；events: 原事件。Returns: KnownAdmitted/Excluded/Unknown。Raises: 内存分配失败。
+        HistoryHostResult SourceReceipts(const std::shared_ptr<MemoryChannel>& channel,const Json::Value& events);
         // 单次提交采集输入；不得以新票重放旧输入。
         // Args: ticket: 原始票据；request: 内层 RPC；timeoutMs: 总期限。
         // Returns: 相关响应或固定错误。 Raises: 内存分配失败。
@@ -68,6 +79,9 @@ namespace agent_dock
         // 读取真实整理状态。 Args: channel: User 能力。 Returns: 状态。 Raises: 内存分配失败。
         HistoryHostResult OrganizerStatus(const std::shared_ptr<MemoryChannel>& channel);
     private:
+        friend class ::DockMemoryHostTests;
+        std::function<std::optional<HistoryHostResult>(const Json::Value&)> _capturedFaultForTest;
+        std::function<void()> _receiptReadForTest;
         // 核对本实例存活代及释放状态。 Args: channel: 能力。 Returns: 是否有效。 Raises: 无。
         bool Valid(const std::shared_ptr<MemoryChannel>& channel) const noexcept;
         // 持锁派发内层协议。 Args: channel/ticket: 能力；request: RPC；timeoutMs: 期限。

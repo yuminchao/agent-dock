@@ -6,6 +6,70 @@ using namespace agent_dock;
 class DockAdapterTests
 {
     TEST_CLASS(DockAdapterTests);
+    // 未经正式 schema 与固定 native 身份核验，不启动服务或调用记忆回调。
+    // Args: 无。 Returns: 断言结果。 Raises: 测试断言错误。
+    TEST_METHOD(StructuredCaptureRejectsIdentityOverride)
+    {
+        EventBindings binding; binding.workspaceId = "w"; binding.clientId = "c";
+        binding.sessionId = "s"; binding.paneId = "p"; binding.nativeSessionId = "native";
+        unsigned calls{};
+        DockStructuredCapture capture{binding, AgentKind::ClaudeCode, L"C:\\fixture", [&](const CapturedEvent&) { ++calls; }};
+        Json::Value frame;
+        VERIFY_ARE_EQUAL(std::string{"UnknownSchema"}, capture.Receive(frame, 1)["capture_error"].asString());
+        frame["protocol"] = "agent-dock-claude-hook-v2";
+        frame["event_id"] = "00000000-0000-4000-8000-000000000001";
+        frame["event"]["session_id"] = "other-session"; frame["event"]["cwd"] = "C:/fixture";
+        VERIFY_ARE_EQUAL(std::string{"NativeBindingMismatch"}, capture.Receive(frame, 1)["capture_error"].asString());
+        frame["event"]["session_id"] = "native"; frame["event"]["cwd"] = "C:/other-project";
+        VERIFY_ARE_EQUAL(std::string{"NativeBindingMismatch"}, capture.Receive(frame, 1)["capture_error"].asString());
+        VERIFY_ARE_EQUAL(0u, calls);
+    }
+    // 正式 session.created 只绑定当前目录及接入后的新会话，拒绝任意重绑定。
+    // Args: 无。 Returns: 断言结果。 Raises: 测试断言错误。
+    TEST_METHOD(OpenCodeSourceOpeningBindsOnce)
+    {
+        EventBindings binding; binding.workspaceId="w"; binding.clientId="c"; binding.sessionId="s"; binding.paneId="p";
+        std::string bound;
+        DockStructuredCapture capture{binding,AgentKind::OpenCode,L"C:\\fixture",{},[&](const std::string& id){bound=id;},100};
+        Json::Value frame; frame["protocol"]="agent-dock-opencode-plugin-v1";
+        frame["event_id"]="00000000-0000-4000-8000-000000000001";
+        frame["event"]["source_version"]="1.17.11"; frame["event"]["native_event"]["type"]="session.created";
+        auto& info=frame["event"]["native_event"]["properties"]["info"];
+        info["id"]="ses_fixture"; info["directory"]="C:/fixture"; info["time"]["created"]=99;
+        VERIFY_IS_TRUE(capture.Receive(frame,1)["capture_error"]=="NativeBindingMismatch"); VERIFY_IS_TRUE(bound.empty());
+        info["time"]["created"]=100;
+        VERIFY_IS_TRUE(capture.Receive(frame,1)["source_opened"]==true); VERIFY_ARE_EQUAL(std::string{"ses_fixture"},bound);
+        info["id"]="ses_other";
+        VERIFY_IS_TRUE(capture.Receive(frame,1)["capture_error"]=="NativeBindingMismatch"); VERIFY_ARE_EQUAL(std::string{"ses_fixture"},bound);
+    }
+    // 使用真实隔离 CLI 的原生消息 fixture 校验 UUID、时间与保守用户来源分类。
+    // Args: 无。 Returns: 规范化断言。 Raises: 测试断言或文件系统错误。
+    TEST_METHOD(OfficialTranscriptAndDshMessages)
+    {
+        auto root=std::filesystem::current_path();
+        while(!std::filesystem::exists(root/L"src/agent-dock/adapters/claude-code/fixtures/transcript-messages.json")&&root!=root.parent_path())root=root.parent_path();
+        Json::Value rows;{std::ifstream file{root/L"src/agent-dock/adapters/claude-code/fixtures/transcript-messages.json"};file>>rows;}
+        EventBindings binding{"w","c","s","p",rows[0]["sessionId"].asString(),"source-event","unused",1,1};
+        ClaudeCodeAdapter claude;Json::StreamWriterBuilder writer;
+        for(const auto& row:rows)
+        {
+            Json::Value wrapper;wrapper["source_version"]="2.1.283";wrapper["native_message"]=row;
+            const auto parsed=claude.ParseEvent(Json::writeString(writer,wrapper),binding);
+            VERIFY_IS_TRUE(parsed.has_value());VERIFY_IS_TRUE((*parsed)["message_id"]==row["uuid"]);VERIFY_IS_TRUE((*parsed)["quoted_or_pasted"]==true);
+            VERIFY_IS_TRUE((*parsed)["occurred_at_ms"].asInt64()>1);VERIFY_IS_TRUE((*parsed)["role"]==row["type"]);
+            wrapper["native_message"]["sessionId"]="other";VERIFY_IS_FALSE(claude.ParseEvent(Json::writeString(writer,wrapper),binding).has_value());
+        }
+        Json::Value frames;{std::ifstream file{root/L"src/agent-dock/adapters/dsh/fixtures/official-tui-source.json"};file>>frames;}
+        DshAdapter dsh;binding.nativeSessionId=frames[0]["event"]["session"]["id"].asString();
+        for(const auto index:{1u,3u,5u})
+        {
+            binding.eventId=frames[index]["event_id"].asString();
+            const auto parsed=dsh.ParseEvent(Json::writeString(writer,frames[index]["event"]),binding);
+            VERIFY_IS_TRUE(parsed.has_value());VERIFY_IS_TRUE((*parsed)["role"]==(index==1?"user":index==3?"assistant":"tool"));
+            VERIFY_IS_TRUE((*parsed)["quoted_or_pasted"]==true);VERIFY_IS_TRUE((*parsed)["is_final"]==true);
+        }
+        VERIFY_IS_FALSE(dsh.ParseEvent(Json::writeString(writer,frames[2]["event"]),binding).has_value());
+    }
     // 验证生产启动器的 CRT 参数往返及四种正式配置入口，均为合成路径。
     // Args: 无。 Returns: 断言结果。 Raises: 测试断言或文件系统错误。
     TEST_METHOD(ProductionLaunchConfiguration)

@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "DockAdapters/DockAdapterRegistry.h"
 #include "DockAgentBroker.h"
+#include "DockStructuredCapture.h"
 #include "DockServiceHosts.h"
 #include <fstream>
 #include <functional>
@@ -12,8 +13,16 @@ namespace agent_dock
     // 单个终端内容的配置、真实根句柄和端点；不持有页面或 XAML 对象。
     class DockAgentLaunch final : public std::enable_shared_from_this<DockAgentLaunch>
     {
-        std::filesystem::path _directory;
-        std::wstring _pipe;
+        std::filesystem::path _directory, _cursorFile;
+        std::wstring _pipe, _capturePipe;
+        int64_t _preparedAtMs{};
+        std::shared_ptr<DockAgentBroker> _captureBroker;
+        std::shared_ptr<DockStructuredCapture> _capture;
+        std::function<void(const CapturedEvent&)> _memoryCapture;
+        std::shared_ptr<DockMemoryHost> _organizerHost;
+        std::shared_ptr<MemoryChannel> _organizerChannel;
+        std::shared_ptr<MemoryChannel> _openingChannel;
+        std::function<Json::Value()> _openingRead;
         std::mutex _gate;
         friend class ::DockAgentBrokerTests;
         std::shared_ptr<DockAgentBroker> _broker;
@@ -21,6 +30,7 @@ namespace agent_dock
         std::function<void()> _afterStartForTest;
         std::atomic<bool> _closed{};
     public:
+        std::wstring nativeSessionId;
         LaunchSpec launch;
         std::wstring commandline;
         std::atomic<bool> ready{};
@@ -75,24 +85,70 @@ namespace agent_dock
         // Args: client/workspace: 已验证绑定；application: 应用目录；directory: 本会话专属新目录。
         // Returns: 生命周期控制器。 Raises: 路径、配置写入或适配错误。
         static std::shared_ptr<DockAgentLaunch> Prepare(const Client& client, const Workspace& workspace,
-            const std::filesystem::path& application, const std::filesystem::path& directory)
+            const std::filesystem::path& application, const std::filesystem::path& directory, const std::filesystem::path& captureCheckpoint = {})
         {
             auto self = std::make_shared<DockAgentLaunch>();
+            self->_preparedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
             self->launch = DockAdapterRegistry{}.Get(client.kind).BuildLaunch(client, workspace, {});
             self->_pipe = DockAgentBroker::NewPipeName();
+            self->_capturePipe = DockAgentBroker::NewPipeName();
             if (self->_pipe.empty() || !std::filesystem::create_directory(directory)) throw std::runtime_error{"Session directory unavailable"};
             self->_directory = directory;
+            self->_cursorFile = captureCheckpoint.empty() ? directory / L"transcript-cursor.json" : captureCheckpoint;
             Protect(directory);
             const auto config = directory / L"mcp.json";
             const auto bridge = application / L"agent-dock-mcp.exe";
-            const auto value = Config(client.kind, bridge.wstring(), self->_pipe, GetCurrentProcessId());
+            auto value = Config(client.kind, bridge.wstring(), self->_pipe, GetCurrentProcessId());
+            if (client.kind == AgentKind::OpenCode)
+            {
+                const auto plugin = application / L"adapters/opencode/plugin.mjs";
+                auto path = plugin.generic_wstring();
+                const auto uri = winrt::Windows::Foundation::Uri{L"file:///" + path};
+                value["plugin"] = Json::Value{Json::arrayValue};
+                value["plugin"].append(winrt::to_string(uri.AbsoluteUri()));
+            }
+            if(client.kind==AgentKind::Dsh)
+            {
+                const auto plugin=application/L"adapters/dsh/source-plugin.mjs";
+                if(std::filesystem::is_regular_file(plugin))
+                {
+                    const auto uri=winrt::Windows::Foundation::Uri{L"file:///"+plugin.generic_wstring()};
+                    Json::Value row,patch;row["id"]="agent-dock-dsh-source";row["name"]=winrt::to_string(uri.AbsoluteUri());row["config"]["opening"]=true;
+                    patch["insert"]=Json::Value{Json::arrayValue};patch["insert"].append(row);value.append(patch);
+                }
+            }
             Json::StreamWriterBuilder writer; writer["indentation"] = "";
             const auto json = Json::writeString(writer, value);
             Write(config, json);
             const auto dshMerge = application / L"adapters/dsh/runtime-merge.mjs";
             const bool mergeAvailable = client.kind == AgentKind::Dsh && std::filesystem::is_regular_file(dshMerge);
             auto& args = self->launch.args;
-            if (client.kind == AgentKind::ClaudeCode) args = {L"--mcp-config", config.wstring()};
+            if (client.kind == AgentKind::ClaudeCode)
+            {
+                self->nativeSessionId = self->_capturePipe.substr(self->_capturePipe.size() - 36);
+                auto plugin = application / L"adapters/claude-code";
+                if (std::filesystem::is_regular_file(plugin / L"hooks/forward.cjs"))
+                {
+                    // 会话私有副本使用 exec-form 绝对路径；不依赖 CLI 启动的 Shell 是否保留 Node PATH。
+                    wchar_t node[32768]{};
+                    const auto length = SearchPathW(nullptr, L"node.exe", nullptr, ARRAYSIZE(node), node, nullptr);
+                    if (!length || length >= ARRAYSIZE(node)) throw std::runtime_error{"Capture requires Node executable"};
+                    const auto privatePlugin = directory / L"capture-plugin";
+                    std::filesystem::copy(plugin, privatePlugin, std::filesystem::copy_options::recursive);
+                    Json::Value hook, row, hooks;
+                    hook["type"] = "command"; hook["command"] = winrt::to_string(node);
+                    hook["args"] = Json::Value{Json::arrayValue}; hook["args"].append("${CLAUDE_PLUGIN_ROOT}/hooks/forward.cjs");
+                    hook["timeout"] = 3;
+                    row["hooks"] = Json::Value{Json::arrayValue}; row["hooks"].append(hook);
+                    hooks["hooks"]["UserPromptSubmit"] = Json::Value{Json::arrayValue}; hooks["hooks"]["UserPromptSubmit"].append(row);
+                    hook["timeout"] = 8; row["hooks"][0] = hook;
+                    hooks["hooks"]["SessionStart"] = Json::Value{Json::arrayValue}; hooks["hooks"]["SessionStart"].append(row);
+                    for(const auto* event : {"Stop","PostToolUse","SessionEnd"}) { hooks["hooks"][event]=Json::Value{Json::arrayValue};hooks["hooks"][event].append(row); }
+                    Write(privatePlugin / L"hooks/hooks.json", Json::writeString(writer, hooks));
+                    plugin = privatePlugin;
+                }
+                args = {L"--mcp-config", config.wstring(), L"--plugin-dir", plugin.wstring(), L"--session-id", self->nativeSessionId};
+            }
             else if (client.kind == AgentKind::Dsh && mergeAvailable) args = {L"--config", config.wstring()};
             else if (client.kind == AgentKind::Codex)
             {
@@ -123,7 +179,20 @@ namespace agent_dock
             }
             // PowerShell 只承载每子进程环境和 .NET CreateProcess，参数由 CRT 编码；不通过脚本 eval 执行用户文本。
             std::wstring script = L"$ErrorActionPreference='Stop'\r\n";
-            if (client.kind == AgentKind::OpenCode) script += L"$env:OPENCODE_CONFIG=" + Ps(config.wstring()) + L"\r\n";
+            if (client.kind == AgentKind::ClaudeCode || client.kind == AgentKind::OpenCode || client.kind == AgentKind::Dsh) script += L"$env:AGENT_DOCK_EVENT_PIPE=" + Ps(self->_capturePipe) + L"\r\n";
+            if (client.kind == AgentKind::OpenCode)
+            {
+                const auto helper = application / L"adapters/opencode/prepare-config.mjs";
+                if (std::filesystem::is_regular_file(helper))
+                {
+                    wchar_t node[32768]{};
+                    const auto length = SearchPathW(nullptr, L"node.exe", nullptr, ARRAYSIZE(node), node, nullptr);
+                    if (!length || length >= ARRAYSIZE(node)) throw std::runtime_error{"Capture requires Node executable"};
+                    script += L"$env:OPENCODE_CONFIG_CONTENT=(& " + Ps(node) + L" " + Ps(helper.wstring()) + L" " + Ps(config.wstring()) +
+                        L")\r\nif ($LASTEXITCODE -ne 0) { throw 'AgentDockConfigMergeFailed' }\r\n";
+                }
+                else script += L"$env:OPENCODE_CONFIG=" + Ps(config.wstring()) + L"\r\n";
+            }
             if (mergeAvailable)
                 script += L"$env:NODE_OPTIONS=($env:NODE_OPTIONS + ' --import=' + ([System.Uri]::new(" + Ps(dshMerge.wstring()) + L")).AbsoluteUri).Trim()\r\n";
             script += L"$p=New-Object System.Diagnostics.ProcessStartInfo\r\n$p.UseShellExecute=$false\r\n$p.FileName=" + Ps(executable) +
@@ -134,6 +203,28 @@ namespace agent_dock
             self->commandline = Quote((std::filesystem::path{system} / L"WindowsPowerShell/v1.0/powershell.exe").wstring()) +
                 L" -NoLogo -NoProfile -ExecutionPolicy Bypass -File " + Quote((directory / L"launch.ps1").wstring());
             return self;
+        }
+        // 在终端创建后、根绑定前固定 pane 与应用身份；只允许宿主调用。
+        // Args: client/workspace/session/pane: 当前窗口已创建对象；memory: 可信回调。
+        // Returns: 无。 Raises: 内存分配失败。
+        void ConfigureCapture(const Client& client, const Workspace& workspace, const std::wstring& session,
+                              const std::wstring& pane, std::function<void(const CapturedEvent&)> memory = {},
+                              std::function<void(const std::string&)> nativeSession = {},
+                              std::function<void(const std::string&)> status = {},
+                              std::function<HistoryHostResult(const std::string&,Json::Value)> history = {})
+        {
+            if (client.kind != AgentKind::ClaudeCode && client.kind != AgentKind::OpenCode && client.kind != AgentKind::Dsh) return;
+            _memoryCapture = std::move(memory);
+            EventBindings binding;
+            binding.workspaceId = winrt::to_string(workspace.id); binding.clientId = winrt::to_string(client.id);
+            binding.sessionId = winrt::to_string(session); binding.paneId = winrt::to_string(pane);
+            binding.nativeSessionId = winrt::to_string(nativeSessionId);
+            _capture = std::make_shared<DockStructuredCapture>(std::move(binding), client.kind, workspace.path, [weak = weak_from_this()](const CapturedEvent& event) {
+                if (auto self = weak.lock()) if (self->_memoryCapture) self->_memoryCapture(event);
+            }, std::move(nativeSession), _preparedAtMs, [weak = weak_from_this()] {
+                if (auto self = weak.lock()) if (self->_openingRead) return self->_openingRead();
+                return Json::Value{};
+            }, std::move(status), _cursorFile, std::move(history));
         }
         // 后台有限等待真实 ConPTY 根句柄；成功后保持端点到明确关闭或根退出。
         // Args: root: 仅返回捕获 Connection 的 RootProcessHandle；workspace: 固定可信项目。
@@ -157,9 +248,9 @@ namespace agent_dock
                     }
                     if (!process || self->_closed) return;
                     auto& service = DockServiceHosts::Shared();
-                    { std::lock_guard lock{service.gate}; if (!service.Ensure().ok()) return; }
+                    { std::lock_guard lock{service.gate}; service.Ensure(); }
                     self->StartBroker(service.host, workspace, process.get());
-                    while (!self->_closed && WaitForSingleObject(process.get(), 100) == WAIT_TIMEOUT) {}
+                    while (!self->_closed && WaitForSingleObject(process.get(), 250) == WAIT_TIMEOUT) { if(self->_capture)self->_capture->Poll(); }
                     self->Stop();
                     std::error_code error; std::filesystem::remove_all(self->_directory, error);
                 }
@@ -170,10 +261,27 @@ namespace agent_dock
         void Stop() noexcept
         {
             _closed = true;
+            if(_capture)_capture->Stop();
             { std::lock_guard lock{_cancellation->issuance}; if (_cancellation->event) SetEvent(_cancellation->event.get()); }
-            std::shared_ptr<DockAgentBroker> broker;
-            { std::lock_guard lock{_gate}; broker = std::move(_broker); ready = false; }
+            std::shared_ptr<DockAgentBroker> broker, captureBroker;
+            std::shared_ptr<DockMemoryHost> organizerHost;
+            std::shared_ptr<MemoryChannel> organizerChannel, openingChannel;
+            { std::lock_guard lock{_gate}; broker = std::move(_broker); captureBroker = std::move(_captureBroker);
+              organizerHost = std::move(_organizerHost); organizerChannel = std::move(_organizerChannel); openingChannel = std::move(_openingChannel); ready = false; }
             if (broker) broker->Stop();
+            if (captureBroker) captureBroker->Stop();
+            if (organizerHost && openingChannel)
+            {
+                try { std::thread([host = organizerHost, channel = std::move(openingChannel)] {
+                    try { host->Release(channel); } catch (...) {}
+                }).detach(); } catch (...) {}
+            }
+            if (organizerHost && organizerChannel)
+            {
+                try { std::thread([host = std::move(organizerHost), channel = std::move(organizerChannel)] {
+                    try { host->Release(channel); } catch (...) {}
+                }).detach(); } catch (...) {}
+            }
         }
     private:
         // 在后台建立候选端点；服务 RPC 不持有 UI 关闭门，迟到结果不得发布。
@@ -188,6 +296,40 @@ namespace agent_dock
             { std::lock_guard lock{_gate};
               if (!_closed && result.ok()) { _broker = candidate; ready = true; published = true; } }
             if (!published) candidate->Stop();
+            if (_capture && !_closed)
+            {
+                _capture->UseRoot(GetProcessId(root));
+                auto receiver = std::make_shared<DockAgentBroker>();
+                const auto opening = host->Bind(workspace, MemoryActor::Agent);
+                bool openingPublished{};
+                if (opening.result.ok() && opening.channel)
+                {
+                    std::lock_guard lock{_gate};
+                    if (!_closed) { _organizerHost = host; _openingChannel = opening.channel; openingPublished = true; }
+                }
+                if (!openingPublished && opening.channel) host->Release(opening.channel);
+                if (openingPublished) _openingRead = [host, channel = opening.channel] {
+                    Json::Value request;
+                    request["id"] = "source-opening"; request["method"] = "memory.opening"; request["params"] = Json::Value{Json::objectValue};
+                    const auto result = host->Call(channel, request, 1500);
+                    return result.ok() && result.response.isMember("result") ? result.response["result"] : Json::Value{};
+                };
+                const auto organizer = host->Bind(workspace, MemoryActor::Organizer);
+                bool organizerPublished{};
+                if (organizer.result.ok() && organizer.channel)
+                {
+                    std::lock_guard lock{_gate};
+                    if (!_closed) { _organizerHost = host; _organizerChannel = organizer.channel; organizerPublished = true; }
+                }
+                if (!organizerPublished && organizer.channel) host->Release(organizer.channel);
+                if(organizerPublished)_capture->UseMemory(host,organizer.channel);
+                const auto capture = _capture;
+                const auto received = receiver->Start({}, workspace, root, _capturePipe, _cancellation,
+                    [capture](const Json::Value& frame, DWORD pid) { return capture->Receive(frame, pid); });
+                std::lock_guard lock{_gate};
+                if (!_closed && received.ok()) _captureBroker = receiver;
+                else receiver->Stop();
+            }
         }
         // 以当前用户的受保护继承 DACL 限制会话目录，避免个人层的字面量凭据向其他账户泄露。
         // Args: directory: 刚创建且应用拥有的目录。 Returns: 无。 Raises: Windows 安全 API 错误。
