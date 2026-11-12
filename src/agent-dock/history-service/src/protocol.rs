@@ -59,6 +59,8 @@ fn default_session_limit() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterParams {
+    #[serde(default)]
+    pub client_version: String,
     pub workspace_id: String,
     pub workspace_name: String,
     pub client_id: String,
@@ -198,6 +200,9 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ErrorResponse> {
     }))
     .map_err(|_| invalid(id.clone()))?;
     let valid = match &method {
+        Method::Register(p) | Method::EnsureRegistered(p) => {
+            crate::store::valid_client_version(&p.client_version)
+        }
         Method::ListSessions(p) => (1..=100).contains(&p.limit),
         Method::Search(p) => {
             (1..=100).contains(&p.limit)

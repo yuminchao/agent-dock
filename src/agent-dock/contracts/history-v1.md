@@ -10,7 +10,7 @@
 
 | method | params（未注明可选的均必填） |
 | --- | --- |
-| register | workspace_id、workspace_name、client_id、agent_kind、session_id、session_name、native_session_id：字符串 |
+| register | workspace_id、workspace_name、client_id、agent_kind、session_id、session_name、native_session_id：字符串；可选 client_version（缺省空字符串） |
 | ingest | event：完整 HistoryEvent 对象，字段类型与公开 Rust 模型一致 |
 | messages / delete_session | session_id：字符串 |
 | search | query：最多256 Unicode字符；offset：u32；limit：1—100；可选 workspace_id/client_id/session_id/role：字符串；可选 from_ms/to_ms：i64，前者不能大于后者 |
@@ -84,3 +84,14 @@ schema v3 兼容 v1/v2，保留消息行号、ctime/mtime、事件、索引及�
 查询累计预算与最终响应预算超限统一为新增错误码 `ResultTooLarge`、固定中文“响应超限，请分页或缩小查询范围”。保留1MiB预算，查询失败不删除已有历史。之前把该情况归为 InvalidParams 的说明由此替代。
 
 匿名 stdin、恰好32字节后关闭是启动宿主契约；服务实际仅检验 PIPE 类型并读满前32字节，不验证匿名性或第33字节/EOF。测试公开管道名使用独立 CSPRNG 随机数，禁止从 bootstrap 推导名称。
+
+
+## 会话客户端版本快照（schema v4）
+
+`register` 与 `ensure_registered` 接受可选 `client_version`，最多 256 个 UTF-8 字节、禁止 NUL；非法输入返回 InvalidParams。旧宿主省略字段时视为空，不伪造 CLI 版本。Rust 旧 `History::register` 保持兼容，新 `register_with_version` 尾部参数接收版本。
+
+`history_sessions.client_version` 为非空 TEXT，默认空，数据库 CHECK 同时约束文本类型、字节上限与 NUL。它表示宿主最近一次在该应用会话真实启动/恢复时探测并登记的 CLI 版本。同一个应用会话恢复到新版本会更新快照，空输入不会擦除已有值。宿主必须从真实 probe 结果取值，不能使用事件辅助程序常量或不可信正文提供版本。身份作用域和已有 native_session_id 必须验证通过才可更新；ensure_registered 保留用户友好名称。
+
+`list_sessions` 的每个 SessionSummary 增加 `client_version` 字符串供界面展示。该字段不是每条消息产生时的版本溯源，旧消息没有逐条版本记录；不得把当前快照解释为全部旧消息的产生版本。
+
+schema v4 在单一事务内从 v3 增加列与推进 user_version；兼容 v1/v2 原有迁移。已有会话默认空，保留消息主键、正文、事件 payload_hash、ctime/mtime、来源引用和捕获代数；升级不重算事件摘要。已有生命周期约束不变，新登记显式写入 UTC 毫秒，更新不改 ctime。未知未来版本及不符合版本字段约束的弱结构拒绝打开，迁移失败回滚。

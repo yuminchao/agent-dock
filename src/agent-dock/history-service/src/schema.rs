@@ -1,6 +1,6 @@
 use rusqlite::Connection;
 
-/// 迁移至版本二的独立历史表和身份约束。
+/// 迁移独立历史表、身份约束与版本四会话启动快照。
 ///
 /// Args:
 ///     connection: 已开启外键的连接。
@@ -10,11 +10,14 @@ use rusqlite::Connection;
 ///     rusqlite::Error: 版本不支持或事务失败。
 pub fn migrate(connection: &mut Connection) -> rusqlite::Result<()> {
     let version: i64 = connection.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version > 3 {
+    if version > 4 {
         return Err(rusqlite::Error::InvalidQuery);
     }
+    if version == 4 {
+        return validate_version_snapshot(connection);
+    }
     if version == 3 {
-        return Ok(());
+        return migrate_version_snapshot(connection);
     }
     // SQLite 重建父表时必须在事务外关闭外键，事务内完成重建并核对全部外键。
     connection.pragma_update(None, "foreign_keys", "OFF")?;
@@ -109,5 +112,55 @@ PRAGMA user_version=3;")?;
     if violations != 0 {
         return Err(rusqlite::Error::InvalidQuery);
     }
+    add_version_snapshot(&transaction)?;
     transaction.commit()
+}
+
+/// 验证版本字段的存储契约，拒绝仅伪造版本号的弱结构。
+/// Args: connection: 待验证连接。Returns: 结构验证结果。Raises: SQLite结构不符合契约。
+fn validate_version_snapshot(connection: &Connection) -> rusqlite::Result<()> {
+    let valid: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM pragma_table_info('history_sessions') WHERE name='client_version' AND type='TEXT' AND \"notnull\"=1 AND dflt_value=char(39)||char(39))", [], |r|r.get(0))?;
+    if !valid {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    let sql: String = connection.query_row(
+        "SELECT sql FROM sqlite_master WHERE type='table' AND name='history_sessions'",
+        [],
+        |r| r.get(0),
+    )?;
+    let compact: String = sql
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase();
+    for constraint in [
+        "typeof(client_version)='text'",
+        "length(cast(client_versionasblob))<=256",
+        "instr(client_version,char(0))=0",
+    ] {
+        if !compact.contains(constraint) {
+            return Err(rusqlite::Error::InvalidQuery);
+        }
+    }
+    connection.prepare("SELECT capture_generation,client_version FROM history_sessions LIMIT 0")?;
+    Ok(())
+}
+/// 在同一事务内增加会话快照并推进版本，任何失败均回滚。
+/// Args: connection: 现有版本三数据库。Returns: 迁移结果。Raises: 结构或事务错误。
+fn migrate_version_snapshot(connection: &mut Connection) -> rusqlite::Result<()> {
+    let tx = connection.transaction()?;
+    tx.prepare("SELECT id,client_id,workspace_id,name,native_session_id,isvalid,ctime,mtime,capture_generation FROM history_sessions LIMIT 0")?;
+    add_version_snapshot(&tx)?;
+    let violations: i64 =
+        tx.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| {
+            r.get(0)
+        })?;
+    if violations != 0 {
+        return Err(rusqlite::Error::InvalidQuery);
+    }
+    tx.commit()
+}
+fn add_version_snapshot(connection: &Connection) -> rusqlite::Result<()> {
+    connection.execute_batch("ALTER TABLE history_sessions ADD COLUMN client_version TEXT NOT NULL DEFAULT '' CHECK(typeof(client_version)='text' AND length(CAST(client_version AS BLOB))<=256 AND instr(client_version,char(0))=0); PRAGMA user_version=4;")?;
+    validate_version_snapshot(connection)
 }

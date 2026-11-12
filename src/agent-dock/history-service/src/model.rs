@@ -126,6 +126,7 @@ impl Default for ListSessionsRequest {
 /// 登记名称快照及有效消息聚合；不包含正文或文件路径。
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionSummary {
+    pub client_version: String,
     pub id: String,
     pub workspace_id: String,
     pub workspace_name: String,

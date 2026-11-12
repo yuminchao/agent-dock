@@ -162,7 +162,7 @@ fn blocks_limits_hidden_ancestors_and_v2_migration() {
     assert!(h.context(1, 51, 0).is_err());
     drop(h);
     let c = rusqlite::Connection::open(&path).unwrap();
-    c.execute_batch("DROP TABLE history_tombstones; ALTER TABLE history_sessions DROP COLUMN capture_generation; PRAGMA user_version=2;").unwrap();
+    c.execute_batch("ALTER TABLE history_sessions DROP COLUMN client_version; DROP TABLE history_tombstones; ALTER TABLE history_sessions DROP COLUMN capture_generation; PRAGMA user_version=2;").unwrap();
     drop(c);
     let h = History::open(&path).unwrap();
     assert_eq!(h.capture_generation("s").unwrap(), 0);

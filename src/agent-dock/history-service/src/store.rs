@@ -15,6 +15,9 @@ fn now() -> i64 {
 fn nonempty(value: &str) -> bool {
     !value.trim().is_empty()
 }
+pub(crate) fn valid_client_version(value: &str) -> bool {
+    value.len() <= 256 && !value.contains('\0')
+}
 impl History {
     /// 来源只确保登记存在，不以过期 source 名称覆盖用户已保存的名称。
     /// Args: p: 宿主实际身份及新记录默认名称。Returns: 已验证绑定。Raises: 身份或存储错误。
@@ -38,7 +41,7 @@ impl History {
                 |row| row.get(0),
             )
             .optional()?;
-        self.register(
+        self.register_with_version(
             &p.workspace_id,
             workspace_name.as_deref().unwrap_or(&p.workspace_name),
             &p.client_id,
@@ -46,6 +49,7 @@ impl History {
             &p.session_id,
             session_name.as_deref().unwrap_or(&p.session_name),
             &p.native_session_id,
+            &p.client_version,
         )
     }
     /// 打开并迁移历史数据库。
@@ -85,6 +89,41 @@ impl History {
         session_name: &str,
         native_session_id: &str,
     ) -> Result<(), HistoryError> {
+        self.register_with_version(
+            workspace_id,
+            workspace_name,
+            client_id,
+            agent_kind,
+            session_id,
+            session_name,
+            native_session_id,
+            "",
+        )
+    }
+    /// 原子登记会话最近一次启动时探测到的真实客户端版本快照。
+    /// Args:
+    ///     workspace_id, workspace_name, client_id, agent_kind: 宿主验证的作用域与默认名称。
+    ///     session_id, session_name, native_session_id: 应用会话与真实来源身份。
+    ///     client_version: 最多256个UTF-8字节且不含NUL；空值保留已有快照。
+    /// Returns:
+    ///     登记结果；已有消息不补写版本或重算事件摘要。
+    /// Raises:
+    ///     HistoryError: 输入无效、身份冲突或存储失败。
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_with_version(
+        &mut self,
+        workspace_id: &str,
+        workspace_name: &str,
+        client_id: &str,
+        agent_kind: &str,
+        session_id: &str,
+        session_name: &str,
+        native_session_id: &str,
+        client_version: &str,
+    ) -> Result<(), HistoryError> {
+        if !valid_client_version(client_version) {
+            return Err(HistoryError::InvalidEvent);
+        }
         if ![
             workspace_id,
             workspace_name,
@@ -131,7 +170,7 @@ impl History {
         }
         tx.execute("INSERT INTO history_workspaces(id,name,ctime,mtime) VALUES(?1,?2,?3,?3) ON CONFLICT(id) DO UPDATE SET name=excluded.name,mtime=max(history_workspaces.mtime+1,excluded.mtime)", params![workspace_id,workspace_name,timestamp])?;
         tx.execute("INSERT INTO history_clients(id,workspace_id,agent_kind,ctime,mtime) VALUES(?1,?2,?3,?4,?4) ON CONFLICT(id) DO NOTHING", params![client_id,workspace_id,agent_kind,timestamp])?;
-        tx.execute("INSERT INTO history_sessions(id,workspace_id,client_id,name,native_session_id,ctime,mtime) VALUES(?1,?2,?3,?4,?5,?6,?6) ON CONFLICT(id) DO UPDATE SET name=excluded.name,native_session_id=coalesce(history_sessions.native_session_id,excluded.native_session_id),mtime=max(history_sessions.mtime+1,excluded.mtime)", params![session_id,workspace_id,client_id,session_name,if native_session_id.is_empty(){None}else{Some(native_session_id)},timestamp])?;
+        tx.execute("INSERT INTO history_sessions(id,workspace_id,client_id,name,native_session_id,ctime,mtime,client_version) VALUES(?1,?2,?3,?4,?5,?6,?6,?7) ON CONFLICT(id) DO UPDATE SET name=excluded.name,client_version=CASE WHEN excluded.client_version='' THEN history_sessions.client_version ELSE excluded.client_version END,native_session_id=coalesce(history_sessions.native_session_id,excluded.native_session_id),mtime=max(history_sessions.mtime+1,excluded.mtime)", params![session_id,workspace_id,client_id,session_name,if native_session_id.is_empty(){None}else{Some(native_session_id)},timestamp,client_version])?;
         tx.commit()?;
         Ok(())
     }

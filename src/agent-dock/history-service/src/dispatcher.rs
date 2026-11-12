@@ -186,7 +186,7 @@ impl Dispatcher {
             }
             Method::Register(p) => {
                 self.history
-                    .register(
+                    .register_with_version(
                         &p.workspace_id,
                         &p.workspace_name,
                         &p.client_id,
@@ -194,6 +194,7 @@ impl Dispatcher {
                         &p.session_id,
                         &p.session_name,
                         &p.native_session_id,
+                        &p.client_version,
                     )
                     .map_err(history_error)?;
                 json!({"registered":true})

@@ -275,7 +275,7 @@ fn version_one_upgrade_preserves_messages_events_and_foreign_keys() {
             "CHECK(length(text)>0 OR json_array_length(content_blocks)>0)",
             "CHECK(length(text)>0)",
         );
-    c.execute_batch(&format!("PRAGMA foreign_keys=OFF; BEGIN; {legacy}; INSERT INTO history_messages_legacy SELECT * FROM history_messages; DROP TABLE history_messages; ALTER TABLE history_messages_legacy RENAME TO history_messages; PRAGMA user_version=1; COMMIT;")).unwrap();
+    c.execute_batch(&format!("ALTER TABLE history_sessions DROP COLUMN client_version; PRAGMA foreign_keys=OFF; BEGIN; {legacy}; INSERT INTO history_messages_legacy SELECT * FROM history_messages; DROP TABLE history_messages; ALTER TABLE history_messages_legacy RENAME TO history_messages; PRAGMA user_version=1; COMMIT;")).unwrap();
     let before: (i64, i64) = c
         .query_row("SELECT ctime,mtime FROM history_messages", [], |r| {
             Ok((r.get(0)?, r.get(1)?))
@@ -294,7 +294,7 @@ fn version_one_upgrade_preserves_messages_events_and_foreign_keys() {
     assert_eq!(
         c.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
             .unwrap(),
-        3
+        4
     );
     assert_eq!(
         c.query_row(
