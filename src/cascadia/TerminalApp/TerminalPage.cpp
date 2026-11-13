@@ -17,6 +17,7 @@
 #include "App.h"
 #include "DebugTapConnection.h"
 #include "DockSidebar.h"
+#include "DockAgentLaunch.h"
 #include "MarkdownPaneContent.h"
 #include "Remoting.h"
 #include "ScratchpadContent.h"
@@ -1709,7 +1710,8 @@ namespace winrt::TerminalApp::implementation
             // To facilitate restarting defterm connections: grab the original
             // commandline out of the connection and shove that back into the
             // settings.
-            if (const auto& conpty{ connection.try_as<TerminalConnection::ConptyConnection>() })
+            const auto managed=agent_dock::DockManagedContents::Get(control.ContentId());
+            if (const auto& conpty{ connection.try_as<TerminalConnection::ConptyConnection>() }; conpty&&(!managed||!managed->retired))
             {
                 controlSettings.DefaultSettings()->Commandline(conpty.Commandline());
             }
@@ -2702,6 +2704,7 @@ namespace winrt::TerminalApp::implementation
         pane->WalkTree([&](auto p) {
             if (const auto& control{ p->GetTerminalControl() })
             {
+                agent_dock::DockManagedContents::SuspendPendingOnDetach(control.ContentId());
                 _manager.Detach(control);
             }
         });
@@ -3884,9 +3887,13 @@ namespace winrt::TerminalApp::implementation
             const auto& profile = _settings.GetProfileForArgs(newTerminalArgs);
             const auto control = _AttachControlToContent(newTerminalArgs.ContentId());
             auto paneContent{ winrt::make<TerminalPaneContent>(profile, _terminalSettingsCache, control) };
+            if(agent_dock::DockManagedContents::ContinueOnAttach(control.ContentId()))
+                _DockSchedulePendingLayout(paneContent.GetNewTerminalArgs(BuildStartupKind::Persist).as<NewTerminalArgs>(),control,profile);
             return std::make_shared<Pane>(paneContent);
         }
 
+        const bool managedRestore=newTerminalArgs&&!newTerminalArgs.DockRestoreDescriptor().empty();
+        if(managedRestore){newTerminalArgs.Elevate(false);existingConnection=Microsoft::Terminal::TerminalConnection::EchoConnection{};}
         Settings::TerminalSettingsCreateResult controlSettings{ nullptr };
         Profile profile{ nullptr };
 
@@ -3912,7 +3919,7 @@ namespace winrt::TerminalApp::implementation
         }
 
         // Try to handle auto-elevation
-        if (_maybeElevate(newTerminalArgs, controlSettings, profile))
+        if (!managedRestore && _maybeElevate(newTerminalArgs, controlSettings, profile))
         {
             return nullptr;
         }
@@ -3940,7 +3947,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
 
-        const auto control = _CreateNewControlAndContent(controlSettings, connection);
+        auto control = _CreateNewControlAndContent(controlSettings, connection);
 
         if (hasSessionId)
         {
@@ -3953,8 +3960,13 @@ namespace winrt::TerminalApp::implementation
             control.RestoreFromPath(path);
         }
 
-        auto paneContent{ winrt::make<TerminalPaneContent>(profile, _terminalSettingsCache, control) };
+        if(managedRestore)
+        {
+            agent_dock::DockManagedContents::SetPending(control.ContentId(),std::wstring{newTerminalArgs.DockRestoreDescriptor()},newTerminalArgs.SessionId());
+            _DockSchedulePendingLayout(newTerminalArgs,control,profile);
+        }
 
+        auto paneContent{ winrt::make<TerminalPaneContent>(profile, _terminalSettingsCache, control) };
         auto resultPane = std::make_shared<Pane>(paneContent);
 
         if (debugConnection) // this will only be set if global debugging is on and tap is active
@@ -4083,6 +4095,11 @@ namespace winrt::TerminalApp::implementation
         // the TermControl.RestartTerminalRequested event doesn't actually pass
         // any args upwards itself. If we ever change this, make sure you check
         // for nulls
+        if(paneContent)
+        {
+            const auto marker=agent_dock::DockManagedContents::Get(paneContent.GetTermControl().ContentId());
+            if(marker&&!marker->retired){_DockRestartManaged(paneContent);return;}
+        }
         if (const auto& connection{ _duplicateConnectionForRestart(paneContent) })
         {
             // Reset the terminal's VT state before attaching the new connection.
@@ -5077,12 +5094,19 @@ namespace winrt::TerminalApp::implementation
         if (const auto coreState{ sender.try_as<winrt::Microsoft::Terminal::Control::ICoreState>() })
         {
             const auto newConnectionState = coreState.ConnectionState();
+            const auto managedGeneration=agent_dock::DockManagedContents::Get(contentId);
             const auto weak = get_weak();
             co_await wil::resume_foreground(Dispatcher());
             const auto strong = weak.get();
             if (!strong)
             {
                 co_return;
+            }
+            // 旧连接的晚回调不能覆盖关闭、重启或重新绑定后的新代次。
+            if(managedGeneration)
+            {
+                const auto current=agent_dock::DockManagedContents::Get(contentId);
+                if(!current||current->generation!=managedGeneration->generation||current->retired!=managedGeneration->retired)co_return;
             }
 
             _DockContentState(contentId, newConnectionState >= ConnectionState::Closed);

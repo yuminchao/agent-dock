@@ -1,5 +1,6 @@
 #pragma once
 #include "DockAdapter.h"
+#include "../DockCapturedEvent.h"
 namespace agent_dock
 {
     // 只处理固定官方版本的 assembled message，chunk 等待完整原生消息身份，不制造伪消息。
@@ -51,5 +52,35 @@ namespace agent_dock
         result["role"]=role; result["text"]=text; result["content_blocks"]=message["content"]; result["operation"]="snapshot";
         result["is_final"]=true; result["quoted_or_pasted"]=true;
         return result;
+    }
+
+    // 将正式完整消息封装为宿主可信采集事件；流分片与工具调用等待 assembled 消息。
+    // Args: input: 已授权读取的原始事件；binding: 宿主身份；peerPid: 内核对端；capturedAtMs: 宿主时间。
+    // Returns: 零或一个完整消息，保留原生 source/seq/time 证据。Raises: 内存分配失败。
+    inline std::vector<CapturedEvent> ParseDshCapturedSource(const Json::Value& input, const EventBindings& binding, DWORD peerPid, int64_t capturedAtMs)
+    {
+        if (!input.isObject() || !input["native_event"].isObject() || !input["native_event"]["seq"].isUInt64()) return {};
+        const auto& native = input["native_event"];
+        const auto sourceId = "dsh:" + binding.nativeSessionId + ":" + std::to_string(native["seq"].asUInt64());
+        if (binding.eventId != sourceId) return {};
+        Json::StreamWriterBuilder writer; writer["indentation"] = "";
+        auto history = ParseDshSource(Json::writeString(writer, input), binding);
+        if (!history) return {};
+        CapturedEvent result;
+        result.historyEvent = std::move(*history);
+        result.sourceProtocol = "agent-dock-dsh-plugin-v1";
+        result.nativeEventName = native["type"].asString();
+        result.nativeMessageId = result.historyEvent["message_id"].asString();
+        // 官方事件以 seq 标识，未提供 UUID；空 nativeEventId 避免伪造原生身份。
+        result.nativeSessionId = binding.nativeSessionId;
+        result.sourceEventId = sourceId;
+        result.peerPid = peerPid;
+        result.capturedAtMs = capturedAtMs;
+        result.sourceEvidence["native_seq"] = native["seq"];
+        result.sourceEvidence["native_time"] = native["time"];
+        const auto& message = result.nativeEventName == "user/message" ? native["data"] : native["data"]["message"];
+        result.sourceEvidence["native_source"] = message["source"];
+        result.sourceEvidence["source_revision"] = input["source_revision"];
+        return { std::move(result) };
     }
 }

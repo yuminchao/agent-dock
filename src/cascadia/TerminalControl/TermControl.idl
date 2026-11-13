@@ -101,6 +101,8 @@ namespace Microsoft.Terminal.Control
         Windows.UI.Xaml.Controls.MenuFlyout QuickFixMenu { get; };
 
         event Windows.Foundation.TypedEventHandler<TermControl, Windows.UI.Xaml.RoutedEventArgs> Initialized;
+        Boolean InitialConnectionReady { get; };
+        event Windows.Foundation.TypedEventHandler<TermControl, Windows.UI.Xaml.RoutedEventArgs> InitialConnectionReadyChanged;
         // This is an event handler forwarder for the underlying connection.
         // We expose this and ConnectionState here so that it might eventually be data bound.
         event Windows.Foundation.TypedEventHandler<Object, IInspectable> ConnectionStateChanged;

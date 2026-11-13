@@ -8,6 +8,7 @@
 #include "TerminalPage.g.h"
 #include "Tab.h"
 #include "DockStore.h"
+#include "DockLayoutRestore.h"
 #include "AppKeyBindings.h"
 #include "AppCommandlineArgs.h"
 #include "RenameWindowRequestedArgs.g.h"
@@ -326,9 +327,27 @@ namespace winrt::TerminalApp::implementation
         // 选择配置并为当前项目打开原生终端。Returns: 异步完成，取消无变更。
         safe_void_coroutine _DockNewTerminal();
         // 为登记客户端验证路径并创建新会话。
-        // Args: clientId: 当前项目中的客户端标识。
+        // Args: clientId: 当前项目中的客户端标识；resumeSessionId: 精确的既有会话或空。
         // Returns: 异步完成；失败仅显示状态。
-        safe_void_coroutine _DockNewAgentSession(std::wstring clientId);
+        safe_void_coroutine _DockNewAgentSession(std::wstring clientId, std::wstring resumeSessionId = {});
+        // 重建布局中的托管进程。Args: snapshot: 登记快照；serialized: 描述；contentId/generation: 真实内容代次。Returns: 新运行时绑定。Raises: 登记或 Prepare 错误。
+        static std::shared_ptr<agent_dock::DockLayoutLaunch> _DockPrepareLayout(const std::shared_ptr<agent_dock::DockStore>& snapshot, const std::wstring& serialized, uint64_t contentId, uint64_t generation);
+        // 重启托管内容，停止旧来源后仅允许本内容的新代次替换。
+        // Args: content: 真实目标。Returns: 无。Raises: 错误显示在界面。
+        void _DockRestartManaged(const TerminalApp::TerminalPaneContent& content);
+        // 等待真实初始阶段，再为尚未绑定的占位内容接续准备。
+        // Args: args/control/profile: 原生参数及目标。Returns: 无。Raises: XAML 订阅错误。
+        void _DockSchedulePendingLayout(const Microsoft::Terminal::Settings::Model::NewTerminalArgs& args, const Microsoft::Terminal::Control::TermControl& control, const Microsoft::Terminal::Settings::Model::Profile& profile);
+        // 后台准备后回 UI 核对原连接与代次，保持原 pane 位置。
+        // Args: args/control/profile: 原生重放参数及目标。Returns: 异步完成。Raises: 错误显示在原位置。
+        safe_void_coroutine _DockRestoreLayoutAsync(Microsoft::Terminal::Settings::Model::NewTerminalArgs args, Microsoft::Terminal::Control::TermControl control, Microsoft::Terminal::Settings::Model::Profile profile);
+        // 绑定已创建内容，不改变 pane 树。Args: launch: 新运行时；control: 内容。Returns: 无。Raises: 绑定错误。
+        void _DockBindLayout(const std::shared_ptr<agent_dock::DockLayoutLaunch>& launch, const Microsoft::Terminal::Control::TermControl& control);
+        // 共用源配置。Args: runtime/client/workspace/sessionId/sessionDisplayName/control: 已验证绑定。Returns: 无。Raises: 配置错误。
+        void _DockConfigureAgentCapture(const std::shared_ptr<agent_dock::DockAgentLaunch>& runtime, const agent_dock::Client& client,
+            const agent_dock::Workspace& boundWorkspace, const std::wstring& sessionId, const std::wstring& sessionDisplayName,
+            const Microsoft::Terminal::Control::TermControl& control);
+
         // 初始化持久化侧栏。Raises: XAML 控件访问失败。
         void _InitializeDock();
         // 刷新项目列表及当前选择。

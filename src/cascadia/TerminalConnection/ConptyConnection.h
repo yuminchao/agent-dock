@@ -6,15 +6,18 @@
 #include "ConptyConnection.g.h"
 #include "BaseTerminalConnection.h"
 #include "ITerminalHandoff.h"
+#include "../inc/ConptyWriteCompletion.h"
 
 #include <til/env.h>
 #include <til/ticket_lock.h>
 
 namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
 {
-    struct ConptyConnection : ConptyConnectionT<ConptyConnection>, BaseTerminalConnection<ConptyConnection>
+    struct ConptyConnection : ConptyConnectionT<ConptyConnection, ::IConptyWriteCompletion>, BaseTerminalConnection<ConptyConnection>
     {
         explicit ConptyConnection();
+        // 成员销毁前取消并排空仍绑定的写入观察器。Args: 无。Returns: 无。Raises: 无。
+        ~ConptyConnection();
         void Initialize(const Windows::Foundation::Collections::ValueSet& settings);
         void InitializeFromHandoff(HANDLE* in, HANDLE* out, HANDLE signal, HANDLE reference, HANDLE server, HANDLE client, const TERMINAL_STARTUP_INFO* startupInfo);
 
@@ -22,6 +25,9 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
 
         void Start();
         void WriteInput(const winrt::array_view<const char16_t> buffer);
+        // 尝试输入一次并返回传输凭据；跟踪失败不授权调用方重发。
+        // Args: text/length: 临时输入；receipt: 结果输出。Returns: 跟踪 HRESULT。Raises: 无。
+        HRESULT STDMETHODCALLTYPE WriteInputWithReceipt(const WCHAR* text, UINT32 length, ::IConptyWriteReceipt** receipt) noexcept override;
         void Resize(uint32_t rows, uint32_t columns);
         void ResetSize();
         void Close() noexcept;
@@ -55,6 +61,12 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         til::event<TerminalOutputHandler> TerminalOutput;
 
     private:
+        // 尝试原输入一次；跟踪失败不阻断输入，也不授权重发。
+        // Args: buffer 原输入，receipt 可选凭据输出。Returns: 跟踪状态。Raises: 原写入异常。
+        HRESULT _WriteInput(const winrt::array_view<const char16_t> buffer, ::IConptyWriteReceipt** receipt);
+        // 取消并 drain 原 pending 写，锁外注销完成回调。
+        // Args: 无。Returns: 无。Raises: 无。
+        void _CloseWriteTracking() noexcept;
         static void closePseudoConsoleAsync(HPCON hPC) noexcept;
         static HRESULT NewHandoff(HANDLE* in, HANDLE* out, HANDLE signal, HANDLE reference, HANDLE server, HANDLE client, const TERMINAL_STARTUP_INFO* startupInfo) noexcept;
         static winrt::hstring _commandlineFromProcess(HANDLE process);
@@ -87,6 +99,10 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         OVERLAPPED _writeOverlapped{};
         std::string _writeBuffer;
         bool _writePending = false;
+        GUID _writeInstance{};
+        UINT64 _writeSequence{};
+        std::atomic<bool> _writeClosing{ false };
+        std::unique_ptr<conpty::WriteTracker<til::ticket_lock>> _writeTracker;
 
         DWORD _flags{ 0 };
 

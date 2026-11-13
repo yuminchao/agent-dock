@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 #pragma once
+#include "InitialConnectionState.h"
 
 #include "SearchBoxControl.h"
 #include "TermControl.g.h"
@@ -217,6 +218,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         til::typed_event<> ReadOnlyChanged;
         til::typed_event<IInspectable, IInspectable> FocusFollowMouseRequested;
         til::typed_event<Control::TermControl, Windows::UI::Xaml::RoutedEventArgs> Initialized;
+        // 初始缓冲恢复及原连接 Start 阶段已完成，不表示连接启动成功。
+        // Args: 无。Returns: 完成状态。Raises: 无。
+        bool InitialConnectionReady() const;
+        til::typed_event<Control::TermControl, Windows::UI::Xaml::RoutedEventArgs> InitialConnectionReadyChanged;
+        safe_void_coroutine _forwardInitialConnectionReady(Windows::UI::Core::CoreDispatcher dispatcher);
         til::typed_event<> WarningBell;
         til::typed_event<IInspectable, Control::KeySentEventArgs> KeySent;
         til::typed_event<IInspectable, Control::CharSentEventArgs> CharSent;
@@ -460,6 +466,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             til::event_revoker TabColorChanged;
             til::event_revoker TaskbarProgressChanged;
             til::event_revoker ConnectionStateChanged;
+            til::event_revoker InitialConnectionReadyChanged;
             til::event_revoker ShowWindowChanged;
             til::event_revoker CloseTerminalRequested;
             til::event_revoker CompletionsChanged;

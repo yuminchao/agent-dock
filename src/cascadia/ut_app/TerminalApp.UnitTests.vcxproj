@@ -104,6 +104,12 @@
     <ClCompile Include="DockClientProbeTests.cpp" />
     <ClCompile Include="DockAdapterTests.cpp" />
     <ClCompile Include="DockNativeTranscriptTests.cpp" />
+    <ClCompile Include="DockCodexSourceTests.cpp" />
+    <ClCompile Include="DockCodexMemoryToolsTests.cpp" />
+    <ClCompile Include="DockClaudeConptyTests.cpp" />
+    <ClCompile Include="DockOpenCodeCaptureTests.cpp" />
+    <ClCompile Include="DockDshCaptureTests.cpp" />
+    <ClCompile Include="DockSnapshotAdmissionTests.cpp" />
     <ClCompile Include="DockProcessRunnerTests.cpp" />
     <ClCompile Include="DockMemoryDraftTests.cpp" />
     <ClCompile Include="DockMemoryHostTests.cpp" />
@@ -111,5 +117,9 @@
     <ClCompile Include="DockHistoryHostTests.cpp" />
     <ClCompile Include="DockHistoryQueryTests.cpp" />
     <ClCompile Include="DockStoreTests.cpp" />
+    <ClCompile Include="DockLayoutRestoreTests.cpp" />
+    <ClCompile Include="ConptyWriteCompletionTests.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
   </ItemGroup>
 </Project>

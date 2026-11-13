@@ -8,6 +8,7 @@
 #include "../TerminalSettingsModel/resource.h"
 #include "JsonTestClass.h"
 #include "TestUtils.h"
+#include "../TerminalSettingsModel/ActionArgs.h"
 
 using namespace Microsoft::Console;
 using namespace WEX::Logging;
@@ -40,6 +41,25 @@ namespace SettingsModelUnitTests
         TEST_METHOD(Profile);
         TEST_METHOD(ColorScheme);
         TEST_METHOD(Actions);
+        // 真实原生参数 JSON/Copy 保留独立托管描述、缓冲身份和普通命令。
+        // Args: 无。Returns: 往返断言。Raises: 测试失败。
+        TEST_METHOD(ManagedLayoutArgsRoundtrip)
+        {
+            namespace Impl=winrt::Microsoft::Terminal::Settings::Model::implementation;
+            const auto input=VerifyParseSucceeded(R"({"commandline":"ssh host -p 2222","startingDirectory":"C:/fixture","tabTitle":"custom","sessionId":"{01234567-89ab-cdef-0123-456789abcdef}","__dockRestore":"stable descriptor"})");
+            const auto args=Impl::NewTerminalArgs::FromJson(input);
+            const auto copy=winrt::get_self<Impl::NewTerminalArgs>(args)->Copy();
+            const auto output=Impl::NewTerminalArgs::ToJson(copy);
+            VERIFY_ARE_EQUAL(input["commandline"].asString(),output["commandline"].asString());
+            VERIFY_ARE_EQUAL(input["startingDirectory"].asString(),output["startingDirectory"].asString());
+            VERIFY_ARE_EQUAL(input["tabTitle"].asString(),output["tabTitle"].asString());
+            VERIFY_ARE_EQUAL(input["sessionId"].asString(),output["sessionId"].asString());
+            VERIFY_ARE_EQUAL(input["__dockRestore"].asString(),output["__dockRestore"].asString());
+            const auto ordinary=VerifyParseSucceeded(R"({"commandline":"ssh host -p 2222","startingDirectory":"C:/fixture"})");
+            const auto ordinaryOutput=Impl::NewTerminalArgs::ToJson(Impl::NewTerminalArgs::FromJson(ordinary));
+            VERIFY_ARE_EQUAL(ordinary["commandline"].asString(),ordinaryOutput["commandline"].asString());
+        }
+
         TEST_METHOD(CascadiaSettings);
         TEST_METHOD(LegacyFontSettings);
 

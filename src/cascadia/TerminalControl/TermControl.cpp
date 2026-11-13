@@ -299,6 +299,8 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         InitializeComponent();
 
         _core = _interactivity->Core();
+        _revokers.InitialConnectionReadyChanged=_core->InitialConnectionReadyChanged(winrt::auto_revoke,[weak=get_weak(),dispatcher=Dispatcher()](auto&&,auto&&){if(auto self=weak.get())self->_forwardInitialConnectionReady(dispatcher);});
+        _core->AttachInitialConnectionDispatcher(Windows::System::DispatcherQueue::GetForCurrentThread());
 
         // If high contrast mode was changed, update the appearance appropriately.
         _core->SetHighContrastMode(_GetAccessibilitySettings().HighContrast());
@@ -1401,6 +1403,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             }
             else
             {
+                auto stageCompleted=wil::scope_exit([&]{_core->CompleteInitialConnection();});
                 _core->Connection().Start();
             }
         }
@@ -1430,42 +1433,18 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         return true;
     }
 
+    bool TermControl::InitialConnectionReady() const { return _core->InitialConnectionReady(); }
+
+    safe_void_coroutine TermControl::_forwardInitialConnectionReady(Windows::UI::Core::CoreDispatcher dispatcher)
+    {
+        const auto weak=get_weak();co_await wil::resume_foreground(dispatcher);
+        if(const auto self=weak.get();self&&!self->_IsClosing()&&!self->_detached)self->InitialConnectionReadyChanged.raise(*self,nullptr);
+    }
+
     safe_void_coroutine TermControl::_restoreInBackground()
     {
-        const auto path = std::exchange(_restorePath, {});
-        const auto weakSelf = get_weak();
-        winrt::apartment_context uiThread;
-
-        try
-        {
-            co_await winrt::resume_background();
-
-            const auto self = weakSelf.get();
-            if (!self)
-            {
-                co_return;
-            }
-
-            _core->RestoreFromPath(path.c_str());
-        }
-        CATCH_LOG();
-
-        try
-        {
-            co_await uiThread;
-
-            const auto self = weakSelf.get();
-            if (!self)
-            {
-                co_return;
-            }
-
-            if (const auto connection = _core->Connection())
-            {
-                connection.Start();
-            }
-        }
-        CATCH_LOG();
+        _core->RestoreInitialConnection(std::wstring{std::exchange(_restorePath,{})});
+        co_return;
     }
 
     void TermControl::_CharacterHandler(const winrt::Windows::Foundation::IInspectable& /*sender*/,

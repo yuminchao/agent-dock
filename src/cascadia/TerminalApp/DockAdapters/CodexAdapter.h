@@ -7,6 +7,14 @@ namespace agent_dock
     public:
         // 创建固定客户端适配器。Args: 无。 Returns: 新对象。 Raises: 无。
         CodexAdapter() : NativeDockAdapter{AgentKind::Codex} {}
+        // 固定版本正常信任流程下的开场和精确恢复已经真实 ConPTY 验证。
+        // Args: 无。Returns: 已验证分项，其他能力仍待验证。Raises: 分配错误。
+        Capabilities GetCapabilities() const override
+        {
+            auto result=NativeDockAdapter::GetCapabilities();result.opening=true;result.resume=true;
+            result.unavailableReason=L"开场需在 Codex 原生界面批准自有只读 hook；恢复需已有验证来源，恢复不会自动更新开场记忆。工具与完整流式仍待验证";
+            return result;
+        }
         // 规范化固定版本正式记录，身份、顺序和时钟由已授权宿主绑定。
         // Args: json: 官方记录包装；binding: 宿主绑定。Returns: 保守引用消息或空。Raises: 内存分配失败。
         std::optional<Json::Value> ParseEvent(std::string_view json, const EventBindings& binding) const override

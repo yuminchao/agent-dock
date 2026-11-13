@@ -8,6 +8,7 @@
 #include <memory>
 #include <stdexcept>
 #include <iterator>
+#include <functional>
 namespace agent_dock
 {
     // 只读取官方 hook 明确公开的单个文件，不枚举任何客户端目录。
@@ -86,18 +87,47 @@ namespace agent_dock
             if (!MoveFileExW(pending.c_str(), _checkpoint.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) throw std::runtime_error{"CursorUnavailable"};
         }
     public:
+        struct KnownSource { std::filesystem::path path; std::string identity; };
+        // 仅从宿主既有 checkpoint 取得精确来源；不恢复旧 offset、不枚举客户端目录。
+        // Args: checkpoint: 宿主会话文件；native: 显式恢复身份。Returns: 既有路径和文件身份。Raises: 非链接/范围/格式错误。
+        static KnownSource ReadKnownSource(const std::filesystem::path& checkpoint,const std::string& native)
+        {
+            const auto opened=Open(checkpoint,false);
+            if(opened.size==0||opened.size>65536)throw std::runtime_error{"ResumeSourceUnavailable"};
+            std::string bytes(static_cast<size_t>(opened.size),'\0');DWORD count{};
+            if(!ReadFile(opened.file.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&count,nullptr)||count!=bytes.size()||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),nullptr,0))throw std::runtime_error{"ResumeSourceUnavailable"};
+            Json::CharReaderBuilder builder;builder["rejectDupKeys"]=true;builder["failIfExtra"]=true;builder["allowComments"]=false;
+            std::unique_ptr<Json::CharReader> reader{builder.newCharReader()};Json::Value value;std::string errors;
+            if(!reader->parse(bytes.data(),bytes.data()+bytes.size(),&value,&errors)||!value.isObject()||value.size()!=5||value["native_session_id"]!=native||
+                !value["source_path"].isString()||!value["file_identity"].isString()||value["file_identity"].asString().empty()||!value["offset"].isUInt64()||!value["skip_partial"].isBool())throw std::runtime_error{"ResumeSourceUnavailable"};
+            return {std::filesystem::path{winrt::to_hstring(value["source_path"].asString()).c_str()},value["file_identity"].asString()};
+        }
+        // 只探测已公开单文件的首条元数据，仍使用相同的非链接打开规则。
+        // Args: path: 正式绝对路径。Returns: 严格 JSON 首记录。Raises: 路径/格式错误。
+        static Json::Value FirstRecord(const std::filesystem::path& path,const std::function<void(const Json::Value&)>& validated={})
+        {
+            if(!path.is_absolute()||path.native().find(L'\0')!=std::wstring::npos||path.extension()!=L".jsonl"||path.lexically_normal()!=path)throw std::runtime_error{"TranscriptBindingMismatch"};
+            const auto opened=Open(path,false);std::string bytes;
+            while(bytes.size()<1048576){char byte{};DWORD count{};if(!ReadFile(opened.file.get(),&byte,1,&count,nullptr)||count!=1)throw std::runtime_error{"SourceMetadataUnavailable"};if(byte=='\n')break;bytes.push_back(byte);}
+            const auto newline=bytes.size();if(newline==1048576||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(newline),nullptr,0))throw std::runtime_error{"SourceMetadataUnavailable"};
+            Json::CharReaderBuilder builder;builder["rejectDupKeys"]=true;builder["failIfExtra"]=true;builder["allowComments"]=false;
+            std::unique_ptr<Json::CharReader> reader{builder.newCharReader()};Json::Value value;std::string errors;
+            if(!reader->parse(bytes.data(),bytes.data()+newline,&value,&errors)||!value.isObject())throw std::runtime_error{"SourceMetadataUnavailable"};
+            if(validated)validated(value);return value;
+        }
         struct Record { Json::Value value; uint64_t begin{}, end{}; bool valid{}; };
         explicit DockNativeTranscript(std::filesystem::path checkpoint) : _checkpoint(std::move(checkpoint)) {}
         // 对接入时明确公开的文件建立 EOF 基线；恢复同样不导入接入前内容。
         // Args: path: 官方 transcript_path；native: 已绑定原生会话。 Returns: 无。 Raises: 身份、链接或 cursor 错误。
-        void Attach(const std::filesystem::path& path, const std::string& native)
+        void Attach(const std::filesystem::path& path, const std::string& native,bool freshVerified=false,const std::string& expectedIdentity={})
         {
             if (!path.is_absolute() || path.native().find(L'\0')!=std::wstring::npos || path.extension() != L".jsonl" || native.empty() ||
                 !path.stem().wstring().ends_with(winrt::to_hstring(native).c_str()) || path.lexically_normal() != path)
                 throw std::runtime_error{"TranscriptBindingMismatch"};
             if (!_path.empty()) { if (_path != path || _native != native) throw std::runtime_error{"TranscriptBindingMismatch"}; return; }
             const auto opened = Open(path, true);
-            _path = path; _native = native; _identity = opened.identity; _offset = opened.size;
+            if(!expectedIdentity.empty()&&opened.identity!=expectedIdentity)throw std::runtime_error{"ResumeSourceIdentityMismatch"};
+            _path = path; _native = native; _identity = opened.identity; _offset = freshVerified?0:opened.size;
             _skipPartial = false;
             if (opened.file && _offset)
             {

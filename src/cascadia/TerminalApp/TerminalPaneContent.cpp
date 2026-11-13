@@ -71,6 +71,7 @@ namespace winrt::TerminalApp::implementation
         // This is to prevent reentrancy issues, pointless callbacks, etc.
         _removeControlEvents();
 
+        agent_dock::DockManagedContents::Erase(_control.ContentId());
         _control.Close();
     }
 
@@ -124,6 +125,9 @@ namespace winrt::TerminalApp::implementation
         // It probably is once again possible, but Dustin doesn't know how to undo
         // the damage done in the ControlSettings migration.
 
+        const auto managed = agent_dock::DockManagedContents::Get(_control.ContentId());
+        if (managed && !managed->retired) args.DockRestoreDescriptor(managed->descriptor);
+        if (managed && managed->retired) args.Commandline(L"");
         switch (kind)
         {
         case BuildStartupKind::Content:
@@ -135,8 +139,14 @@ namespace winrt::TerminalApp::implementation
             break;
         case BuildStartupKind::Persist:
         {
+            // 仅真实托管内容保存稳定语义；普通 profile/SSH 命令保持原样。
+            if (managed)
+            {
+                // 已退役输出恢复为基础 profile，仍恢复其原缓冲，绝不重关联旧来源。
+                args.Commandline(L"");
+            }
             const auto connection = _control.Connection();
-            const auto id = connection ? connection.SessionId() : winrt::guid{};
+            const auto id = agent_dock::DockManagedContents::BufferSessionId(_control.ContentId(),connection ? connection.SessionId() : winrt::guid{});
             if (id != winrt::guid{})
             {
                 args.SessionId(id);

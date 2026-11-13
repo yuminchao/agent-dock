@@ -12,6 +12,7 @@
 #include <shlobj.h>
 #include <mutex>
 #include <map>
+#include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 
 namespace winrt::TerminalApp::implementation
 {
@@ -30,6 +31,8 @@ namespace winrt::TerminalApp::implementation
         std::mutex dockDragMutex;
         std::map<uint64_t, DockDragTicket> dockDragTickets;
         std::map<uint64_t, std::shared_ptr<agent_dock::DockAgentLaunch>> dockAgentLaunches;
+        std::map<std::wstring,std::pair<uint64_t,uint64_t>> dockLayoutPreparing;
+        std::map<std::wstring,std::wstring> dockLayoutAliases;
     }
     // 加载用户登记并连接弱引用事件；加载错误仅显示，不保存覆盖原文件。
     // Raises: XAML 初始化错误。
@@ -222,7 +225,7 @@ namespace winrt::TerminalApp::implementation
             const auto workspace = candidate.AddWorkspace(path, name);
             candidate.Save();
             *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
             _dockActiveWorkspace = workspace.id;
             stateLock.unlock();
             _RefreshDock();
@@ -279,7 +282,7 @@ namespace winrt::TerminalApp::implementation
                 if (!sessionId.empty() && session.id != sessionId) continue;
                 if (!sessionId.empty() && session.archived) co_return;
                 sessionExists = true;
-                if (session.state == agent_dock::SessionState::Running || session.state == agent_dock::SessionState::Starting || dockLifecycle.pending.contains(session.id)) busy = true;
+                if (session.state == agent_dock::SessionState::Running || session.state == agent_dock::SessionState::Starting || dockLifecycle.HasPending(session.id)) busy = true;
                 for (const auto& [id, owner] : dockContents)
                     if (owner.session == session.id && (owner.tab || owner.transferring) && !owner.closing) busy = true;
             }
@@ -302,7 +305,7 @@ namespace winrt::TerminalApp::implementation
             }
             candidate.Save();
             *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
             lock.unlock();
             if (remove && sessionId.empty() && _dockActiveWorkspace == workspaceId) _dockActiveWorkspace.clear();
             _RefreshDock();
@@ -388,10 +391,12 @@ namespace winrt::TerminalApp::implementation
     Windows::UI::Xaml::Controls::MenuFlyout TerminalPage::_DockMetadataMenu(std::wstring workspaceId, std::wstring sessionId)
     {
         Windows::UI::Xaml::Controls::MenuFlyout menu;
+        bool activeSession=false;
+        if(_dockStore)for(const auto& session:_DockSnapshot()->Sessions(workspaceId))if(session.id==sessionId)activeSession=session.state==agent_dock::SessionState::Running||session.state==agent_dock::SessionState::Starting;
         for (const auto& binding : _dockTabs)
         {
             uint32_t index{};
-            if (binding.first != sessionId || !_tabs.IndexOf(binding.second, index)) continue;
+            if (!activeSession || binding.first != sessionId || !_tabs.IndexOf(binding.second, index)) continue;
             Windows::UI::Xaml::Controls::MenuFlyoutItem end;
             end.Text(L"结束此会话…");
             end.Click([weak = get_weak(), sessionId](auto&&, auto&&) {
@@ -407,6 +412,21 @@ namespace winrt::TerminalApp::implementation
             menu.Items().Append(native);
             return menu;
         }
+        if (!sessionId.empty() && _dockStore)
+            for (const auto& session : _DockSnapshot()->Sessions(workspaceId))
+                if (session.id == sessionId && !session.archived && !session.nativeId.empty() &&
+                    session.state != agent_dock::SessionState::Running && session.state != agent_dock::SessionState::Starting)
+                {
+                    Windows::UI::Xaml::Controls::MenuFlyoutItem resume;
+                    resume.Text(L"恢复原生会话");
+                    resume.Click([weak = get_weak(), workspaceId, sessionId, clientId = session.clientId](auto&&, auto&&) {
+                        if (const auto self = weak.get()) {
+                            if (self->_dockActiveWorkspace == workspaceId) self->_DockNewAgentSession(clientId, sessionId);
+                        }
+                    });
+                    menu.Items().Append(resume);
+                    break;
+                }
         for (const bool remove : { false, true })
         {
             Windows::UI::Xaml::Controls::MenuFlyoutItem action;
@@ -500,7 +520,7 @@ namespace winrt::TerminalApp::implementation
             candidate.AddClient({ {}, workspaceId, result.executable, {}, request.kind });
             candidate.Save();
             *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
             stateLock.unlock();
             _RefreshDock();
         }
@@ -603,7 +623,7 @@ namespace winrt::TerminalApp::implementation
                 const auto session = candidate.AddSession({ {}, workspaceId, {}, std::wstring{ profiles.GetAt(index).Name() }, {}, agent_dock::SessionState::Running, false });
                 candidate.Save();
                 *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
                 _dockTabs.emplace_back(session.id, created);
                 stateLock.unlock();
                 _RefreshDock();
@@ -622,7 +642,7 @@ namespace winrt::TerminalApp::implementation
     // Args: clientId: 当前项目中登记的客户端标识。
     // Returns: 异步完成；检测或保存失败显示中文提示。
     // Raises: 无；异常转换为侧栏状态。
-    safe_void_coroutine TerminalPage::_DockNewAgentSession(std::wstring clientId)
+    safe_void_coroutine TerminalPage::_DockNewAgentSession(std::wstring clientId, std::wstring resumeSessionId)
     {
         const auto lifetime = get_strong();
         const auto dispatcher = Dispatcher();
@@ -630,9 +650,9 @@ namespace winrt::TerminalApp::implementation
         const auto workspaceId = _dockActiveWorkspace;
         try
         {
-            std::wstring workspacePath;
+            std::wstring workspacePath,workspaceName;
             for (const auto& workspace : _DockSnapshot()->Workspaces())
-                if (workspace.id == workspaceId) workspacePath = workspace.path;
+                if (workspace.id == workspaceId) {workspacePath = workspace.path;workspaceName=workspace.name;}
             if (workspacePath.empty()) co_return;
             agent_dock::Client client;
             bool found = false;
@@ -643,6 +663,36 @@ namespace winrt::TerminalApp::implementation
             {
                 get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Pi 已暂缓支持，已有登记和会话记录保留");
                 co_return;
+            }
+            std::optional<agent_dock::Session> resumedSession;
+            std::optional<agent_dock::DockLifecycle::ResumeReservation> resumeReservation;
+            bool resumedLive=false;
+            auto restoreReservation=wil::scope_exit([&]{
+                if(!resumeReservation||resumedLive||!_dockStore)return;
+                try{std::unique_lock stateLock{dockStateMutex};auto candidate=dockLifecycle.Snapshot(*_dockStore);
+                    if(dockLifecycle.CancelResume(candidate,*resumeReservation)){
+                        for(const auto& session:candidate.Sessions(workspaceId))if(session.id==resumeSessionId)dockLifecycle.StagePending(*_dockStore,session);
+                        candidate.Save();*_dockStore=std::move(candidate);dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
+                    }
+                }catch(...){LOG_CAUGHT_EXCEPTION();}
+                _QueueDockRefresh();
+            });
+            if (!resumeSessionId.empty())
+            {
+                for (const auto& session : _DockSnapshot()->Sessions(workspaceId))
+                    if (session.id == resumeSessionId && session.clientId == clientId && !session.archived && !session.nativeId.empty() &&
+                        session.state != agent_dock::SessionState::Running && session.state != agent_dock::SessionState::Starting) resumedSession = session;
+                if (!resumedSession) co_return;
+                // 预留包含运行时代次；旧输出解除 Agent 归属，继续保留为普通终端。
+                std::unique_lock stateLock{dockStateMutex};
+                auto candidate=dockLifecycle.Snapshot(*_dockStore);resumeReservation=dockLifecycle.BeginResume(candidate,*resumedSession);
+                if(!resumeReservation)co_return;
+                for(const auto id:resumeReservation->retired)
+                    {agent_dock::DockManagedContents::Retire(id);if(const auto old=dockAgentLaunches.find(id);old!=dockAgentLaunches.end()){old->second->Stop();dockAgentLaunches.erase(old);}}
+                std::erase_if(_dockTabs,[&](const auto& entry){return entry.first==resumeSessionId;});
+                for(const auto& session:candidate.Sessions(workspaceId))if(session.id==resumeSessionId)dockLifecycle.StagePending(*_dockStore,session,
+                    [reservation=*resumeReservation]{return dockLifecycle.IsResumeCurrent(reservation);});
+                try{candidate.Save();*_dockStore=std::move(candidate);dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);}catch(...){LOG_CAUGHT_EXCEPTION();}
             }
             const agent_dock::ProbeRequest request{ client.kind, client.executable, client.distribution };
             _dockProbeRunning = true;
@@ -665,7 +715,7 @@ namespace winrt::TerminalApp::implementation
                 if (entry.id == clientId && entry.executable == client.executable && entry.distribution == client.distribution && entry.kind == client.kind) found = true;
             bool workspaceFound = false;
             for (const auto& entry : _DockSnapshot()->Workspaces())
-                if (entry.id == workspaceId && entry.path == workspacePath) workspaceFound = true;
+                if (entry.id == workspaceId && entry.path == workspacePath) {workspaceFound = true;workspaceName=entry.name;}
             if (!found || !workspaceFound) throw hresult_error(E_FAIL);
             Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
             if (workspacePath.compare(0, 8, LR"(\\?\UNC\)") == 0)
@@ -685,7 +735,7 @@ namespace winrt::TerminalApp::implementation
                 co_return;
             }
             args.Elevate(false);
-            agent_dock::Workspace boundWorkspace{workspaceId, L"", workspacePath};
+            agent_dock::Workspace boundWorkspace{workspaceId, workspaceName, workspacePath};
             client.executable = result.executable;
             wchar_t module[32768]{};
             const auto moduleLength = GetModuleFileNameW(nullptr, module, ARRAYSIZE(module));
@@ -693,8 +743,9 @@ namespace winrt::TerminalApp::implementation
             const auto application = std::filesystem::path{module}.parent_path();
             GUID newSessionId{};
             check_hresult(CoCreateGuid(&newSessionId));
-            const std::wstring sessionId{winrt::to_hstring(winrt::guid{newSessionId})};
-            const auto directory = std::filesystem::temp_directory_path() / (L"agent-dock-session-" + sessionId);
+            const std::wstring launchId{winrt::to_hstring(winrt::guid{newSessionId})};
+            const std::wstring sessionId = resumedSession ? resumedSession->id : launchId;
+            const auto directory = std::filesystem::temp_directory_path() / (L"agent-dock-session-" + launchId);
             co_await winrt::resume_background();
             std::shared_ptr<agent_dock::DockAgentLaunch> runtime;
             std::exception_ptr prepareError;
@@ -704,7 +755,7 @@ namespace winrt::TerminalApp::implementation
                 THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile,0,nullptr,&profile));
                 auto cleanup=wil::scope_exit([&]{CoTaskMemFree(profile);});
                 const auto checkpoint=std::filesystem::path{profile}/L".agent-dock/history/cursors"/(sessionId+L".json");
-                runtime = agent_dock::DockAgentLaunch::Prepare(client, boundWorkspace, application, directory, checkpoint);
+                runtime = agent_dock::DockAgentLaunch::Prepare(client, boundWorkspace, application, directory, checkpoint, resumedSession ? std::optional<agent_dock::ResumeRequest>{{resumedSession->nativeId}} : std::nullopt);
             }
             catch (...) { prepareError = std::current_exception(); }
             co_await winrt::resume_foreground(dispatcher);
@@ -714,8 +765,12 @@ namespace winrt::TerminalApp::implementation
                 for (const auto& entry : _DockSnapshot()->Clients(workspaceId))
                     if (entry.id == clientId && entry.executable == request.explicitPath && entry.kind == client.kind) stillBound = true;
             if (!stillBound) co_return;
+            if(resumeReservation){std::unique_lock stateLock{dockStateMutex};if(!dockLifecycle.OwnsResume(dockLifecycle.Snapshot(*_dockStore),*resumeReservation))co_return;}
+            runtime->clientVersion=result.version;
             args.Commandline(hstring{runtime->commandline});
+            std::wstring sessionDisplayName;
             winrt::TerminalApp::Tab created{ nullptr };
+            auto rollbackNewTab=wil::scope_exit([&]{if(resumeReservation&&!resumedLive&&created){try{runtime->Stop();_RemoveTab(created);}catch(...){LOG_CAUGHT_EXCEPTION();}}});
             const auto openResult = _OpenNewTab(args, &created);
             THROW_IF_FAILED(openResult);
             if (openResult == S_FALSE)
@@ -737,61 +792,28 @@ namespace winrt::TerminalApp::implementation
                 std::unique_lock stateLock{dockStateMutex};
                 // 先固定运行时归属，保存失败继续保留草稿和真实终端。
                 auto candidate = dockLifecycle.Snapshot(*_dockStore);
-                const auto session = candidate.AddSession({sessionId, workspaceId, clientId, std::filesystem::path{client.executable}.filename().wstring(), runtime->nativeSessionId, agent_dock::SessionState::Running, false});
-                dockLifecycle.pending[session.id] = session;
+                agent_dock::Session session;
+                if(resumeReservation){
+                    if(!dockLifecycle.OwnsResume(candidate,*resumeReservation))throw hresult_error(E_FAIL);
+                    for(const auto& existing:candidate.Sessions(workspaceId))if(existing.id==sessionId)session=existing;
+                    session.state=agent_dock::SessionState::Running;
+                }else session=candidate.AddSession({sessionId, workspaceId, clientId, std::filesystem::path{client.executable}.filename().wstring(), runtime->nativeSessionId, agent_dock::SessionState::Running, false});
                 dockContents[control.ContentId()] = DockContentOwner{session.id, get_abi(created), false, false};
+                dockLifecycle.AdvanceContentGeneration(control.ContentId());
                 dockAgentLaunches[control.ContentId()] = runtime;
                 _dockTabs.emplace_back(session.id, created);
-                try { candidate.Save(); *_dockStore = std::move(candidate); dockLifecycle.pending.clear(); }
+                if(resumeReservation&&!dockLifecycle.CompleteResume(candidate,*resumeReservation))throw hresult_error(E_FAIL);
+                dockLifecycle.StagePending(*_dockStore,session,
+                    [id=control.ContentId(),expected=std::weak_ptr<agent_dock::DockAgentLaunch>{runtime}]{
+                        const auto current=dockAgentLaunches.find(id);const auto admitted=expected.lock();
+                        return admitted&&current!=dockAgentLaunches.end()&&current->second==admitted;
+                    });sessionDisplayName=session.name;
+                resumedLive=true;
+                try { candidate.Save(); *_dockStore = std::move(candidate); dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore); }
                 catch (...) { LOG_CAUGHT_EXCEPTION(); }
             }
-            runtime->ConfigureCapture(client, boundWorkspace, sessionId, std::to_wstring(control.ContentId()), {},
-                [weak = get_weak(), dispatcher, workspaceId, clientId, sessionId, contentId = control.ContentId(),
-                 expected = std::weak_ptr<agent_dock::DockAgentLaunch>{runtime}](const std::string& nativeId) {
-                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
-                        [weak, workspaceId, clientId, sessionId, contentId, expected, nativeId] {
-                            const auto self = weak.get();
-                            const auto runtime = expected.lock();
-                            if (!self || !runtime) return;
-                            try
-                            {
-                                std::unique_lock lock{dockStateMutex};
-                                const auto owner = dockAgentLaunches.find(contentId);
-                                if (!self->_dockStore || owner == dockAgentLaunches.end() || owner->second != runtime) return;
-                                auto candidate = dockLifecycle.Snapshot(*self->_dockStore);
-                                candidate.BindNativeSession(sessionId, workspaceId, clientId, winrt::to_hstring(nativeId).c_str());
-                                for (const auto& session : candidate.Sessions(workspaceId))
-                                    if (session.id == sessionId) dockLifecycle.pending[session.id] = session;
-                                candidate.Save(); *self->_dockStore = std::move(candidate); dockLifecycle.pending.clear();
-                            }
-                            catch (...) { LOG_CAUGHT_EXCEPTION(); }
-                        });
-                }, [weak = get_weak(), dispatcher, sessionId](const std::string& status) {
-                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, sessionId, status] {
-                        if (const auto self = weak.get())
-                        {
-                            std::wstring text;
-                            if (status == "OpeningAvailable") text = L"开场摘要与索引已提供";
-                            else if (status == "OpeningDisabledOrUnavailable") text = L"开场记忆未提供（开关关闭或服务不可用）";
-                            else if (status == "SourceOpened") text = L"结构化来源已绑定";
-                            else if (status == "HistorySavedQuotedUnknown") text = L"聊天已保存；引用分类未知，不作为用户事实提炼";
-                            else if (status == "HistoryDisabledQuotedUnknown") text = L"历史录制已关闭；来源的引用分类未知";
-                            else if (status == "NativeBindingMismatch") text = L"采集已拒绝：来源会话或目录不匹配";
-                            else if (status == "PriorToAttachment") text = L"未导入接入前的消息";
-                            else if (status == "MissingSourceOpening") text = L"等待客户端建立新会话来源";
-                            else if (status == "PendingIntegration") text = L"客户端结构化接线仍待验证，尚未录制聊天";
-                            else if (status == "MemoryUnavailable") text = L"记忆采集暂不可用，聊天历史独立处理";
-                            else if (status == "MemoryUnknownReceipt") text = L"记忆接收结果未知，正在核对原来源；聊天历史独立处理";
-                            else if (status == "MemoryAdmissionResolved") text = L"记忆来源资格已核对；整理结果请查看记忆页";
-                            else if (status == "HistoryRegisterFailed" || status == "HistoryWriteFailed" || status == "HistoryUnavailable") text = L"历史服务写入失败，可继续使用终端";
-                            else if (status == "TranscriptUnavailable") text = L"结构化来源文件暂不可读取，开场记忆独立提供";
-                            else if (status == "CursorCapacity") text = L"来源跟踪容量已满，采集已停止";
-                            else text = L"客户端事件格式尚未支持，未采集该消息";
-                            get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(L"会话 " + sessionId.substr(0, 8) + L"：" + text);
-                        }
-                    });
-                });
-            runtime->Bind([conpty] { return conpty.RootProcessHandle(); }, winrt::to_string(workspaceId));
+            get_self<TerminalPaneContent>(pane->GetContent().as<TerminalApp::TerminalPaneContent>())->SetManagedRestoreDescriptor(hstring{agent_dock::DockLayoutRestore{workspaceId,clientId,sessionId,workspacePath}.Encode()});
+            _DockConfigureAgentCapture(runtime,client,boundWorkspace,sessionId,sessionDisplayName,control);
             _RefreshDock();
             get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"Agent 已启动；记忆工具仅在真实终端身份绑定成功后可用，完整能力待验证");
 
@@ -805,6 +827,249 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    std::shared_ptr<agent_dock::DockLayoutLaunch> TerminalPage::_DockPrepareLayout(const std::shared_ptr<agent_dock::DockStore>& store, const std::wstring& serialized, uint64_t contentId, uint64_t generation)
+    {
+        const auto descriptor=agent_dock::DockLayoutRestore::Decode(serialized);
+        auto result=std::make_shared<agent_dock::DockLayoutLaunch>();
+        {
+            std::lock_guard lock{dockStateMutex};
+            if(!store)throw std::runtime_error{"Agent layout metadata unavailable"};
+            const auto& snapshot=*store;
+            std::set<std::wstring> active;
+            for(const auto& [id,owner]:dockContents)if(agent_dock::DockManagedContents::ActiveConflict(id,owner.closed,contentId,generation)){active.insert(owner.session);for(const auto& [prior,current]:dockLayoutAliases)if(current==owner.session)active.insert(prior);}
+            *result=descriptor.Resolve(snapshot,active);
+            if(!agent_dock::DockManagedContents::Current(contentId,generation))throw std::runtime_error{"Agent layout preparation cancelled"};
+            const auto prior=dockLayoutPreparing.find(descriptor.appSessionId);
+            if(prior!=dockLayoutPreparing.end()&&(prior->second.first!=contentId||prior->second.second>=generation))throw std::runtime_error{"Agent layout session already preparing"};
+            const auto key=descriptor.appSessionId;dockLayoutPreparing[key]={contentId,generation};
+            result->reservation=std::shared_ptr<void>{new std::wstring{key},[contentId,generation](void* value){std::unique_ptr<std::wstring> id{static_cast<std::wstring*>(value)};std::lock_guard releaseLock{dockStateMutex};const auto found=dockLayoutPreparing.find(*id);if(found!=dockLayoutPreparing.end()&&found->second==std::pair{contentId,generation})dockLayoutPreparing.erase(found);}};
+            result->sourceSession=result->session;result->contentId=contentId;result->generation=generation;
+        }
+        if(!std::filesystem::is_directory(result->workspace.path))throw std::runtime_error{"Agent layout workspace directory unavailable"};
+        const auto probe=agent_dock::DockClientProbe{}.Probe({result->client.kind,result->client.executable,result->client.distribution},{});
+        if(!probe.available)throw std::runtime_error{"Agent layout CLI unavailable"};
+        result->client.executable=probe.executable;
+        GUID fresh{};check_hresult(CoCreateGuid(&fresh));const std::wstring launchId{winrt::to_hstring(fresh)};
+        // 身份尚未产生的旧会话保持历史登记，新启动分配新的应用身份。
+        if(result->session.nativeId.empty())result->session.id=agent_dock::DockManagedContents::ReserveSession(contentId,generation,launchId);
+        wchar_t module[32768]{};const auto length=GetModuleFileNameW(nullptr,module,ARRAYSIZE(module));
+        if(!length||length==ARRAYSIZE(module))throw std::runtime_error{"Agent application directory unavailable"};
+        PWSTR profile{};THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile,0,nullptr,&profile));
+        auto cleanup=wil::scope_exit([&]{CoTaskMemFree(profile);});
+        const auto checkpoint=std::filesystem::path{profile}/L".agent-dock/history/cursors"/(result->session.id+L".json");
+        const auto resume=result->session.nativeId.empty()?std::optional<agent_dock::ResumeRequest>{}:std::optional<agent_dock::ResumeRequest>{{result->session.nativeId}};
+        result->runtime=agent_dock::DockAgentLaunch::Prepare(result->client,result->workspace,std::filesystem::path{module}.parent_path(),
+            std::filesystem::temp_directory_path()/(L"agent-dock-session-"+launchId),checkpoint,resume);
+        result->runtime->clientVersion=probe.version;
+        result->session.nativeId=result->runtime->nativeSessionId;
+        result->descriptor=agent_dock::DockLayoutRestore{result->workspace.id,result->client.id,result->session.id,result->workspace.path}.Encode();
+        return result;
+    }
+
+    void TerminalPage::_DockSchedulePendingLayout(const Microsoft::Terminal::Settings::Model::NewTerminalArgs& args,
+        const Microsoft::Terminal::Control::TermControl& control, const Microsoft::Terminal::Settings::Model::Profile& profile)
+    {
+        const auto marker=agent_dock::DockManagedContents::Get(control.ContentId());if(!marker||!marker->pending||marker->retired)return;
+        if(control.InitialConnectionReady()){_DockRestoreLayoutAsync(args,control,profile);return;}
+        auto token=std::make_shared<winrt::event_token>();const auto generation=marker->generation;
+        *token=control.InitialConnectionReadyChanged([weak=get_weak(),args,profile,token,generation](const auto& sender,const auto&) {
+            sender.InitialConnectionReadyChanged(*token);
+            if(const auto self=weak.get();self&&agent_dock::DockManagedContents::Current(sender.ContentId(),generation))self->_DockRestoreLayoutAsync(args,sender,profile);
+        });
+    }
+
+    void TerminalPage::_DockRestartManaged(const TerminalApp::TerminalPaneContent& content)
+    {
+        const auto control=content.GetTermControl();const auto id=control.ContentId();
+        const auto marker=agent_dock::DockManagedContents::Get(id);if(!marker||marker->retired)return;
+        if(!control.InitialConnectionReady())
+        {
+            const auto expected=control.Connection();const auto generation=marker->generation;
+            auto token=std::make_shared<winrt::event_token>();
+            *token=control.InitialConnectionReadyChanged([weak=get_weak(),weakContent=make_weak(content),expected,id,generation,token](const auto& sender,const auto&) {
+                sender.InitialConnectionReadyChanged(*token);
+                if(const auto self=weak.get();self&&agent_dock::DockManagedContents::Current(id,generation)&&sender.Connection()==expected){if(const auto restored=weakContent.get())self->_DockRestartManaged(restored);}
+            });
+            return;
+        }
+        try
+        {
+            const auto descriptor=agent_dock::DockLayoutRestore::Decode(marker->descriptor);
+            const auto args=content.GetNewTerminalArgs(BuildStartupKind::Persist).as<Microsoft::Terminal::Settings::Model::NewTerminalArgs>();
+            {
+                std::lock_guard lock{dockStateMutex};
+                for(const auto& [other,owner]:dockContents)if(other!=id&&owner.session==descriptor.appSessionId&&!owner.closed)throw std::runtime_error{"Another pane still owns this Agent session"};
+                agent_dock::DockManagedContents::BeginRestart(id,args.SessionId());
+                if(const auto runtime=dockAgentLaunches.find(id);runtime!=dockAgentLaunches.end()){runtime->second->Stop();dockAgentLaunches.erase(runtime);}
+                if(const auto owner=dockContents.find(id);owner!=dockContents.end()&&owner->second.session==descriptor.appSessionId)owner->second.closed=true;
+                if(_dockStore){auto candidate=dockLifecycle.Snapshot(*_dockStore);candidate.SetState(descriptor.appSessionId,agent_dock::SessionState::Exited);
+                    for(const auto& session:candidate.Sessions(descriptor.workspaceId))if(session.id==descriptor.appSessionId)dockLifecycle.StagePending(*_dockStore,session);
+                    try{candidate.Save();*_dockStore=std::move(candidate);dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);}catch(...){LOG_CAUGHT_EXCEPTION();}}
+            }
+            control.HardResetWithoutErase();control.Connection(Microsoft::Terminal::TerminalConnection::EchoConnection{});
+            _DockRestoreLayoutAsync(args,control,content.GetProfile());
+        }
+        catch(...){_DockLifecycleError();}
+    }
+
+    safe_void_coroutine TerminalPage::_DockRestoreLayoutAsync(Microsoft::Terminal::Settings::Model::NewTerminalArgs args,
+        Microsoft::Terminal::Control::TermControl control, Microsoft::Terminal::Settings::Model::Profile profile)
+    {
+        const auto weak=get_weak();const auto dispatcher=Dispatcher();
+        const auto expected=control.Connection();const auto contentId=control.ContentId();
+        const auto initialMarker=agent_dock::DockManagedContents::Get(contentId);if(!initialMarker||initialMarker->retired)co_return;
+        const auto generation=initialMarker->generation;
+        const auto snapshot=_DockSnapshot();const std::wstring serialized{args.DockRestoreDescriptor()};
+        std::shared_ptr<agent_dock::DockLayoutLaunch> launch;std::wstring error;
+        co_await winrt::resume_background();
+        try{launch=_DockPrepareLayout(snapshot,serialized,contentId,generation);}
+        catch(const std::exception& failure){error=L"Agent layout restore failed: "+std::wstring{winrt::to_hstring(failure.what())};}
+        catch(...){error=L"Agent 布局恢复失败：登记或启动配置不可用";}
+        co_await winrt::resume_foreground(dispatcher);
+        const auto self=weak.get();
+        const auto marker=agent_dock::DockManagedContents::Get(contentId);
+        if(!self||!marker||marker->retired||marker->generation!=generation||marker->descriptor!=serialized||control.ContentId()!=contentId||control.Connection()!=expected)co_return;
+        if(launch)
+        {
+            try
+            {
+                if(profile.ConnectionType()==Microsoft::Terminal::TerminalConnection::AzureConnection::ConnectionType())throw std::runtime_error{"Agent layout needs local ConPTY"};
+                args.Commandline(launch->runtime->commandline);args.Elevate(false);
+                auto settings=Microsoft::Terminal::Settings::TerminalSettings::CreateWithNewTerminalArgs(self->_settings,self->_currentWindowSettings(),args);
+                auto connection=self->_CreateConnectionFromSettings(profile,*settings.DefaultSettings(),args.SessionId()!=winrt::guid{});
+                control.Connection(connection);
+                self->_DockBindLayout(launch,control);
+                connection.Start();self->_RefreshDock();co_return;
+            }
+            catch(...)
+            {
+                launch->runtime->Stop();control.Connection(expected);
+                agent_dock::DockManagedContents::Set(contentId,serialized,args.SessionId());
+                error=L"Agent 布局恢复失败：内容绑定不可用";
+            }
+        }
+        const hstring text{error};expected.WriteInput({reinterpret_cast<const char16_t*>(text.c_str()),text.size()});
+    }
+
+    void TerminalPage::_DockBindLayout(const std::shared_ptr<agent_dock::DockLayoutLaunch>& launch, const Microsoft::Terminal::Control::TermControl& control)
+    {
+        if(!control.Connection().try_as<Microsoft::Terminal::TerminalConnection::ConptyConnection>())throw std::runtime_error{"Agent layout needs local ConPTY"};
+        {
+            std::lock_guard lock{dockStateMutex};
+            if(!_dockStore)throw std::runtime_error{"Agent layout metadata unavailable"};
+            auto candidate=dockLifecycle.Snapshot(*_dockStore);
+            bool workspaceFound{},clientFound{},sourceFound{};
+            for(const auto& row:candidate.Workspaces())if(row.id==launch->workspace.id&&std::filesystem::equivalent(row.path,launch->workspace.path))workspaceFound=true;
+            if(workspaceFound){
+                for(const auto& row:candidate.Clients(launch->workspace.id))if(row.id==launch->client.id&&row.kind==launch->client.kind&&row.distribution==launch->client.distribution&&std::filesystem::equivalent(row.executable,launch->client.executable))clientFound=true;
+                for(const auto& row:candidate.Sessions(launch->workspace.id))if(row.id==launch->sourceSession.id&&row.clientId==launch->client.id&&row.nativeId==launch->sourceSession.nativeId&&!row.archived)sourceFound=true;
+            }
+            if(!workspaceFound||!clientFound||!sourceFound)throw std::runtime_error{"Agent layout metadata changed while preparing"};
+            bool exists{};for(const auto& row:candidate.Sessions(launch->workspace.id))if(row.id==launch->session.id)exists=true;
+            for(auto& [id,owner]:dockContents)if(owner.session==launch->sourceSession.id&&owner.closed){agent_dock::DockManagedContents::Retire(id);owner.session.clear();}
+            if(exists){
+                for(const auto& [id,owner]:dockContents)if(owner.session==launch->session.id&&agent_dock::DockManagedContents::ActiveConflict(id,owner.closed,launch->contentId,launch->generation))throw std::runtime_error{"Agent layout session already active"};
+                for(auto& [id,owner]:dockContents)if(owner.session==launch->session.id){agent_dock::DockManagedContents::Retire(id);owner.session.clear();}
+                candidate.SetState(launch->session.id,agent_dock::SessionState::Running);
+            }else{auto session=launch->session;session.state=agent_dock::SessionState::Running;candidate.AddSession(session);}
+            dockLayoutAliases[launch->sourceSession.id]=launch->session.id;
+            dockContents[control.ContentId()]={launch->session.id,nullptr,false,false};
+            dockLifecycle.AdvanceContentGeneration(control.ContentId());
+            dockAgentLaunches[control.ContentId()]=launch->runtime;
+            launch->session.state=agent_dock::SessionState::Running;
+            dockLifecycle.StagePending(*_dockStore,launch->session,
+                [id=control.ContentId(),expected=std::weak_ptr<agent_dock::DockAgentLaunch>{launch->runtime}]{
+                    const auto current=dockAgentLaunches.find(id);const auto admitted=expected.lock();
+                    return admitted&&current!=dockAgentLaunches.end()&&current->second==admitted;
+                });
+            try{candidate.Save();*_dockStore=std::move(candidate);dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);}catch(...){LOG_CAUGHT_EXCEPTION();}
+        }
+        agent_dock::DockManagedContents::Set(control.ContentId(),launch->descriptor);
+        try{_DockConfigureAgentCapture(launch->runtime,launch->client,launch->workspace,launch->session.id,launch->session.name,control);}
+        catch(...)
+        {
+            launch->runtime->Stop();
+            std::lock_guard lock{dockStateMutex};
+            dockAgentLaunches.erase(control.ContentId());dockContents.erase(control.ContentId());
+            agent_dock::DockManagedContents::Erase(control.ContentId());
+            auto candidate=dockLifecycle.Snapshot(*_dockStore);candidate.SetState(launch->session.id,agent_dock::SessionState::Failed);
+            dockLifecycle.StagePending(*_dockStore,agent_dock::Session{launch->session.id,launch->workspace.id,launch->client.id,launch->session.name,launch->session.nativeId,agent_dock::SessionState::Failed,false});
+            try{candidate.Save();*_dockStore=std::move(candidate);dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);}catch(...){LOG_CAUGHT_EXCEPTION();}
+            throw;
+        }
+    }
+
+    // 配置运行时采集，原生身份提交独立于来源窗口生命周期。
+    // Args: runtime: 当前内容运行时；client/boundWorkspace: 来源绑定；sessionId/sessionDisplayName: 会话身份及名称；control: 实际终端。
+    // Returns: 无。Raises: 队列不可用、连接类型错误或采集配置错误。
+    void TerminalPage::_DockConfigureAgentCapture(const std::shared_ptr<agent_dock::DockAgentLaunch>& runtime,
+        const agent_dock::Client& client, const agent_dock::Workspace& boundWorkspace, const std::wstring& sessionId,
+        const std::wstring& sessionDisplayName, const Microsoft::Terminal::Control::TermControl& control)
+    {
+        const auto dispatcher=Dispatcher();
+        // 数据提交使用进程 UI 队列；窗口来源仅负责可选状态通知。
+        const auto modelDispatcher = Windows::System::DispatcherQueue::GetForCurrentThread();
+        THROW_HR_IF(E_UNEXPECTED, !modelDispatcher);
+        const auto store = _dockStore;
+        const auto workspaceId=boundWorkspace.id;
+        const auto clientId=client.id;
+        const auto conpty=control.Connection().as<Microsoft::Terminal::TerminalConnection::ConptyConnection>();
+            runtime->ConfigureCapture(client, boundWorkspace, sessionId, std::to_wstring(control.ContentId()), {},
+                [store, modelDispatcher, workspaceId, clientId, sessionId, contentId = control.ContentId(),
+                 expected = std::weak_ptr<agent_dock::DockAgentLaunch>{runtime}](const std::string& nativeId) {
+                    const bool queued = modelDispatcher.TryEnqueue(
+                        [store, workspaceId, clientId, sessionId, contentId, expected, nativeId] {
+                            const auto runtime = expected.lock();
+                            if (!store || !runtime) return;
+                            try
+                            {
+                                std::unique_lock lock{dockStateMutex};
+                                dockLifecycle.BindNativeSession(*store, dockAgentLaunches, contentId, runtime,
+                                    sessionId, workspaceId, clientId, winrt::to_hstring(nativeId).c_str(),
+                                    [](const auto& candidate) { candidate.Save(); });
+                            }
+                            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+                        });
+                    // 队列退役代表尚未保存，不能把失败解释为已绑定或回退到来源窗口。
+                    LOG_HR_IF(E_ABORT, !queued);
+                }, [weak = get_weak(), dispatcher, sessionId](const std::string& status) {
+                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, sessionId, status] {
+                        if (const auto self = weak.get())
+                        {
+                            std::wstring text;
+                            if (status == "OpeningAvailable") text = L"开场摘要与索引已提供";
+                            else if (status == "OpeningDisabledOrUnavailable") text = L"开场记忆未提供（开关关闭或服务不可用）";
+                            else if (status == "SourceOpened") text = L"结构化来源已绑定";
+                            else if (status == "HistorySavedQuotedUnknown") text = L"聊天已保存；引用分类未知，不作为用户事实提炼";
+                            else if (status == "HistoryDisabledQuotedUnknown") text = L"历史录制已关闭；来源的引用分类未知";
+                            else if (status == "NativeBindingMismatch") text = L"采集已拒绝：来源会话或目录不匹配";
+                            else if (status == "PriorToAttachment") text = L"未导入接入前的消息";
+                            else if (status == "MissingSourceOpening") text = L"等待客户端建立新会话来源";
+                            else if (status == "SourceBound") text = L"来源会话已绑定，等待完整消息";
+                            else if (status == "ResumeSourceReady") text = L"已恢复会话，从当前记录开始采集；开场记忆不会自动更新";
+                            else if (status == "ResumeSourceUnavailable") text = L"已恢复终端，但缺少可验证来源，当前聊天未录制";
+                            else if (status == "CapturePending") text = L"采集暂未确认，正在重试原消息；终端可继续使用";
+                            else if (status == "CaptureExcluded") text = L"本条消息已排除；聊天录制可能已关闭";
+                            else if (status == "CaptureRevoked") text = L"采集权限已失效，旧消息不会重新授权写入";
+                            else if (status == "CaptureCapacity") text = L"采集容量已满，当前新消息未录制；终端仍可继续使用";
+                            else if (status == "CaptureRejected") text = L"本条采集已拒绝，未确认写入";
+                            else if (status == "PendingIntegration") text = L"客户端结构化接线仍待验证，尚未录制聊天";
+                            else if (status == "MemoryUnavailable") text = L"记忆采集暂不可用，聊天历史独立处理";
+                            else if (status == "MemoryUnknownReceipt") text = L"记忆接收结果未知，正在核对原来源；聊天历史独立处理";
+                            else if (status == "MemoryNotDelivered") text = L"记忆输入未投递，旧输入不会重新授权；聊天历史独立处理";
+                            else if (status == "HistoryNotDelivered") text = L"聊天输入未投递，旧输入不会重新授权；记忆独立处理";
+                            else if (status == "MemoryAdmissionResolved") text = L"记忆来源资格已核对；整理结果请查看记忆页";
+                            else if (status == "HistoryRegisterFailed" || status == "HistoryWriteFailed" || status == "HistoryUnavailable") text = L"历史服务写入失败，可继续使用终端";
+                            else if (status == "TranscriptUnavailable") text = L"结构化来源文件暂不可读取，开场记忆独立提供";
+                            else if (status == "CursorCapacity") text = L"来源跟踪容量已满，采集已停止";
+                            else text = L"客户端事件格式尚未支持，未采集该消息";
+                            get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(L"会话 " + sessionId.substr(0, 8) + L"：" + text);
+                        }
+                    });
+                }, {}, sessionDisplayName);
+            runtime->Bind([conpty] { return conpty.RootProcessHandle(); }, winrt::to_string(workspaceId));
+    }
+
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。
     void TerminalPage::_RefreshDock()
     {
@@ -814,7 +1079,7 @@ namespace winrt::TerminalApp::implementation
             std::lock_guard lock{ dockStateMutex };
             if (_dockStore)
             {
-                if (!dockLifecycle.pending.empty())
+                if (dockLifecycle.HasPending())
                 {
                     try { dockLifecycle.Commit(*_dockStore, [](const auto& candidate) { candidate.Save(); }); }
                     catch (...) { LOG_CAUGHT_EXCEPTION(); }
@@ -895,7 +1160,7 @@ namespace winrt::TerminalApp::implementation
                 case agent_dock::SessionState::Failed: state = L"启动失败"; break;
                 }
                 std::lock_guard lock{ dockStateMutex };
-                if (dockLifecycle.pending.contains(session.id)) state += L" · 登记未保存";
+                if (dockLifecycle.HasPending(session.id)) state += L" · 登记未保存";
                 return hstring{state};
             };
             Microsoft::UI::Xaml::Controls::TreeViewNode terminals;
@@ -1389,7 +1654,8 @@ namespace winrt::TerminalApp::implementation
                 const auto impl = _GetTabImpl(tab);
                 if (!impl || !impl->GetRootPane()) continue;
                 std::wstring session;
-                for (const auto& binding : _dockTabs)
+                const bool retiredTab=std::any_of(dockContents.begin(),dockContents.end(),[&](const auto& entry){return entry.second.tab==get_abi(tab)&&entry.second.session.empty();});
+                if(!retiredTab)for (const auto& binding : _dockTabs)
                     if (binding.second == tab) { session = binding.first; break; }
                 std::set<std::wstring> owners;
                 impl->GetRootPane()->WalkTree([&](const auto& pane) {
@@ -1401,12 +1667,13 @@ namespace winrt::TerminalApp::implementation
                         {
                             if (found->second.transferring && found->second.tab == get_abi(tab)) return;
                             found->second.tab = get_abi(tab);
+                            if(found->second.session.empty())return;
                             found->second.transferring = false;
                             if (!found->second.closing) found->second.closed = pane->IsConnectionClosed();
                             owners.insert(found->second.session);
                             if (session.empty()) session = found->second.session;
                         }
-                        else if (!session.empty())
+                        else if (!session.empty() && !agent_dock::DockManagedContents::Get(id))
                         {
                             dockContents.emplace(id, DockContentOwner{ session, get_abi(tab), false, pane->IsConnectionClosed() });
                             owners.insert(session);
@@ -1472,7 +1739,7 @@ namespace winrt::TerminalApp::implementation
                     found->second.transferring = true;
                 }
             }
-            if (!dockLifecycle.pending.empty())
+            if (dockLifecycle.HasPending())
                 dockLifecycle.Commit(*_dockStore, [](const auto& candidate) { candidate.Save(); });
 
         }
@@ -1495,6 +1762,7 @@ namespace winrt::TerminalApp::implementation
             for (const auto id : ids)
                 if (const auto owner = dockContents.find(id); owner != dockContents.end() && !owner->second.transferring)
                     if (const auto agent = dockAgentLaunches.find(id); agent != dockAgentLaunches.end()) { agent->second->Stop(); dockAgentLaunches.erase(agent); }
+            for(const auto id:ids)if(const auto owner=dockContents.find(id);owner==dockContents.end()||!owner->second.transferring)agent_dock::DockManagedContents::Erase(id);
             dockLifecycle.CloseContents(ids);
             dockLifecycle.Commit(*_dockStore, [](const auto& candidate) { candidate.Save(); });
             _QueueDockRefresh();
@@ -1521,7 +1789,7 @@ namespace winrt::TerminalApp::implementation
                 if (const auto agent = dockAgentLaunches.find(contentId); agent != dockAgentLaunches.end()) { agent->second->Stop(); dockAgentLaunches.erase(agent); }
             _DockRebindTabs();
             const auto found = dockContents.find(contentId);
-            if (!_dockStore || found == dockContents.end()) return;
+            if (!_dockStore || found == dockContents.end() || found->second.session.empty()) return;
             found->second.closed = closed || found->second.closing;
             const auto session = found->second.session;
             const bool allClosed = dockLifecycle.AllClosed(session);
@@ -1529,7 +1797,7 @@ namespace winrt::TerminalApp::implementation
             candidate.SetState(session, allClosed ? agent_dock::SessionState::Exited : agent_dock::SessionState::Running);
             candidate.Save();
             *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
             _QueueDockRefresh();
         }
         catch (...) { _DockLifecycleError(); }
@@ -1555,7 +1823,7 @@ namespace winrt::TerminalApp::implementation
                     candidate.SetState(binding.first, agent_dock::SessionState::Exited);
                     candidate.Save();
                     *_dockStore = std::move(candidate);
-            dockLifecycle.pending.clear();
+            dockLifecycle.AcknowledgeCommittedDrafts(*_dockStore);
                 }
             }
         }
@@ -1563,6 +1831,7 @@ namespace winrt::TerminalApp::implementation
         // 清理借用身份，防止原生 Tab 地址复用后关联旧内容；已由目标接管的指针不匹配。
         {
             std::lock_guard lock{ dockStateMutex };
+            for(const auto& [id,owner]:dockContents)if(owner.tab==get_abi(tab)&&!owner.transferring)agent_dock::DockManagedContents::Erase(id);
             dockLifecycle.ForgetTab(get_abi(tab));
         }
         try
@@ -1658,6 +1927,8 @@ namespace winrt::TerminalApp::implementation
                 [weak = get_weak()](const auto& workspace, const auto& session) {
                     if (const auto self = weak.get()) return self->_DockLocateHistorySession(to_hstring(workspace), to_hstring(session));
                     return false;
+                },[model=std::weak_ptr<agent_dock::DockStore>{_dockStore}](Json::Value& row){
+                    if(const auto store=model.lock()){std::lock_guard lock{dockStateMutex};agent_dock::history_ui::ApplyModelLabels(row,dockLifecycle.Snapshot(*store));}
                 });
             co_await presenter.ShowDialog(view->dialog);
             view->closed = true;

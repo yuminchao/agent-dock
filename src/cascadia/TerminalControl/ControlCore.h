@@ -14,6 +14,8 @@
 // - Mike Griese (zadjii-msft) 01-Apr-2021
 
 #pragma once
+#include "InitialConnectionState.h"
+#include <mutex>
 
 #include "SelectionColor.g.h"
 #include "CommandHistoryContext.g.h"
@@ -159,6 +161,15 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void ColorSelection(const Control::SelectionColor& fg, const Control::SelectionColor& bg, Core::MatchMode matchMode);
 
         void Close();
+        // 共享真实内容阶段，不随wrapper转移重置。Args: 无。Returns: 完成状态。Raises: 无。
+        bool InitialConnectionReady() const;
+        // 当前wrapper指定启动调度目标。Args: dispatcher: 当前UI。Returns: 无。Raises: 分配错误。
+        void AttachInitialConnectionDispatcher(Windows::System::DispatcherQueue dispatcher);
+        // 原初始Start阶段结束后发布一次完成。Args: 无。Returns: 无。Raises: 事件错误。
+        void CompleteInitialConnection();
+        // 共享core持有异步恢复并在当前附着UI启动原连接。Args: path: 缓冲文件。Returns: 无。Raises: 记录失败。
+        safe_void_coroutine RestoreInitialConnection(std::wstring path);
+        til::typed_event<> InitialConnectionReadyChanged;
         void PersistTo(HANDLE handle) const;
         void RestoreFromPath(const wchar_t* path) const;
 
@@ -425,6 +436,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
         // Other stuff.
         winrt::Windows::System::DispatcherQueue _dispatcher{ nullptr };
+        mutable std::mutex _initialPhaseMutex;
+        ::Microsoft::Terminal::Control::InitialConnectionState _initialPhase;
+        Windows::System::DispatcherQueue _initialPhaseDispatcher{nullptr};
+        TerminalConnection::ITerminalConnection _initialPhaseConnection{nullptr};
+        // 对当前附着目标排队，旧队列回调不能认领。Args: 无。Returns: 无。Raises: 分配错误。
+        void _scheduleInitialConnectionStart();
         IControlSettings _settings{ nullptr };
         bool _hasUnfocusedAppearance{ false };
         IControlAppearance _unfocusedAppearance{ nullptr };

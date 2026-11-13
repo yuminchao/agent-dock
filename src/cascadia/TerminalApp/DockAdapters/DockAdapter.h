@@ -28,6 +28,8 @@ namespace agent_dock
         std::string workspaceId, clientId, sessionId, paneId, nativeSessionId, eventId, messageId;
         uint64_t revision{};
         int64_t occurredAtMs{};
+        std::string workspaceName, sessionName;
+        std::string clientVersion;
     };
     class DockAdapter
     {

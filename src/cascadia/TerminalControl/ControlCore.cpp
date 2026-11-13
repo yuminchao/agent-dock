@@ -282,6 +282,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     void ControlCore::Detach()
     {
+        {std::lock_guard lock{_initialPhaseMutex};_initialPhase.Detach();_initialPhaseDispatcher=nullptr;}
         // Disable the renderer, so that it doesn't try to start any new frames
         // for our engines while we're not attached to anything.
         _renderer->TriggerTeardown();
@@ -296,6 +297,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     void ControlCore::AttachToNewControl()
     {
+        AttachInitialConnectionDispatcher(Windows::System::DispatcherQueue::GetForCurrentThread());
         _setupDispatcherAndCallbacks();
         // Bubble this up, so our new control knows how big we want the font.
         _raiseFontSizeChanged();
@@ -1895,6 +1897,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     void ControlCore::Close()
     {
+        {std::lock_guard lock{_initialPhaseMutex};_initialPhase.Close();_initialPhaseDispatcher=nullptr;}
         if (!_IsClosing())
         {
             _closing = true;
@@ -1904,6 +1907,51 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         }
 
         _closeConnection();
+    }
+
+    bool ControlCore::InitialConnectionReady() const
+    {
+        std::lock_guard lock{_initialPhaseMutex};return _initialPhase.Ready();
+    }
+
+    void ControlCore::CompleteInitialConnection()
+    {
+        bool notify{};{std::lock_guard lock{_initialPhaseMutex};notify=_initialPhase.Complete();}
+        if(notify)InitialConnectionReadyChanged.raise(nullptr,nullptr);
+    }
+
+    void ControlCore::AttachInitialConnectionDispatcher(Windows::System::DispatcherQueue dispatcher)
+    {
+        {std::lock_guard lock{_initialPhaseMutex};_initialPhase.Attach();_initialPhaseDispatcher=dispatcher;}
+        _scheduleInitialConnectionStart();
+    }
+
+    void ControlCore::_scheduleInitialConnectionStart()
+    {
+        Windows::System::DispatcherQueue dispatcher{nullptr};uint64_t epoch{};
+        TerminalConnection::ITerminalConnection connection{nullptr};
+        {std::lock_guard lock{_initialPhaseMutex};dispatcher=_initialPhaseDispatcher;epoch=_initialPhase.Attachment();connection=_initialPhaseConnection;}
+        if(!dispatcher||!connection)return;
+        dispatcher.TryEnqueue([weak=get_weak(),epoch,connection]{
+            if(const auto core=weak.get())
+            {
+                {std::lock_guard lock{core->_initialPhaseMutex};if(core->_initialPhase.Attachment()!=epoch)return;}
+                if(core->Connection()!=connection)return;
+                {std::lock_guard lock{core->_initialPhaseMutex};if(!core->_initialPhase.Claim(epoch))return;}
+                auto completed=wil::scope_exit([&]{core->CompleteInitialConnection();});
+                try{connection.Start();}CATCH_LOG();
+            }
+        });
+    }
+
+    safe_void_coroutine ControlCore::RestoreInitialConnection(std::wstring path)
+    {
+        const auto strong=get_strong();
+        {std::lock_guard lock{_initialPhaseMutex};_initialPhaseConnection=Connection();}
+        co_await winrt::resume_background();
+        try{RestoreFromPath(path.c_str());}CATCH_LOG();
+        {std::lock_guard lock{_initialPhaseMutex};_initialPhase.Loaded();}
+        _scheduleInitialConnectionStart();
     }
 
     void ControlCore::PersistTo(HANDLE handle) const

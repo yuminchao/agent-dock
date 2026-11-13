@@ -6,6 +6,7 @@
 #include "BellEventArgs.g.h"
 #include "NotificationEventArgs.g.h"
 #include "BasicPaneEvents.h"
+#include "DockLayoutRestore.h"
 
 namespace winrt::TerminalApp::implementation
 {
@@ -47,6 +48,10 @@ namespace winrt::TerminalApp::implementation
 
         void UpdateSettings(const winrt::Microsoft::Terminal::Settings::Model::CascadiaSettings& settings,
                             const winrt::Microsoft::Terminal::Settings::Model::WindowSettings& windowSettings);
+
+        // 设置宿主验证过的托管恢复描述；空串将退出输出退役为普通内容。
+        // Args: descriptor: 稳定 JSON 描述。Returns: 无。Raises: 内存分配失败。
+        void SetManagedRestoreDescriptor(const winrt::hstring& descriptor) { if(descriptor.empty())agent_dock::DockManagedContents::Retire(_control.ContentId());else agent_dock::DockManagedContents::Set(_control.ContentId(), std::wstring{descriptor}); }
 
         void MarkAsDefterm();
 

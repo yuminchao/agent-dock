@@ -7,6 +7,67 @@ using namespace WEX::TestExecution;
 class DockMemoryHostTests
 {
     TEST_CLASS(DockMemoryHostTests);
+    // Memory Busy 与未知回执不能阻挡 History；原 batch 只读确认不重新捕获。
+    // Args: 无。Returns: 真实服务断言。Raises: 测试或文件系统错误。
+    TEST_METHOD(SnapshotMemoryBusyAndUnknownDoNotBlockHistory)
+    {
+        using namespace agent_dock;
+        auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/memory-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
+        const auto root=std::filesystem::temp_directory_path()/(L"snapshot-unknown-"+std::to_wstring(GetTickCount64()));std::filesystem::create_directory(root);auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(root);});
+        auto host=std::make_shared<DockMemoryHost>();VERIFY_IS_TRUE(host->Start((source/L"src/agent-dock/memory-service/target/release").wstring(),root.wstring()).ok());
+        auto organizer=host->Bind("w",MemoryActor::Organizer).channel;VERIFY_IS_TRUE(static_cast<bool>(organizer));
+        unsigned submissions{},queries{},writes{},grants{},historyReleases{};
+        host->_capturedFaultForTest=[&](const Json::Value&)->std::optional<HistoryHostResult>{++submissions;return HistoryHostResult{submissions==1?HistoryHostError::Busy:HistoryHostError::Timeout,{},L"injected"};};
+        host->_receiptReadForTest=[&]{++queries;};
+        auto history=[&](const std::string& method,Json::Value){Json::Value r;if(method=="capture_session"){++grants;r["result"]["ticket"]="original";}if(method=="ingest_captured"){++writes;r["result"]["outcome"]="Saved";r["result"]["source_ref"]["message_row_id"]=Json::Int64{1};}if(method=="release_capture"){++historyReleases;r["result"]["released"]=true;}return HistoryHostResult{HistoryHostError::None,r,{}};};
+        DockSnapshotAdmission admission{{"w","c","s","p","native"},AgentKind::Dsh,host,organizer,history};
+        CapturedEvent e;e.sourceProtocol="test";e.sourceEventId="event";auto& row=e.historyEvent;
+        row["workspace_id"]="w";row["client_id"]="c";row["session_id"]="s";row["pane_id"]="p";row["native_session_id"]="native";row["message_id"]="message";row["revision"]=1;row["role"]="user";row["text"]="quoted fixture";row["occurred_at_ms"]=Json::Int64{std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()};row["quoted_or_pasted"]=true;
+        auto ticket=admission.BeginFrame();
+        VERIFY_IS_TRUE(admission.Submit(ticket,{e})["capture_outcome"]=="Retry");VERIFY_ARE_EQUAL(1u,writes);VERIFY_ARE_EQUAL(1u,historyReleases);
+        VERIFY_IS_TRUE(admission.Submit(ticket,{e})["capture_outcome"]=="Accepted");VERIFY_ARE_EQUAL(1u,writes);
+        VERIFY_IS_TRUE(admission.Submit(ticket,{e})["capture_outcome"]=="Accepted");VERIFY_ARE_EQUAL(2u,submissions);VERIFY_ARE_EQUAL(0u,queries);VERIFY_ARE_EQUAL(1u,grants);VERIFY_ARE_EQUAL(1u,writes);VERIFY_IS_FALSE(admission.HasUnknown());
+        ticket.reset();admission.FlushReleases();
+        e.sourceEventId="qualified-event";row["message_id"]="qualified-message";row["quoted_or_pasted"]=false;
+        auto qualified=admission.BeginFrame();
+        VERIFY_IS_TRUE(admission.Submit(qualified,{e})["capture_outcome"]=="Retry");
+        const auto attempts=submissions;
+        VERIFY_IS_TRUE(admission.Submit(qualified,{e})["capture_outcome"]=="Retry");
+        VERIFY_ARE_EQUAL(attempts,submissions);VERIFY_ARE_EQUAL(1u,queries);VERIFY_ARE_EQUAL(2u,grants);VERIFY_ARE_EQUAL(2u,writes);VERIFY_IS_TRUE(admission.HasUnknown());
+        e.sourceEventId="capture-busy";row["message_id"]="capture-busy-message";row["quoted_or_pasted"]=true;
+        std::shared_ptr<SourceFrameTicket> captureBusy;
+        {std::unique_lock lock{host->_requests};captureBusy=admission.BeginFrame();}
+        VERIFY_IS_TRUE(admission.Submit(captureBusy,{e})["capture_outcome"]=="Accepted");
+        VERIFY_ARE_EQUAL(attempts,submissions);VERIFY_ARE_EQUAL(1u,queries);VERIFY_ARE_EQUAL(3u,grants);VERIFY_ARE_EQUAL(3u,writes);
+        e.sourceEventId="capture-busy-qualified";row["message_id"]="capture-busy-qualified-message";row["quoted_or_pasted"]=false;
+        std::shared_ptr<SourceFrameTicket> neverSubmitted;
+        {std::unique_lock lock{host->_requests};neverSubmitted=admission.BeginFrame();}
+        const auto gap=admission.Submit(neverSubmitted,{e});VERIFY_IS_TRUE(gap["capture_outcome"]=="Accepted");VERIFY_IS_TRUE(gap["memory_admission"]=="NotDelivered");
+        VERIFY_ARE_EQUAL(attempts,submissions);VERIFY_ARE_EQUAL(1u,queries);VERIFY_ARE_EQUAL(4u,grants);VERIFY_ARE_EQUAL(4u,writes);
+        host->Stop();
+    }
+    // 无票且本地确定排除的帧无需服务恢复，关闭后不保留 self 或正文。
+    // Args: 无。Returns: 本地 Busy、真实服务停机与对象寿命断言。Raises: 测试或文件系统错误。
+    TEST_METHOD(CaptureLocalBusyQuotedServiceUnavailableClosesPromptly)
+    {
+        using namespace agent_dock;
+        auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/memory-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
+        const auto root=std::filesystem::temp_directory_path()/(L"capture-local-busy-"+std::to_wstring(GetTickCount64()));std::filesystem::create_directory(root);auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(root);});
+        auto host=std::make_shared<DockMemoryHost>();VERIFY_IS_TRUE(host->Start((source/L"src/agent-dock/memory-service/target/release").wstring(),root.wstring()).ok());
+        auto channel=host->Bind("w",MemoryActor::Organizer).channel;VERIFY_IS_TRUE(static_cast<bool>(channel));
+        auto writes=std::make_shared<std::atomic<unsigned>>(0);
+        auto history=[writes](const std::string& method,Json::Value){Json::Value r;if(method=="capture_session")r["result"]["ticket"]="original";if(method=="ingest_captured"){++*writes;r["result"]["outcome"]="Saved";r["result"]["source_ref"]["message_row_id"]=Json::Int64{1};}if(method=="release_capture")r["result"]["released"]=true;return HistoryHostResult{HistoryHostError::None,r,{}};};
+        const std::string native="ses_e3561b902ffeEYtcsEsl9FHGcE";auto capture=std::make_shared<DockStructuredCapture>(EventBindings{"w","c","s","p",native},AgentKind::OpenCode,root.wstring(),std::function<void(const CapturedEvent&)>{},std::function<void(const std::string&)>{},1,std::function<Json::Value()>{},std::function<void(const std::string&)>{},std::filesystem::path{},history);
+        capture->UseMemory(host,channel);
+        Json::Value opening;opening["protocol"]="agent-dock-opencode-plugin-v1";opening["event_id"]="opening";opening["event"]["source_version"]="1.17.11";opening["event"]["native_event"]["type"]="session.bound";auto& info=opening["event"]["native_event"]["properties"]["info"];info["id"]=native;info["version"]="1.17.11";info["directory"]=winrt::to_string(root.wstring());info["time"]["created"]=1;
+        VERIFY_IS_FALSE(capture->Receive(opening,1).isMember("capture_error"));
+        std::shared_ptr<SourceFrameTicket> ticket;{std::unique_lock lock{host->_requests};ticket=capture->BeginFrame(1);}host->Stop();
+        Json::Value frame;frame["protocol"]="agent-dock-opencode-plugin-v1";frame["event_id"]="message";auto& event=frame["event"];event["source_version"]="1.17.11";event["native_event"]["type"]="message.updated";event["native_event"]["properties"]["info"]["id"]="msg";event["native_event"]["properties"]["info"]["sessionID"]=native;
+        auto& message=event["message"];message["info"]["id"]="msg";message["info"]["sessionID"]=native;message["info"]["role"]="user";message["info"]["time"]["created"]=Json::Int64{100};Json::Value part;part["id"]="part";part["sessionID"]=native;part["messageID"]="msg";part["type"]="text";part["text"]="quoted fixture";message["parts"].append(part);
+        const auto receipt=capture->Receive(frame,1,ticket);VERIFY_IS_TRUE(receipt["capture_outcome"]=="Accepted");VERIFY_IS_TRUE(receipt["memory_admission"]=="Excluded");VERIFY_ARE_EQUAL(1u,writes->load());
+        std::weak_ptr<DockStructuredCapture> weak=capture;capture->Stop();capture.reset();ticket.reset();
+        const auto until=GetTickCount64()+500;while(!weak.expired()&&GetTickCount64()<until)Sleep(5);VERIFY_IS_TRUE(weak.expired());
+    }
     // 传输未知不能确认 Memory cursor；只读证明排除后再推进，History 故障不阻断该流程。
     // Args: 无。Returns: 真实服务及注入传输故障断言。Raises: 测试断言或文件系统错误。
     TEST_METHOD(UnknownCaptureWaitsForReadOnlyAdmissionReceipt)

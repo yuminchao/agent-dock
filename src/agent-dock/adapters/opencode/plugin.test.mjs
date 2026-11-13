@@ -73,7 +73,7 @@ test('命名管道必须等待明确收据，拒绝未知收据及写成功假�
 test('插件Busy重发完全相同frame，不重新读取SDK正文',async()=>{
  const pipe=process.platform==='win32'?'\\\\.\\pipe\\dock-opencode-retry-'+process.pid:path.join(tmpdir(),'dock-opencode-retry-'+process.pid);
  const previous={pipe:process.env.AGENT_DOCK_EVENT_PIPE,native:process.env.AGENT_DOCK_NATIVE_SESSION_ID};
- const bodies=[];let calls=0;const server=net.createServer(s=>s.on('data',d=>{bodies.push(d.toString());s.end(JSON.stringify({capture_outcome:bodies.length===2?'Retry':'Accepted'})+'\n');}));
+ const bodies=[];let calls=0;const server=net.createServer(s=>s.on('data',d=>{bodies.push(d.toString());s.end(JSON.stringify(bodies.length===1?{source_opened:true}:{capture_outcome:bodies.length===2?'Retry':'Accepted'})+'\n');}));
  await new Promise(r=>server.listen(pipe,r));process.env.AGENT_DOCK_EVENT_PIPE=pipe;delete process.env.AGENT_DOCK_NATIVE_SESSION_ID;
  try{const info={id:'m',sessionID:'s',role:'assistant',time:{created:1}};
  const plugin=await Plugin({directory:'work',client:{session:{message:async()=>{calls++;return {data:{info,parts:[{id:'p',sessionID:'s',messageID:'m',type:'text',text:'synthetic'}]}};}}}});

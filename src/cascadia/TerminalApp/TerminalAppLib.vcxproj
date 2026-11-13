@@ -547,6 +547,7 @@
     <ClCompile Include="DockProcessRunner.cpp" />
     <ClInclude Include="DockTypes.h" />
     <ClInclude Include="DockStore.h" />
+    <ClInclude Include="DockLayoutRestore.h" />
     <ClInclude Include="DockLifecycle.h" />
     <ClCompile Include="DockStore.cpp" />
     <ClCompile Include="DockStorePersistence.cpp" />

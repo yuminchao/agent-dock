@@ -1,5 +1,13 @@
 # Windows 原生构建基线
 
+## TerminalApp 组件测试部署
+
+已构建 Debug portable 布局与 `src/cascadia/ut_app/TerminalApp.UnitTests.vcxproj` 后，运行 `pwsh -NoProfile -File tools/agent-dock/Test-TerminalApp.ps1`。可传 `-Selection "@Name='*DockLayoutRestoreTests*'"` 选定范围；排除用 `not(@Name='*方法名*')`，语法见 [微软 TAEF 选择文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/taef/selection)。脚本只运行该程序集，不代表全部上游套件或 GUI 已验收。
+
+该脚本在本树 `obj/agent-dock-test-runs` 下建立独立 TAEF 运行目录并复制合并 PRI，保证资源管理器可以初始化；同时为组件 DLL 准备同轮 `OpenConsole.exe`，核对其哈希，防止静态 ConPTY 库在缺少配套宿主时回退系统 conhost。真实组件测试先检查资源和宿主，再通过本轮 DLL 的 factory 激活；不向系统注册类、不启用开发者模式。日志目录包含依赖哈希、输出及真实原生退出码。TAEF 副本仅供测试，不纳入 EXE 分发。
+
+当前新组件回读测试曾因缺少 PRI 导致资源加载失败，再因缺少配套宿主无法完成输入。补齐部署后已完成缺宿主失败／恢复宿主通过的对照，真实写入、QI 和子进程反转 nonce 三项通过；它不等同真实用户输入来源与自动记忆提炼已经接通。
+
 固定上游：`microsoft/terminal` 的 `cbc857bdf7749981890c5b561ee44ea31948bfb1`。现已完成原生编译及完整 portable 目录的 EXE 启动验证；默认单元测试有部分通过及已记录失败／阻塞，完整 GUI、SSH 和兼容实测尚未完成。逐套结果见 implementation-status.md，不将进程响应当作全部功能通过。
 
 ## 环境与缺口

@@ -3,6 +3,9 @@
 #include "DockHistoryRuntime.h"
 #include "DockNativeTranscript.h"
 #include "DockTranscriptSinks.h"
+#include "DockSnapshotAdmission.h"
+#include "DockAdapters/DshSourceParser.h"
+#include "DockAdapters/CodexDiscovery.h"
 #include <chrono>
 #include <map>
 namespace agent_dock
@@ -19,6 +22,11 @@ namespace agent_dock
         std::string _lastStatus;
         std::filesystem::path _checkpoint;
         std::unique_ptr<DockTranscriptSinks> _transcript;
+        std::unique_ptr<DockSnapshotAdmission> _snapshots;
+        std::map<std::string,uint64_t> _snapshotRevisions;
+        uint64_t _nextRevision{};
+        bool _sourceOpened{};
+        bool _preboundNative{};
         std::shared_ptr<DockMemoryHost> _memoryHost;
         std::shared_ptr<MemoryChannel> _memoryChannel;
         std::function<HistoryHostResult(const std::string&,Json::Value)> _history;
@@ -26,6 +34,11 @@ namespace agent_dock
         std::atomic<bool> _stopped{};
         std::filesystem::path _boundTranscript;
         DWORD _rootPid{};
+        wil::unique_handle _rootProcess;
+        uint64_t _rootCreated{};
+        // 新正文读取同时受关闭状态和持有的原根进程实例限制。
+        // Args: 无。Returns: 来源是否仍可读取。Raises: 无。
+        bool SourceAlive() const noexcept {return !_stopped.load()&&(!_rootProcess||WaitForSingleObject(_rootProcess.get(),0)==WAIT_TIMEOUT);}
         void Status(const std::string& value) { if (_lastStatus != value) { _lastStatus = value; if (_status) _status(value); } }
         int64_t _attachedAtMs{};
         static int64_t Now() { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count(); }
@@ -43,13 +56,43 @@ namespace agent_dock
         DockStructuredCapture(EventBindings binding, AgentKind kind, std::wstring cwd,
                               std::function<void(const CapturedEvent&)> memory = {},
                               std::function<void(const std::string&)> nativeSession = {}, int64_t attachedAtMs = 0, std::function<Json::Value()> opening = {}, std::function<void(const std::string&)> status = {}, std::filesystem::path checkpoint = {}, std::function<HistoryHostResult(const std::string&,Json::Value)> history = {}) :
-            _binding(std::move(binding)), _kind(kind), _cwd(std::move(cwd)), _memory(std::move(memory)), _nativeSession(std::move(nativeSession)), _opening(std::move(opening)), _status(std::move(status)), _checkpoint(std::move(checkpoint)), _history(std::move(history)), _attachedAtMs(attachedAtMs ? attachedAtMs : Now()) {}
+            _binding(std::move(binding)), _kind(kind), _cwd(std::move(cwd)), _memory(std::move(memory)), _nativeSession(std::move(nativeSession)), _opening(std::move(opening)), _status(std::move(status)), _checkpoint(std::move(checkpoint)), _history(std::move(history)), _attachedAtMs(attachedAtMs ? attachedAtMs : Now()) {_preboundNative=!_binding.nativeSessionId.empty();}
         // 接入可信 Organizer 实例；后续原票据与只读 receipt 不改变项目范围。
         // Args: host/channel: 宿主实际绑定。Returns: 无。Raises: 无。
         void UseMemory(std::shared_ptr<DockMemoryHost> host,std::shared_ptr<MemoryChannel> channel){_memoryHost=std::move(host);_memoryChannel=std::move(channel);if(_transcript)_transcript->UseMemory(_memoryHost,_memoryChannel);}
         // 绑定可信根 PID 仅用作来源证据，不接受 JSON 自报值。
         // Args: pid: 真实 ConPTY 根句柄报告的 PID。Returns: 无。Raises: 无。
         void UseRoot(DWORD pid){_rootPid=pid;if(_transcript)_transcript->UseRoot(pid);}
+        // 复制宿主真实根句柄，禁止 PID 复用或换根延长原来源授权。
+        // Args: root: ConPTY 的原进程句柄。Returns: 无。Raises: 根无效或重绑定。
+        void UseRootProcess(HANDLE root)
+        {
+            FILETIME created{},exit{},kernel{},user{};
+            if(!root||WaitForSingleObject(root,0)!=WAIT_TIMEOUT||!GetProcessTimes(root,&created,&exit,&kernel,&user))throw std::runtime_error{"SourceRootUnavailable"};
+            const auto version=(static_cast<uint64_t>(created.dwHighDateTime)<<32)|created.dwLowDateTime;
+            std::lock_guard lock{_sourceGate};if(_stopped)return;
+            if(_rootProcess){if(_rootPid==GetProcessId(root)&&_rootCreated==version)return;throw std::runtime_error{"SourceRootRebindRejected"};}
+            HANDLE copy{};if(!DuplicateHandle(GetCurrentProcess(),root,GetCurrentProcess(),&copy,PROCESS_QUERY_LIMITED_INFORMATION|SYNCHRONIZE,FALSE,0))throw std::runtime_error{"SourceRootUnavailable"};
+            _rootProcess.reset(copy);_rootCreated=version;_rootPid=GetProcessId(copy);if(_transcript)_transcript->UseRoot(_rootPid);
+        }
+        // 正式恢复缺少 SessionStart 时，仅接回宿主已验证的精确来源，并重新取 EOF。
+        // Args: 无。Returns: 是否恢复来源；失败不扫描其他文件。Raises: 状态回调错误。
+        bool RestoreKnownResume()
+        {
+            std::lock_guard lock{_sourceGate};
+            if(_kind!=AgentKind::Codex||!_preboundNative||!_rootProcess||!SourceAlive())return false;
+            if(!_boundTranscript.empty())return true;
+            try{
+                const auto source=DockNativeTranscript::ReadKnownSource(_checkpoint,_binding.nativeSessionId);
+                DockNativeTranscript::FirstRecord(source.path,[&](const Json::Value& header){
+                    if(!SourceAlive()||!CodexDiscoveryMatches(header,_binding.nativeSessionId,_cwd,0,Now()))throw std::runtime_error{"ResumeSourceMismatch"};
+                    auto sinks=std::make_unique<DockTranscriptSinks>(_binding,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return SourceAlive();});
+                    sinks->UseMemory(_memoryHost,_memoryChannel);sinks->UseRoot(_rootPid);sinks->Attach(source.path,false,source.identity);
+                    _transcript=std::move(sinks);_boundTranscript=source.path;
+                });
+                if(_nativeSession)_nativeSession(_binding.nativeSessionId);Status("ResumeSourceReady");return true;
+            }catch(...){Status("ResumeSourceUnavailable");return false;}
+        }
         // 明确关闭只撤销后续读取，不等待后台服务或持有 UI 门。
         // Args: 无。Returns: 无。Raises: 无。
         void Stop() noexcept
@@ -57,35 +100,76 @@ namespace agent_dock
             if(_stopped.exchange(true))return;
             if(auto self=weak_from_this().lock())try{std::thread([self]{
                 const auto deadline=GetTickCount64()+15000;
-                do{try{if(self->FlushPending())break;}catch(...){}if(GetTickCount64()<deadline)Sleep(25);}while(GetTickCount64()<deadline);
+                while(true){
+                    try{if(self->FlushPending())break;}catch(...){}
+                    bool retainUnknown{};
+                    {std::lock_guard lock{self->_sourceGate};retainUnknown=!self->_history&&self->_snapshots&&self->_snapshots->HasUnknown();}
+                    if(GetTickCount64()>=deadline&&!retainUnknown)break;
+                    Sleep(GetTickCount64()<deadline?25:1000);
+                }
             }).detach();}catch(...){}
         }
         // 测试与后台关闭路径共用原批次排空，不创建新的来源授权。
         // Args: 无。Returns: 是否完成。Raises: 服务或分配错误。
-        bool FlushPending(){std::lock_guard lock{_sourceGate};return !_transcript||_transcript->FlushPending();}
+        bool FlushPending(){std::lock_guard lock{_sourceGate};const bool a=!_transcript||_transcript->FlushPending();const bool b=!_snapshots||_snapshots->FlushPending();return a&&b;}
         // 根仍存活时重试原批次并刷新已绑定的单文件，不接收新的来源路径。
         // Args: 无。Returns: 无。Raises: 错误经固定状态报告。
         void Poll()
         {
             if(_stopped)return;std::unique_lock lock{_sourceGate,std::try_to_lock};
-            if(!lock.owns_lock()||_stopped||!_transcript||_boundTranscript.empty())return;
+            if(!lock.owns_lock()||_stopped)return;
+            if(_snapshots)_snapshots->FlushPending();
+            if(!_transcript||_boundTranscript.empty())return;
             _transcript->Pump(_boundTranscript,0);
         }
-        // 只解析版本固定的官方 hook；同文不同 event_id 是独立提交，不按正文散列去重。
-        // Args: frame: 已验证根后代传输；pid: 内核对端；Returns: 收据和明确拒绝原因。 Raises: 服务错误。
-        Json::Value Receive(const Json::Value& frame, DWORD pid)
+        // 在读取正文之前为已绑定来源冻结双票，首次 metadata 不产生正文权限。
+        // Args: pid: 内核对端。Returns: 私有原票或空。Raises: 服务或分配错误。
+        std::shared_ptr<SourceFrameTicket> BeginFrame(DWORD pid = 0)
+        {
+            std::lock_guard lock{_sourceGate};
+            if(!SourceAlive()||(_kind!=AgentKind::OpenCode&&_kind!=AgentKind::Dsh)||!_sourceOpened)return {};
+            if(!_snapshots)_snapshots=std::make_unique<DockSnapshotAdmission>(_binding,_kind,_memoryHost,_memoryChannel,_history);
+            return _snapshots->BeginFrame(pid);
+        }
+        // 解析固定版本官方事件并仅使用读取前原票，同文不同原生身份保持独立。
+        // Args: frame: 原始消息；pid: 内核对端；ticket: 读取前冻结的双票。Returns: 原票收据。Raises: 服务错误。
+        Json::Value Receive(const Json::Value& frame, DWORD pid, std::shared_ptr<SourceFrameTicket> ticket = {})
         {
             std::lock_guard lock{_sourceGate};
             Json::Value response;
-            const auto fail = [&](const char* reason) { response["capture_error"] = reason; Status(reason); return response; };
+            const auto fail = [&](const char* reason) { response["capture_error"] = reason; response["capture_outcome"]="Rejected"; Status(reason); return response; };
             if(_stopped)return fail("CaptureClosed");
+            if(_rootProcess&&!SourceAlive())return fail("SourceRootClosed");
             const bool claude = _kind == AgentKind::ClaudeCode;
             const bool openCode = _kind == AgentKind::OpenCode;
             const bool dsh = _kind == AgentKind::Dsh;
-            if ((!claude && !openCode && !dsh) || !frame.isObject() || frame.size() != 3 ||
-                frame["protocol"] != (claude ? "agent-dock-claude-hook-v2" : openCode ? "agent-dock-opencode-plugin-v1" : "agent-dock-dsh-plugin-v1") ||
+            const bool codex = _kind == AgentKind::Codex;
+            if ((!claude && !openCode && !dsh && !codex) || !frame.isObject() || frame.size() != 3 ||
+                frame["protocol"] != (claude ? "agent-dock-claude-hook-v2" : openCode ? "agent-dock-opencode-plugin-v1" : codex?"agent-dock-codex-source-v1":"agent-dock-dsh-plugin-v1") ||
                 !frame["event_id"].isString() || (frame["event_id"].asString().empty() || frame["event_id"].asString().size() > 512) || !frame["event"].isObject()) return fail("UnknownSchema");
             const auto& event = frame["event"];
+            if(codex)
+            {
+                if(event["source_version"]!="0.157.1"||event["request"]!="opening"||!event["native_event"].isObject())return fail("ReadonlyDiscoveryOnly");
+                const auto& input=event["native_event"];
+                if(input["hook_event_name"]!="SessionStart"||!input["session_id"].isString()||input["session_id"].asString().empty()||!input["cwd"].isString()||!input["transcript_path"].isString()||
+                    std::filesystem::path{winrt::to_hstring(input["cwd"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal())return fail("NativeBindingMismatch");
+                const auto native=input["session_id"].asString();const auto path=std::filesystem::path{winrt::to_hstring(input["transcript_path"].asString()).c_str()};
+                if(!_binding.nativeSessionId.empty()&&_binding.nativeSessionId!=native)return fail("NativeBindingMismatch");
+                if(!_boundTranscript.empty()&&_boundTranscript!=path)return fail("NativeBindingMismatch");
+                if(_boundTranscript.empty())try{
+                    DockNativeTranscript::FirstRecord(path,[&](const Json::Value& header){
+                        const bool resume=input["source"]=="resume"&&_preboundNative;
+                        if((input["source"]!="startup"&&!resume)||!CodexDiscoveryMatches(header,native,_cwd,resume?0:_attachedAtMs,Now()))throw std::runtime_error{"NativeBindingMismatch"};
+                        auto candidate=_binding;candidate.nativeSessionId=native;
+                        auto sinks=std::make_unique<DockTranscriptSinks>(candidate,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return SourceAlive();});
+                        sinks->UseMemory(_memoryHost,_memoryChannel);sinks->UseRoot(_rootPid);sinks->Attach(path,!resume);
+                        _binding=std::move(candidate);_transcript=std::move(sinks);_boundTranscript=path;
+                    });
+                    if(_nativeSession)_nativeSession(native);
+                }catch(...){return fail("SourceMetadataMismatch");}
+                response["opening"]=_opening?_opening():Json::Value{};Status(response["opening"].isObject()?"OpeningAvailable":"OpeningDisabledOrUnavailable");return response;
+            }
             if (claude && (event["session_id"] != _binding.nativeSessionId || !event["cwd"].isString() ||
                 std::filesystem::path{winrt::to_hstring(event["cwd"].asString()).c_str()}.lexically_normal() != std::filesystem::path{_cwd}.lexically_normal())) return fail("NativeBindingMismatch");
             if (claude && event["hook_event_name"] == "SessionStart")
@@ -95,7 +179,7 @@ namespace agent_dock
                 {
                     try
                     {
-                        if(!_transcript){_transcript=std::make_unique<DockTranscriptSinks>(_binding,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return !_stopped.load();});_transcript->UseMemory(_memoryHost,_memoryChannel);_transcript->UseRoot(_rootPid);}
+                        if(!_transcript){_transcript=std::make_unique<DockTranscriptSinks>(_binding,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return SourceAlive();});_transcript->UseMemory(_memoryHost,_memoryChannel);_transcript->UseRoot(_rootPid);}
                         _transcript->Attach(std::filesystem::path{winrt::to_hstring(event["transcript_path"].asString()).c_str()});
                         _boundTranscript=std::filesystem::path{winrt::to_hstring(event["transcript_path"].asString()).c_str()};
                         sourceReady=true;
@@ -123,32 +207,55 @@ namespace agent_dock
                 {
                     const auto& session=event["session"];
                     if(!session["id"].isString()||session["id"].asString().empty()||session["id"].asString().size()>512||!session["createdAt"].isInt64()||
-                        session["createdAt"].asInt64()<_attachedAtMs||!event["cwd"].isString()||
+                        (session["createdAt"].asInt64()<_attachedAtMs&&!_preboundNative)||session["createdAt"].asInt64()>Now()||!event["cwd"].isString()||
                         std::filesystem::path{winrt::to_hstring(event["cwd"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal()||
                         (!_binding.nativeSessionId.empty()&&session["id"]!=_binding.nativeSessionId))return fail("NativeBindingMismatch");
                     _binding.nativeSessionId=session["id"].asString();if(_nativeSession)_nativeSession(_binding.nativeSessionId);
-                    response["source_opened"]=true;response["opening"]=_opening?_opening():Json::Value{};Status("PendingIntegration");return response;
+                    response["source_opened"]=true;response["opening"]=_opening?_opening():Json::Value{};_sourceOpened=true;Status("SourceBound");return response;
                 }
                 if(event["session"]["id"]!=_binding.nativeSessionId)return fail("NativeBindingMismatch");
                 if(event["native_event"]["type"]=="assistant/chunk"||event["native_event"]["type"]=="tool/call")
                 {response["awaiting_native_message"]=true;return response;}
             }
             if (openCode && event["source_version"] != "1.17.11") return fail("UnknownSourceVersion");
-            if (openCode && event["native_event"]["type"] == "session.created")
+            if (openCode && (event["native_event"]["type"] == "session.created" || event["native_event"]["type"] == "session.bound"))
             {
                 const auto& info = event["native_event"]["properties"]["info"];
                 if (!info["id"].isString() || !info["id"].asString().starts_with("ses_") || info["id"].asString().size() > 128 ||
-                    !info["directory"].isString() || !info["time"]["created"].isIntegral() || info["time"]["created"].asInt64() < _attachedAtMs ||
+                    !info["directory"].isString() || !info["time"]["created"].isIntegral() || info["time"]["created"].asInt64()>Now() || (info["time"]["created"].asInt64() < _attachedAtMs && event["native_event"]["type"]!="session.bound") ||
+                    (event["native_event"]["type"]=="session.bound"&&(_binding.nativeSessionId.empty()||info["id"]!=_binding.nativeSessionId||info["version"]!="1.17.11")) ||
                     std::filesystem::path{winrt::to_hstring(info["directory"].asString()).c_str()}.lexically_normal() != std::filesystem::path{_cwd}.lexically_normal() ||
                     (!_binding.nativeSessionId.empty() && info["id"] != _binding.nativeSessionId)) return fail("NativeBindingMismatch");
                 _binding.nativeSessionId = info["id"].asString();
                 if (_nativeSession) _nativeSession(_binding.nativeSessionId);
                 response["source_opened"] = true;
-                Status("PendingIntegration");
+                // 精确元数据只读开场不生成消息票；每轮查询反映当前 Memory 开关。
+                if(event["native_event"]["type"]=="session.bound"&&event["request"]=="opening")response["opening"]=_opening?_opening():Json::Value{};
+                _sourceOpened=true;Status("SourceBound");
                 return response;
             }
             if (_binding.nativeSessionId.empty()) return fail("MissingSourceOpening");
-            return fail("PendingIntegration");
+            if(!_sourceOpened||!ticket||!_snapshots)return fail("MissingSourceTicket");
+            auto binding=_binding;binding.eventId=frame["event_id"].asString();
+            std::vector<CapturedEvent> captured;
+            if(dsh)captured=ParseDshCapturedSource(event,binding,pid,Now());
+            else if(openCode){
+                if(_snapshotRevisions.size()>=4096&&!_snapshotRevisions.contains(binding.eventId))return fail("CaptureCapacity");
+                auto [it,inserted]=_snapshotRevisions.emplace(binding.eventId,_nextRevision+1);if(inserted)++_nextRevision;
+                binding.revision=it->second;binding.occurredAtMs=Now();
+                Json::StreamWriterBuilder writer;writer["indentation"]="";
+                auto parsed=DockAdapterRegistry{}.Get(_kind).ParseEvent(Json::writeString(writer,event),binding);
+                if(parsed){CapturedEvent item;item.historyEvent=*parsed;item.sourceProtocol="agent-dock-opencode-plugin-v1";item.nativeEventName=event["native_event"]["type"].asString();item.nativeMessageId=(*parsed)["message_id"].asString();item.nativeEventId=event["native_event"]["id"].isString()?event["native_event"]["id"].asString():"";item.nativeSessionId=_binding.nativeSessionId;item.sourceEventId=binding.eventId;item.peerPid=pid;item.capturedAtMs=Now();item.sourceEvidence["bound_root_pid"]=Json::UInt{_rootPid};captured.push_back(std::move(item));}
+            }
+            if(captured.empty())return fail("UnknownNativeSchema");
+            auto result=_snapshots->Submit(std::move(ticket),captured);
+            if(result["capture_error"]=="CaptureCapacity")Status("CaptureCapacity");
+            else if(result["history_admission"]=="NotDelivered")Status("HistoryNotDelivered");
+            else if(result["capture_outcome"]=="Accepted")Status(result["memory_admission"]=="NotDelivered"?"MemoryNotDelivered":result["history"].empty()?"CaptureExcluded":"HistorySavedQuotedUnknown");
+            else if(result["capture_outcome"]=="Retry")Status(result["memory_admission"]=="UnknownReceipt"?"MemoryUnknownReceipt":"CapturePending");
+            else if(result["capture_outcome"]=="Revoked")Status("CaptureRevoked");
+            else Status("CaptureRejected");
+            return result;
         }
     };
 }

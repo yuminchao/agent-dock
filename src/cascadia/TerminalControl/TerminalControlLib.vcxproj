@@ -49,6 +49,7 @@
     <ClInclude Include="XamlLights.h">
       <DependentUpon>XamlLights.idl</DependentUpon>
     </ClInclude>
+    <ClInclude Include="InitialConnectionState.h" />
     <ClInclude Include="TermControl.h">
       <DependentUpon>TermControl.xaml</DependentUpon>
     </ClInclude>

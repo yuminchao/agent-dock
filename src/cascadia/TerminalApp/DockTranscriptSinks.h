@@ -7,11 +7,15 @@
 #include <chrono>
 #include <thread>
 #include <exception>
+class DockAgentBrokerTests;
 namespace agent_dock
 {
     // 两个独立 cursor 与原票据重试，History 的锁/失败不能阻断 Memory 的读取。
     class DockTranscriptSinks
     {
+        friend class ::DockAgentBrokerTests;
+        // 测试显式转移拥有生命周期的清理回调；普通借用回调不进入析构线程。
+        std::function<HistoryHostResult(const std::string&,Json::Value)> _ownedCleanupForTest;
         struct Item { DockNativeTranscript::Record record; std::optional<CapturedEvent> event; bool observed{}; };
         struct HistoryPending { std::string ticket; std::vector<Item> items; size_t index{}; };
         struct MemoryPending { std::shared_ptr<MemoryTicket> ticket; Json::Value events; std::vector<Item> items; size_t index{}; bool done{},unknown{}; };
@@ -79,6 +83,21 @@ namespace agent_dock
             {
                 Item item{std::move(record),{},false};const auto& row=item.record.value;
                 if(!item.record.valid){if(_status)_status("UnknownNativeSchema");result.push_back(std::move(item));continue;}
+                if(_kind==AgentKind::Codex)
+                {
+                    if(row["type"]!="response_item"){result.push_back(std::move(item));continue;}
+                    if(!row["timestamp"].isString()){if(_status)_status("UnknownNativeSchema");result.push_back(std::move(item));continue;}
+                    const auto time=NativeSourceTime(row["timestamp"].asString());
+                    if(!time||(!row["ordinal"].isUInt64()&&!row["payload"]["id"].isString())){if(_status)_status("UnknownNativeSchema");result.push_back(std::move(item));continue;}
+                    auto binding=_binding;binding.eventId="codex-jsonl:"+binding.nativeSessionId+":"+std::to_string(item.record.begin);
+                    binding.messageId=row["payload"]["id"].isString()?row["payload"]["id"].asString():"codex-ordinal:"+binding.nativeSessionId+":"+row["ordinal"].asString();
+                    binding.revision=item.record.begin+1;binding.occurredAtMs=*time;
+                    Json::Value wrapper;wrapper["source_version"]="0.157.1";wrapper["native_event"]=row;
+                    const auto parsed=DockAdapterRegistry{}.Get(_kind).ParseEvent(Json::writeString(writer,wrapper),binding);
+                    if(parsed){item.event=CapturedEvent{*parsed,"codex-transcript-v1",row["payload"]["type"].asString(),row["payload"]["id"].isString()?row["payload"]["id"].asString():"","",binding.nativeSessionId,binding.eventId,pid,Now(),cursor.Evidence(item.record)};
+                        item.event->sourceEvidence["native_ordinal"]=row["ordinal"];item.event->sourceEvidence["bound_root_pid"]=static_cast<Json::UInt>(_rootPid);}
+                    result.push_back(std::move(item));continue;
+                }
                 if(row["type"]!="user"&&row["type"]!="assistant"){result.push_back(std::move(item));continue;}
                 if(!row["cwd"].isString()||std::filesystem::path{winrt::to_hstring(row["cwd"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal())
                 {if(_status)_status("NativeBindingMismatch");result.push_back(std::move(item));continue;}
@@ -115,8 +134,8 @@ namespace agent_dock
                     if(_status)_status("MemoryUnavailable");return authorization.result.response;
                 }
                 auto pending=std::make_unique<MemoryPending>();pending->ticket=authorization.ticket;
-                if(!Active()){_memoryHost->ReleaseCapture(pending->ticket);return Json::Value{};}
-                try{pending->items=Normalize(_memoryCursor.Read(path),pid,_memoryCursor);}catch(...){_memoryHost->ReleaseCapture(pending->ticket);throw;}
+                if(!Active()){pending->events=Json::Value{Json::arrayValue};_memoryPending=std::move(pending);return Json::Value{};}
+                try{pending->items=Normalize(_memoryCursor.Read(path),pid,_memoryCursor);}catch(...){pending->events=Json::Value{Json::arrayValue};_memoryPending=std::move(pending);throw;}
                 pending->events=Json::Value{Json::arrayValue};
                 for(const auto& item:pending->items)if(item.event)
                 {
@@ -160,8 +179,9 @@ namespace agent_dock
             {
                 if(!Active())return response;
                 if(!_historyCursor.HasUnread())return response;
-                Json::Value metadata;metadata["workspace_id"]=_binding.workspaceId;metadata["workspace_name"]=_binding.workspaceId;metadata["client_id"]=_binding.clientId;
-                metadata["agent_kind"]="claude-code";metadata["session_id"]=_binding.sessionId;metadata["session_name"]=_binding.sessionId;metadata["native_session_id"]=_binding.nativeSessionId;
+                Json::Value metadata;metadata["workspace_id"]=_binding.workspaceId;metadata["workspace_name"]=_binding.workspaceName.empty()?_binding.workspaceId:_binding.workspaceName;metadata["client_id"]=_binding.clientId;
+                metadata["agent_kind"]=_kind==AgentKind::Codex?"codex":"claude-code";metadata["session_id"]=_binding.sessionId;metadata["session_name"]=_binding.sessionName.empty()?_binding.sessionId:_binding.sessionName;metadata["native_session_id"]=_binding.nativeSessionId;
+                if(!_binding.clientVersion.empty())metadata["client_version"]=_binding.clientVersion;
                 const auto registered=Exchange("ensure_registered",metadata);
                 if(!registered.ok()||registered.response.isMember("error")){if(_status)_status("HistoryRegisterFailed");response["capture_error"]="HistoryRegisterFailed";return response;}
                 Json::Value binding;binding["workspace_id"]=_binding.workspaceId;binding["client_id"]=_binding.clientId;binding["session_id"]=_binding.sessionId;binding["pane_id"]=_binding.paneId;binding["native_session_id"]=_binding.nativeSessionId;
@@ -212,24 +232,27 @@ namespace agent_dock
             if(_historyPending)historyTickets.push_back(_historyPending->ticket);
             auto host=_memoryHost;auto pending=_memoryPending?_memoryPending->ticket:std::shared_ptr<MemoryTicket>{};
             auto channel=_ownsMemoryChannel?_memoryChannel:std::shared_ptr<MemoryChannel>{};auto receiptChannel=_receiptChannel;
-            const bool globalHistory=!_exchange;
+            const bool globalHistory=!_exchange||static_cast<bool>(_ownedCleanupForTest);
             if((!globalHistory||historyTickets.empty())&&!pending&&!channel&&!receiptChannel)return;
-            try{std::thread([historyTickets=std::move(historyTickets),globalHistory,host=std::move(host),pending=std::move(pending),channel=std::move(channel),receiptChannel=std::move(receiptChannel)]()mutable{
-                try{
-                const auto deadline=GetTickCount64()+15000;
+            try{std::thread([historyTickets=std::move(historyTickets),globalHistory,cleanup=std::move(_ownedCleanupForTest),host=std::move(host),pending=std::move(pending),channel=std::move(channel),receiptChannel=std::move(receiptChannel)]()mutable{
+                const auto fastRetryUntil=GetTickCount64()+15000;
                 do{
                     if(globalHistory)for(auto it=historyTickets.begin();it!=historyTickets.end();){
-                        Json::Value params;params["ticket"]=*it;const auto result=history_ui::Exchange("release_capture",params);
-                        if(result.ok()&&(result.response["result"]["released"]==true||result.response["error"]["code"]=="Stale"))it=historyTickets.erase(it);else ++it;
-                        if(GetTickCount64()>=deadline)break;
+                        bool released{};
+                        try{
+                            Json::Value params;params["ticket"]=*it;const auto result=cleanup?cleanup("release_capture",params):history_ui::Exchange("release_capture",params);
+                            released=result.ok()&&(result.response["result"]["released"]==true||result.response["error"]["code"]=="Stale");
+                        }catch(...){}
+                        if(released)it=historyTickets.erase(it);else ++it;
                     }
-                    if(host&&pending){const auto result=host->ReleaseCapture(pending);if(result.error!=HistoryHostError::Busy)pending.reset();}
-                    if(host&&channel){const auto result=host->Release(channel);if(result.error!=HistoryHostError::Busy)channel.reset();}
-                    if(host&&receiptChannel){const auto result=host->Release(receiptChannel);if(result.error!=HistoryHostError::Busy)receiptChannel.reset();}
+                    // 每个原资源独立清理；单次异常不得结束其他票据的重试。
+                    if(host&&pending)try{const auto result=host->ReleaseCapture(pending);if(result.error!=HistoryHostError::Busy)pending.reset();}catch(...){}
+                    if(host&&channel)try{const auto result=host->Release(channel);if(result.error!=HistoryHostError::Busy)channel.reset();}catch(...){}
+                    if(host&&receiptChannel)try{const auto result=host->Release(receiptChannel);if(result.error!=HistoryHostError::Busy)receiptChannel.reset();}catch(...){}
                     if((!globalHistory||historyTickets.empty())&&!pending&&!channel&&!receiptChannel)break;
-                    if(GetTickCount64()<deadline)Sleep(25);
-                }while(GetTickCount64()<deadline);
-                }catch(...){}
+                    // 期限仅降低频率，不丢弃仍 Busy 或结果未知的原 token。
+                    Sleep(GetTickCount64()<fastRetryUntil?25:1000);
+                }while(true);
             }).detach();}catch(...){}
         }
         // 绑定实际 Organizer 能力，不从事件 JSON 构造能力。
@@ -249,11 +272,11 @@ namespace agent_dock
         }
         // 两条线路分别建立本次接入 EOF，不扫描历史，也不重置既有同根接入 cursor。
         // Args: path: 官方明确路径。Returns: 无。Raises: 绑定/文件错误。
-        void Attach(const std::filesystem::path& path)
+        void Attach(const std::filesystem::path& path,bool freshVerified=false,const std::string& expectedIdentity={})
         {
             std::exception_ptr failure;
-            try{_historyCursor.Attach(path,_binding.nativeSessionId);_historyReady=true;}catch(...){failure=std::current_exception();if(_status)_status("TranscriptUnavailable");}
-            try{_memoryCursor.Attach(path,_binding.nativeSessionId);_memoryReady=true;}catch(...){failure=std::current_exception();if(_status)_status("MemoryUnavailable");}
+            try{_historyCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);_historyReady=true;}catch(...){failure=std::current_exception();if(_status)_status("TranscriptUnavailable");}
+            try{_memoryCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);_memoryReady=true;}catch(...){failure=std::current_exception();if(_status)_status("MemoryUnavailable");}
             if(!_historyReady&&!_memoryReady&&failure)std::rethrow_exception(failure);
         }
         // Memory 与 History 使用各自原票据/cursor；任一失败均继续尝试另一条线路。

@@ -389,10 +389,12 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
         PARTIAL_ACTION_ARG_BODY(NewTerminalArgs, NEW_TERMINAL_ARGS);
         ACTION_ARG(winrt::hstring, Type, L"");
         ACTION_ARG(winrt::guid, SessionId, winrt::guid{});
+        ACTION_ARG(winrt::hstring, DockRestoreDescriptor, L"");
         ACTION_ARG(bool, AppendCommandLine, false);
         ACTION_ARG(uint64_t, ContentId);
 
         static constexpr std::string_view SessionIdKey{ "sessionId" };
+        static constexpr std::string_view DockRestoreDescriptorKey{ "__dockRestore" };
         static constexpr std::string_view AppendCommandLineKey{ "appendCommandLine" };
         static constexpr std::string_view ContentKey{ "__content" };
 
@@ -408,7 +410,8 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
             auto otherAsUs = other.try_as<NewTerminalArgs>();
             if (otherAsUs)
             {
-                return otherAsUs->_Commandline == _Commandline &&
+                return otherAsUs->_DockRestoreDescriptor == _DockRestoreDescriptor &&
+                       otherAsUs->_Commandline == _Commandline &&
                        otherAsUs->_StartingDirectory == _StartingDirectory &&
                        otherAsUs->_TabTitle == _TabTitle &&
                        otherAsUs->_TabColor == _TabColor &&
@@ -433,6 +436,7 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
             JsonUtils::GetValueForKey(json, ProfileIndexKey, args->_ProfileIndex);
             JsonUtils::GetValueForKey(json, ProfileKey, args->_Profile);
             JsonUtils::GetValueForKey(json, SessionIdKey, args->_SessionId);
+            JsonUtils::GetValueForKey(json, DockRestoreDescriptorKey, args->_DockRestoreDescriptor);
             JsonUtils::GetValueForKey(json, TabColorKey, args->_TabColor);
             JsonUtils::GetValueForKey(json, SuppressApplicationTitleKey, args->_SuppressApplicationTitle);
             JsonUtils::GetValueForKey(json, ColorSchemeKey, args->_ColorScheme);
@@ -455,6 +459,7 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
             JsonUtils::SetValueForKey(json, ProfileIndexKey, args->_ProfileIndex);
             JsonUtils::SetValueForKey(json, ProfileKey, args->_Profile);
             JsonUtils::SetValueForKey(json, SessionIdKey, args->_SessionId);
+            JsonUtils::SetValueForKey(json, DockRestoreDescriptorKey, args->_DockRestoreDescriptor);
             JsonUtils::SetValueForKey(json, TabColorKey, args->_TabColor);
             JsonUtils::SetValueForKey(json, SuppressApplicationTitleKey, args->_SuppressApplicationTitle);
             JsonUtils::SetValueForKey(json, ColorSchemeKey, args->_ColorScheme);
@@ -473,6 +478,7 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
             copy->_ProfileIndex = _ProfileIndex;
             copy->_Profile = _Profile;
             copy->_SessionId = _SessionId;
+            copy->_DockRestoreDescriptor = _DockRestoreDescriptor;
             copy->_SuppressApplicationTitle = _SuppressApplicationTitle;
             copy->_ColorScheme = _ColorScheme;
             copy->_Elevate = _Elevate;
@@ -488,6 +494,7 @@ namespace winrt::Microsoft::Terminal::Settings::Model::implementation
         }
         void Hash(til::hasher& h) const
         {
+            h.write(DockRestoreDescriptor());
             h.write(Commandline());
             h.write(StartingDirectory());
             h.write(TabTitle());

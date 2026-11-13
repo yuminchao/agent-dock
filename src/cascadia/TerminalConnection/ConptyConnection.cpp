@@ -552,39 +552,89 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
 
     void ConptyConnection::WriteInput(const winrt::array_view<const char16_t> buffer)
     {
+        _WriteInput(buffer, nullptr);
+    }
+
+    HRESULT STDMETHODCALLTYPE ConptyConnection::WriteInputWithReceipt(const WCHAR* text, UINT32 length, ::IConptyWriteReceipt** receipt) noexcept
+    try
+    {
+        if (receipt) *receipt = nullptr;
+        if (!receipt || (!text && length)) return E_INVALIDARG;
+        return _WriteInput({ reinterpret_cast<const char16_t*>(text), length }, receipt);
+    }
+    CATCH_RETURN()
+
+    HRESULT ConptyConnection::_WriteInput(const winrt::array_view<const char16_t> buffer, ::IConptyWriteReceipt** receipt)
+    {
         const auto data = winrt_array_to_wstring_view(buffer);
 
         if (!_isConnected())
         {
-            return;
+            return HRESULT_FROM_WIN32(ERROR_PIPE_NOT_CONNECTED);
         }
 
         // Ensure a linear and predictable write order, even across multiple threads.
         // A ticket lock is the perfect fit for this as it acts as first-come-first-serve.
         std::lock_guard guard{ _writeLock };
+        if (_writeClosing.load(std::memory_order_acquire)) return HRESULT_FROM_WIN32(ERROR_OPERATION_ABORTED);
+
+        HRESULT trackingStatus = S_OK;
+        winrt::com_ptr<conpty::WriteReceipt> tracked;
+        if (receipt)
+        {
+            try
+            {
+                if (!_writeTracker)
+                {
+                    THROW_IF_FAILED(CoCreateGuid(&_writeInstance));
+                    _writeTracker = std::make_unique<conpty::WriteTracker<til::ticket_lock>>(_writeLock, _writeOverlapped);
+                }
+                THROW_HR_IF(HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW), _writeSequence == UINT64_MAX);
+                tracked.attach(new conpty::WriteReceipt(_writeInstance, ++_writeSequence));
+                tracked->AddRef();
+                *receipt = tracked.get();
+            }
+            catch (...) { trackingStatus = winrt::to_hresult(); }
+        }
+        else if (_writeTracker && _writeSequence != UINT64_MAX) ++_writeSequence;
 
         if (_writePending)
         {
             _writePending = false;
 
-            DWORD read;
-            if (!GetOverlappedResult(_pipe.get(), &_writeOverlapped, &read, TRUE))
+            DWORD read{};
+            const auto completed = GetOverlappedResult(_pipe.get(), &_writeOverlapped, &read, TRUE);
+            const auto error = completed ? ERROR_SUCCESS : GetLastError();
+            if (_writeTracker) _writeTracker->Complete(error, read);
+            if (!completed)
             {
                 // Not much we can do when the wait fails. This will kill the connection.
                 LOG_LAST_ERROR();
                 _hPC.reset();
-                return;
+                if (tracked) tracked->Finish(0, 0, HRESULT_FROM_WIN32(error));
+                return trackingStatus;
             }
         }
 
-        if (FAILED_LOG(til::u16u8(data, _writeBuffer)))
+        const auto conversion = til::u16u8(data, _writeBuffer);
+        if (FAILED_LOG(conversion))
         {
-            return;
+            if (tracked) tracked->Finish(0, 0, conversion);
+            return trackingStatus;
         }
 
-        if (!WriteFile(_pipe.get(), _writeBuffer.data(), gsl::narrow_cast<DWORD>(_writeBuffer.length()), nullptr, &_writeOverlapped))
+        DWORD writeError = ERROR_SUCCESS;
+        if (tracked)
         {
-            switch (const auto gle = GetLastError())
+            writeError = _writeTracker->Write(_pipe.get(), _writeBuffer.data(), gsl::narrow_cast<DWORD>(_writeBuffer.length()), tracked.get());
+        }
+        else if (!WriteFile(_pipe.get(), _writeBuffer.data(), gsl::narrow_cast<DWORD>(_writeBuffer.length()), nullptr, &_writeOverlapped))
+        {
+            writeError = GetLastError();
+        }
+        if (writeError != ERROR_SUCCESS)
+        {
+            switch (const auto gle = writeError)
             {
             case ERROR_BROKEN_PIPE:
                 _hPC.reset();
@@ -597,6 +647,17 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
                 break;
             }
         }
+        return trackingStatus;
+    }
+
+    ConptyConnection::~ConptyConnection()
+    {
+        _CloseWriteTracking();
+    }
+
+    void ConptyConnection::_CloseWriteTracking() noexcept
+    {
+        conpty::CloseWrites(_writeLock, _writeClosing, _pipe.get(), _writeOverlapped, _writePending, _writeTracker);
     }
 
     void ConptyConnection::Resize(uint32_t rows, uint32_t columns)
@@ -668,6 +729,7 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
     try
     {
         _transitionToState(ConnectionState::Closing);
+        _CloseWriteTracking();
 
         // This will signal ConPTY to send out a CTRL_CLOSE_EVENT to all attached clients.
         // Once they're all disconnected it'll close its half of the pipes.

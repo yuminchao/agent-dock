@@ -86,6 +86,8 @@ namespace agent_dock
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
         CaptureHandler capture;
+        FrameBegin beginFrame;
+        SnapshotCaptureHandler snapshotCapture;
         DWORD peerPid{};
         std::shared_ptr<MemoryChannel> channel;
         // 取得共享的发起门，使发布前的关闭也与 I/O 发起线性化。
@@ -113,6 +115,7 @@ namespace agent_dock
             while (Active())
             {
                 const auto deadline = GetTickCount64() + DeadlineMs;
+                auto originalTicket = beginFrame ? beginFrame(peerPid) : std::shared_ptr<SourceFrameTicket>{};
                 std::string line;
                 while (line.size() <= MaxFrame)
                 {
@@ -141,12 +144,13 @@ namespace agent_dock
                 Json::Value envelope;
                 std::string errors;
                 Json::Value response;
-                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !Allowed(envelope))) response = Failure(Json::nullValue, "InvalidRequest");
+                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !snapshotCapture && !Allowed(envelope))) response = Failure(Json::nullValue, "InvalidRequest");
                 else
                 {
                     const auto now = GetTickCount64();
                     if (now >= deadline) return;
-                    if (capture) response = capture(envelope, peerPid);
+                    if (snapshotCapture) response = snapshotCapture(envelope, peerPid, originalTicket);
+                    else if (capture) response = capture(envelope, peerPid);
                     else
                     {
                         auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
@@ -216,14 +220,14 @@ namespace agent_dock
         }
     };
     DockAgentBroker::~DockAgentBroker() { Stop(); }
-    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation, CaptureHandler capture)
+    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation, CaptureHandler capture, FrameBegin beginFrame, SnapshotCaptureHandler snapshotCapture)
     {
         if (_state) return {HistoryHostError::Busy, {}, L"会话端点已启动"};
         auto state = std::make_shared<State>();
         state->cancellation = std::move(cancellation);
         if (state->cancellation && (!state->cancellation->event || WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)) return {HistoryHostError::Unavailable, {}, L"会话已关闭"};
         HANDLE copy{};
-        if ((!host && !capture) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
+        if ((!host && !capture && !snapshotCapture) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->root.reset(copy);
         if (!Created(copy)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -246,7 +250,9 @@ namespace agent_dock
         state->pipe.reset(CreateNamedPipeW(state->name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &attributes));
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
-        if (!state->capture)
+        state->beginFrame = std::move(beginFrame);
+        state->snapshotCapture = std::move(snapshotCapture);
+        if (!state->capture && !state->snapshotCapture)
         {
             auto bound = host->Bind(workspace, MemoryActor::Agent);
             if (!bound.result.ok() || !bound.channel) return bound.result.ok() ? HistoryHostResult{HistoryHostError::Unauthorized, {}, L"绑定失败"} : bound.result;

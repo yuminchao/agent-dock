@@ -21,7 +21,7 @@ namespace agent_dock
             const auto& event = input["native_event"]; const auto& message = input["message"]; const auto& info = message["info"];
             if (event["type"] != "message.updated" && event["type"] != "message.part.updated" && event["type"] != "message.part.delta") return {};
             if (!info.isObject() || !info["id"].isString() || info["id"].asString().empty() || info["sessionID"] != binding.nativeSessionId ||
-                (info["role"] != "user" && info["role"] != "assistant") || !info["time"]["created"].isNumeric() || !message["parts"].isArray()) return {};
+                (info["role"] != "user" && info["role"] != "assistant") || !info["time"]["created"].isInt64() || info["time"]["created"].asInt64() < 0 || !message["parts"].isArray()) return {};
             const auto& props = event["properties"];
             const auto& native = event["type"] == "message.updated" ? props["info"] : event["type"] == "message.part.updated" ? props["part"] : props;
             const auto& nativeMid = event["type"] == "message.updated" ? native["id"] : native["messageID"];
@@ -29,7 +29,7 @@ namespace agent_dock
             std::string text;
             for (const auto& part : message["parts"])
             {
-                if (!part.isObject() || !part["id"].isString() || part["sessionID"] != binding.nativeSessionId || part["messageID"] != info["id"] || !part["type"].isString()) return {};
+                if (!part.isObject() || !part["id"].isString() || part["id"].asString().empty() || part["sessionID"] != binding.nativeSessionId || part["messageID"] != info["id"] || !part["type"].isString()) return {};
                 const auto type = part["type"].asString();
                 if (type != "text" && type != "reasoning" && type != "tool" && type != "file" && type != "step-start" && type != "step-finish" &&
                     type != "snapshot" && type != "patch" && type != "agent" && type != "retry" && type != "compaction" && type != "subtask") return {};
@@ -46,7 +46,8 @@ namespace agent_dock
             result["pane_id"] = binding.paneId; result["native_session_id"] = binding.nativeSessionId; result["event_id"] = binding.eventId;
             result["message_id"] = info["id"]; result["revision"] = Json::UInt64{binding.revision}; result["occurred_at_ms"] = info["time"]["created"];
             result["role"] = info["role"]; result["operation"] = "snapshot"; result["text"] = text; result["content_blocks"] = message["parts"];
-            result["is_final"] = info["role"] == "user" || info["time"]["completed"].isNumeric(); result["quoted_or_pasted"] = true;
+            if(info["time"].isMember("completed")&&(!info["time"]["completed"].isInt64()||info["time"]["completed"].asInt64()<info["time"]["created"].asInt64()))return {};
+            result["is_final"] = info["role"] == "user" || info["time"]["completed"].isInt64(); result["quoted_or_pasted"] = true;
             return result;
         }
     };

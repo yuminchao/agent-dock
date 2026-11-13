@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 #include "DockAdapters/DockAdapterRegistry.h"
 #include "DockAgentBroker.h"
 #include "DockStructuredCapture.h"
@@ -7,6 +7,9 @@
 #include <functional>
 #include <thread>
 #include <sddl.h>
+
+class DockCodexMemoryToolsTests;
+class DockClaudeConptyTests;
 
 namespace agent_dock
 {
@@ -25,12 +28,16 @@ namespace agent_dock
         std::function<Json::Value()> _openingRead;
         std::mutex _gate;
         friend class ::DockAgentBrokerTests;
+        friend class ::DockCodexMemoryToolsTests;
+        friend class ::DockClaudeConptyTests;
         std::shared_ptr<DockAgentBroker> _broker;
         std::shared_ptr<DockAgentCancellation> _cancellation{std::make_shared<DockAgentCancellation>()};
         std::function<void()> _afterStartForTest;
         std::atomic<bool> _closed{};
     public:
         std::wstring nativeSessionId;
+        // 本次可信 Probe 返回的运行客户端版本，不从旧来源文件推断。
+        std::wstring clientVersion;
         LaunchSpec launch;
         std::wstring commandline;
         std::atomic<bool> ready{};
@@ -82,14 +89,15 @@ namespace agent_dock
             return result;
         }
         // 为新会话生成专用配置及原生交互命令，不读取或修改用户配置。
-        // Args: client/workspace: 已验证绑定；application: 应用目录；directory: 本会话专属新目录。
+        // Args: client/workspace: 已验证绑定；application: 应用目录；directory: 专属新目录；captureCheckpoint: cursor 路径；resume: 已登记精确原生身份。
         // Returns: 生命周期控制器。 Raises: 路径、配置写入或适配错误。
         static std::shared_ptr<DockAgentLaunch> Prepare(const Client& client, const Workspace& workspace,
-            const std::filesystem::path& application, const std::filesystem::path& directory, const std::filesystem::path& captureCheckpoint = {})
+            const std::filesystem::path& application, const std::filesystem::path& directory, const std::filesystem::path& captureCheckpoint = {}, const std::optional<ResumeRequest>& resume = {})
         {
             auto self = std::make_shared<DockAgentLaunch>();
             self->_preparedAtMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-            self->launch = DockAdapterRegistry{}.Get(client.kind).BuildLaunch(client, workspace, {});
+            self->launch = DockAdapterRegistry{}.Get(client.kind).BuildLaunch(client, workspace, resume);
+            if(resume)self->nativeSessionId=resume->nativeId;
             self->_pipe = DockAgentBroker::NewPipeName();
             self->_capturePipe = DockAgentBroker::NewPipeName();
             if (self->_pipe.empty() || !std::filesystem::create_directory(directory)) throw std::runtime_error{"Session directory unavailable"};
@@ -125,7 +133,7 @@ namespace agent_dock
             auto& args = self->launch.args;
             if (client.kind == AgentKind::ClaudeCode)
             {
-                self->nativeSessionId = self->_capturePipe.substr(self->_capturePipe.size() - 36);
+                self->nativeSessionId = resume?resume->nativeId:self->_capturePipe.substr(self->_capturePipe.size() - 36);
                 auto plugin = application / L"adapters/claude-code";
                 if (std::filesystem::is_regular_file(plugin / L"hooks/forward.cjs"))
                 {
@@ -147,9 +155,9 @@ namespace agent_dock
                     Write(privatePlugin / L"hooks/hooks.json", Json::writeString(writer, hooks));
                     plugin = privatePlugin;
                 }
-                args = {L"--mcp-config", config.wstring(), L"--plugin-dir", plugin.wstring(), L"--session-id", self->nativeSessionId};
+                args = {L"--mcp-config", config.wstring(), L"--plugin-dir", plugin.wstring(), resume?L"--resume":L"--session-id", self->nativeSessionId};
             }
-            else if (client.kind == AgentKind::Dsh && mergeAvailable) args = {L"--config", config.wstring()};
+            else if (client.kind == AgentKind::Dsh && mergeAvailable) {args = {L"--config", config.wstring()};if(resume){args.emplace_back(L"--resume");args.push_back(resume->nativeId);}}
             else if (client.kind == AgentKind::Codex)
             {
                 args = {L"--no-daemon"};
@@ -162,7 +170,19 @@ namespace agent_dock
                 std::wstring array{L"["};
                 for (const auto& arg : server["args"]) { if (array.size() > 1) array += L","; array += literal(winrt::to_hstring(arg.asString()).c_str()); }
                 args.emplace_back(L"-c"); args.push_back(L"mcp_servers.agent_dock_memory.args=" + array + L"]");
+                const auto hook=application/L"adapters/codex/hook-mcp.mjs";
+                if(std::filesystem::is_regular_file(hook))
+                {
+                    wchar_t node[32768]{};const auto length=SearchPathW(nullptr,L"node.exe",nullptr,ARRAYSIZE(node),node,nullptr);
+                    if(!length||length>=ARRAYSIZE(node))throw std::runtime_error{"Capture requires Node executable"};
+                    args.insert(args.end(),{L"--enable",L"hooks"});
+                    args.emplace_back(L"-c");args.push_back(L"mcp_servers.agent_dock_hook.command="+literal(node));
+                    args.emplace_back(L"-c");args.push_back(L"mcp_servers.agent_dock_hook.args=["+literal(hook.wstring())+L"]");
+                    args.emplace_back(L"-c");args.emplace_back(L"mcp_servers.agent_dock_hook.env_vars=['AGENT_DOCK_EVENT_PIPE']");
+                    args.emplace_back(L"-c");args.emplace_back(LR"(hooks.SessionStart=[{hooks=[{type="mcp_tool",server="agent_dock_hook",tool="forward_hook",timeout=8,input={event={hook_event_name="${hook_event_name}",session_id="${session_id}",cwd="${cwd}",transcript_path="${transcript_path}",source="${source}"}}}]}])");
+                }
             }
+            if(resume&&client.kind==AgentKind::Codex){args.emplace_back(L"resume");args.push_back(resume->nativeId);}
             std::wstring arguments;
             for (const auto& arg : args) { if (!arguments.empty()) arguments += L' '; arguments += Quote(arg); }
             auto executable = self->launch.executable;
@@ -179,9 +199,11 @@ namespace agent_dock
             }
             // PowerShell 只承载每子进程环境和 .NET CreateProcess，参数由 CRT 编码；不通过脚本 eval 执行用户文本。
             std::wstring script = L"$ErrorActionPreference='Stop'\r\n";
-            if (client.kind == AgentKind::ClaudeCode || client.kind == AgentKind::OpenCode || client.kind == AgentKind::Dsh) script += L"$env:AGENT_DOCK_EVENT_PIPE=" + Ps(self->_capturePipe) + L"\r\n";
+            if (client.kind == AgentKind::ClaudeCode || client.kind == AgentKind::OpenCode || client.kind == AgentKind::Dsh || client.kind==AgentKind::Codex) script += L"$env:AGENT_DOCK_EVENT_PIPE=" + Ps(self->_capturePipe) + L"\r\n";
             if (client.kind == AgentKind::OpenCode)
             {
+                if(resume)script+=L"$env:AGENT_DOCK_NATIVE_SESSION_ID="+Ps(resume->nativeId)+L"\r\n";
+                else script+=L"Remove-Item Env:AGENT_DOCK_NATIVE_SESSION_ID -ErrorAction SilentlyContinue\r\n";
                 const auto helper = application / L"adapters/opencode/prepare-config.mjs";
                 if (std::filesystem::is_regular_file(helper))
                 {
@@ -205,20 +227,22 @@ namespace agent_dock
             return self;
         }
         // 在终端创建后、根绑定前固定 pane 与应用身份；只允许宿主调用。
-        // Args: client/workspace/session/pane: 当前窗口已创建对象；memory: 可信回调。
+        // Args: client/workspace/session/pane: 宿主对象；memory/nativeSession/status/history: 可信回调；sessionName: 模型显示名快照。
         // Returns: 无。 Raises: 内存分配失败。
         void ConfigureCapture(const Client& client, const Workspace& workspace, const std::wstring& session,
                               const std::wstring& pane, std::function<void(const CapturedEvent&)> memory = {},
                               std::function<void(const std::string&)> nativeSession = {},
                               std::function<void(const std::string&)> status = {},
-                              std::function<HistoryHostResult(const std::string&,Json::Value)> history = {})
+                              std::function<HistoryHostResult(const std::string&,Json::Value)> history = {}, const std::wstring& sessionName = {})
         {
-            if (client.kind != AgentKind::ClaudeCode && client.kind != AgentKind::OpenCode && client.kind != AgentKind::Dsh) return;
+            if (client.kind != AgentKind::ClaudeCode && client.kind != AgentKind::OpenCode && client.kind != AgentKind::Dsh && client.kind!=AgentKind::Codex) return;
             _memoryCapture = std::move(memory);
             EventBindings binding;
             binding.workspaceId = winrt::to_string(workspace.id); binding.clientId = winrt::to_string(client.id);
             binding.sessionId = winrt::to_string(session); binding.paneId = winrt::to_string(pane);
             binding.nativeSessionId = winrt::to_string(nativeSessionId);
+            binding.clientVersion=winrt::to_string(clientVersion);
+            binding.workspaceName=winrt::to_string(workspace.name);binding.sessionName=winrt::to_string(sessionName);
             _capture = std::make_shared<DockStructuredCapture>(std::move(binding), client.kind, workspace.path, [weak = weak_from_this()](const CapturedEvent& event) {
                 if (auto self = weak.lock()) if (self->_memoryCapture) self->_memoryCapture(event);
             }, std::move(nativeSession), _preparedAtMs, [weak = weak_from_this()] {
@@ -298,7 +322,7 @@ namespace agent_dock
             if (!published) candidate->Stop();
             if (_capture && !_closed)
             {
-                _capture->UseRoot(GetProcessId(root));
+                _capture->UseRootProcess(root);
                 auto receiver = std::make_shared<DockAgentBroker>();
                 const auto opening = host->Bind(workspace, MemoryActor::Agent);
                 bool openingPublished{};
@@ -323,9 +347,11 @@ namespace agent_dock
                 }
                 if (!organizerPublished && organizer.channel) host->Release(organizer.channel);
                 if(organizerPublished)_capture->UseMemory(host,organizer.channel);
+                _capture->RestoreKnownResume();
                 const auto capture = _capture;
                 const auto received = receiver->Start({}, workspace, root, _capturePipe, _cancellation,
-                    [capture](const Json::Value& frame, DWORD pid) { return capture->Receive(frame, pid); });
+                    {}, [capture](DWORD pid) { return capture->BeginFrame(pid); },
+                    [capture](const Json::Value& frame, DWORD pid, std::shared_ptr<SourceFrameTicket> ticket) { return capture->Receive(frame, pid, std::move(ticket)); });
                 std::lock_guard lock{_gate};
                 if (!_closed && received.ok()) _captureBroker = receiver;
                 else receiver->Stop();
