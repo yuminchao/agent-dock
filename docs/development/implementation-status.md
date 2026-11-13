@@ -18,6 +18,8 @@ Claude 随后也通过真实 MCP 按需读取两篇正文（`claude-memory-tools
 
 设置模型测试程序集也已重新编译并全量运行：159/159 通过，退出码 0，证据为 `settings-integration-final-build` 和 `settings-integration-final-tests` 日志。
 
+2026-11-14 重新编译终端控制层测试程序集，按上游方法隔离要求以普通 TAEF 宿主运行，29/29 通过、退出码 0（`control-integration-isolated-tests`）。先前 `/inproc` 尝试的 10 项阻碍源于运行器无法创建第二个隔离宿主，未修改产品或移除测试隔离属性来消除阻碍。
+
 2026-11-14 已从 `E:\java\agent-dock` 的干净提交 `f6b471d86` 完整构建 Release 预览，目录为 `E:\java\agent-dock-builds\preview-release-f6b471d86-202611132349`。独立复核全部 363 个载荷的长度及 SHA256、127 个第三方包声明与 225 份许可证文件，并确认上游 NOTICE 原文保留。另从含中文和空格的独立副本以隐藏窗口方式启动 EXE，进程持续存活并报告响应；主窗口句柄为零，故此项仅记进程启动检查，不作为可见界面或功能验收。检查后仅结束该次自有进程树，原预览目录保持分发状态。
 
 该预览包含上述已通过的 Codex／Claude 会话与采集接入；后续 Claude MCP 正文工具验收、自动整理的真实输入来源接线、界面与兼容清单等仍在推进，尚未向指定 GitHub 仓库发布。
