@@ -16,6 +16,10 @@ Claude Code 的真实交互 CLI 已完成三阶段组件验收（1/1 通过）�
 
 设置模型测试程序集也已重新编译并全量运行：159/159 通过，退出码 0，证据为 `settings-integration-final-build` 和 `settings-integration-final-tests` 日志。
 
+2026-11-14 已从 `E:\java\agent-dock` 的干净提交 `f6b471d86` 完整构建 Release 预览，目录为 `E:\java\agent-dock-builds\preview-release-f6b471d86-202611132349`。独立复核全部 363 个载荷的长度及 SHA256、127 个第三方包声明与 225 份许可证文件，并确认上游 NOTICE 原文保留。另从含中文和空格的独立副本以隐藏窗口方式启动 EXE，进程持续存活并报告响应；主窗口句柄为零，故此项仅记进程启动检查，不作为可见界面或功能验收。检查后仅结束该次自有进程树，原预览目录保持分发状态。
+
+该预览包含上述已通过的 Codex／Claude 会话与采集接入；后续 Claude MCP 正文工具验收、自动整理的真实输入来源接线、界面与兼容清单等仍在推进，尚未向指定 GitHub 仓库发布。
+
 ## 已完成的基础工作
 
 - 固定 Windows Terminal 上游提交 `cbc857bdf7749981890c5b561ee44ea31948bfb1`，在独立 `codex/agent-dock` 分支开发。
