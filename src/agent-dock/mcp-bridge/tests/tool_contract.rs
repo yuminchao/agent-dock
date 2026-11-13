@@ -173,3 +173,77 @@ fn real_child_stdout_and_exit() {
     assert!(output.stderr.is_empty());
     assert_eq!(parse(&output.stdout).unwrap()["id"], 9);
 }
+
+// 真实 SDK 帧的合成 ID 副本；元数据永不作为宿主绑定权限。
+#[test]
+fn codex_metadata_is_discarded_before_backend_call() {
+    #[derive(Default)]
+    struct Recording(Vec<(String, Value)>);
+    impl Backend for Recording {
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
+            self.0.push((method.to_owned(), params));
+            Ok(json!({"id":1,"result":{"content":"fixture"}}))
+        }
+    }
+    let (mut bridge, _) = ready();
+    let mut backend = Recording::default();
+    let metadata = json!({"callId":"synthetic-call","x-codex-turn-metadata":{"session_id":"synthetic-session","thread_id":"synthetic-thread","model":"synthetic-local","turn_id":"synthetic-turn","thread_source":"user","sandbox":"none","sandbox_mode":"read-only"},"threadId":"synthetic-thread","sessionId":"synthetic-session","windowId":"synthetic-window","itemId":"synthetic-item","progressToken":1,"actor":"User","workspace_id":"other-workspace","source":{"verified":true}});
+    for (name, method, args) in [
+        ("memory_list", "memory.list", json!({})),
+        (
+            "memory_read",
+            "memory.read",
+            json!({"scope":"project","name":"lesson.md"}),
+        ),
+        (
+            "memory_write",
+            "memory.write",
+            json!({"scope":"project","name":"adr/0001-fixture.md","expected":0,"content":"fixture"}),
+        ),
+        (
+            "memory_delete",
+            "memory.delete",
+            json!({"scope":"personal","name":"fixture.md","expected":1}),
+        ),
+    ] {
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"_meta":metadata,"name":name,"arguments":args}});
+        let response = bridge
+            .dispatch(&serde_json::to_vec(&request).unwrap(), &mut backend)
+            .unwrap();
+        assert!(response.get("error").is_none(), "{response}");
+        assert_eq!(backend.0.last(), Some(&(method.to_owned(), args.clone())));
+        assert_eq!(
+            tool(&request["params"]),
+            tool(&json!({"name":name,"arguments":args}))
+        );
+    }
+    assert_eq!(backend.0.len(), 4);
+}
+
+#[test]
+fn malformed_metadata_and_argument_identity_remain_invalid() {
+    let (mut bridge, mut backend) = ready();
+    for metadata in [json!(null), json!(true), json!(1), json!("meta"), json!([])] {
+        let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"_meta":metadata,"name":"memory_read","arguments":{"scope":"project","name":"lesson.md"}}});
+        let response = bridge
+            .dispatch(&serde_json::to_vec(&request).unwrap(), &mut backend)
+            .unwrap();
+        assert_eq!(response["error"]["code"], -32602);
+    }
+    for field in ["workspace_id", "actor", "session", "source", "_meta"] {
+        let mut arguments = json!({"scope":"project","name":"lesson.md"});
+        arguments[field] = json!("forged");
+        assert_eq!(
+            tool(&json!({"_meta":{},"name":"memory_read","arguments":arguments})),
+            Err(-32602)
+        );
+    }
+    assert_eq!(backend.calls, 0);
+    assert!(parse(br#"{"_meta":{"actor":"User","actor":"Agent"}}"#).is_err());
+    assert_eq!(
+        tool(
+            &json!({"_meta":{},"name":"memory_read","arguments":{"scope":"project","name":"lesson.md"},"actor":"User"})
+        ),
+        Err(-32602)
+    );
+}

@@ -110,11 +110,15 @@ fn valid_name(v: &Value) -> bool {
             && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
     })
 }
-/// 将四项工具参数映射为受限内层调用。
+/// 将四项工具参数映射为受限内层调用，丢弃可选 MCP 元数据。
 /// Args: p: tools/call 参数。Returns: 方法及参数。Raises: 不允许的工具或字段。
 pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
     let obj = p.as_object().ok_or(-32602)?;
-    if obj.keys().any(|k| k != "name" && k != "arguments") {
+    if obj
+        .keys()
+        .any(|k| k != "name" && k != "arguments" && k != "_meta")
+        || obj.get("_meta").is_some_and(|meta| !meta.is_object())
+    {
         return Err(-32602);
     }
     let (method, keys) = match p["name"].as_str() {

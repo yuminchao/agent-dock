@@ -2,6 +2,8 @@
 
 启动：`agent-dock-mcp.exe --pipe NAME --host-pid PID`。NAME、PID 是公开定位信息，均不是授权凭据；不读取用户 CLI 配置、模型凭据或环境密钥，不传管理 bootstrap。宿主进程对象在启动时固定；客户端连接后核验真实服务 PID、同用户 SID 和创建时间。最终身份由 C++ 会话管道对真实 ConPTY 根进程后代的验证决定，固定 Agent/workspace/channel，桥不能绑定身份。
 
+Windows 的 NAME 支持原短名称，以及启动器传入的规范本机路径 `\\.\pipe\NAME`。仅精确剥离一次该前缀，余下名称仍须为 1–200 个 ASCII 字母、数字、连字符或下划线。远程 UNC、localhost 别名、其他设备前缀、嵌套路径及路径穿越均拒绝；管道路径本身不授予权限，宿主句柄、SID、服务 PID 和进程创建时间验证不变。
+
 ## MCP 契约
 
 只支持 JSON-RPC 2.0 JSONL。明确支持 `2024-11-05`、`2025-03-26`、`2025-06-18`；未知请求版本回传最新已支持版本 `2025-06-18`，客户端自行决定是否断开。initialize 返回 tools capability，客户端发送 `notifications/initialized` 后才可调用工具；支持 ping。通知和未知通知无响应，通知形式的 tools/call 不执行写操作。EOF 退出，stdout 仅协议 JSON；stderr 仅固定诊断，不输出请求、正文、路径或异常。
@@ -14,6 +16,8 @@
 | memory_delete | scope、name、expected |
 
 scope 仅 personal/project；name 为相对 `.md` 路径；expected 是 u64 整数；content 为字符串。不接受其他字段，尤其 workspace_id/actor/session/context/source。不暴露 export、versions、restore、set_enabled 或管理信封。底层可由可信启动钩子调用 memory.opening，但它不出现在模型工具列表。
+
+`tools/call.params` 顶层仅允许 `name`、`arguments` 和可选 `_meta`。`_meta` 必须是对象，允许客户端扩展字段（如 Codex 的 callId、turn metadata 和 progressToken），随后整体丢弃，不进入后端请求；其中的 actor、workspace、session、source 或 sandbox 声明不能证明身份、权限或用户授权。工具 `arguments` 仍严格限制为上表字段，额外身份字段或内嵌 `_meta` 均拒绝。缺省元数据兼容原调用，null/数组/字符串等非对象返回 InvalidParams，原帧大小、递归和重复字段限制继续生效。依据 [MCP 2025-06-18 通用字段](https://modelcontextprotocol.io/specification/2025-06-18/basic#meta) 与 [官方 Request schema](https://github.com/modelcontextprotocol/modelcontextprotocol/blob/main/schema/2025-06-18/schema.ts)。
 
 参数错误返回 JSON-RPC InvalidParams；业务失败返回文本 content 和 isError:true，保留后端固定业务错误（含 Disabled/OverBudget 详细信息）。关闭时工具仍可列举，调用由服务返回 Disabled，不产生正文。路径权限、人工文档保护、预算及 CAS 均由真正后端决定，桥不伪造来源作者。
 

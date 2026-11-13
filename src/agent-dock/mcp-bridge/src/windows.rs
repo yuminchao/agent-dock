@@ -196,6 +196,8 @@ unsafe fn send(pipe: &Handle, parent: &Handle, bytes: &[u8], deadline: Instant) 
 /// 验证服务 PID、同用户 SID 和稳定进程创建时间后交换一次 JSONL。
 /// Args: name: 公共管道名；pid: 预期宿主；bytes: 请求。Returns: 响应帧。Raises: 固定 I/O 错误。
 pub fn exchange(name: &str, host: &Host, bytes: &[u8]) -> io::Result<Vec<u8>> {
+    // 仅剥离一次规范本机前缀，其余输入仍须满足原短名称白名单。
+    let name = name.strip_prefix(r"\\.\pipe\").unwrap_or(name);
     if name.is_empty()
         || name.len() > 200
         || !name
@@ -339,6 +341,46 @@ mod tests {
                 assert_eq!(r.unwrap()["error"]["code"], "Disabled");
             }
             t.join().unwrap();
+        }
+    }
+    #[test]
+    fn actual_canonical_local_pipe_path_reaches_server() {
+        let (name, worker) = fixture(
+            b"{\"id\":1,\"result\":{\"content\":\"full-path-fixture\"}}\n",
+            Duration::ZERO,
+        );
+        let mut client = Client::new(format!(r"\\.\pipe\{name}"), std::process::id());
+        let result = client.call("memory.read", json!({"scope":"project","name":"lesson.md"}));
+        // 红测试也正常结束自有服务器；补救调用不替代完整路径的原断言。
+        if result.is_err() {
+            let mut cleanup = Client::new(name, std::process::id());
+            let _ = cleanup.call("memory.list", json!({}));
+        }
+        worker.join().unwrap();
+        assert_eq!(result.unwrap()["result"]["content"], "full-path-fixture");
+    }
+    #[test]
+    fn noncanonical_pipe_paths_are_rejected() {
+        let host = Host::open(std::process::id()).unwrap();
+        for name in [
+            "",
+            r"\\.\pipe\",
+            r"\\remote\pipe\fixture",
+            r"\\localhost\pipe\fixture",
+            r"\\?\pipe\fixture",
+            r"\\.\PIPE\fixture",
+            r"//./pipe/fixture",
+            r"\\.\pipe\..\fixture",
+            r"\\.\pipe\nested\fixture",
+            r"\\.\pipe\a/b",
+            r"\\.\pipe\\\.\pipe\fixture",
+            "fixture\0suffix",
+            "fixture.md",
+        ] {
+            assert!(exchange(name, &host, b"{}\n").is_err(), "{name:?}");
+        }
+        for name in ["a".repeat(201), format!(r"\\.\pipe\{}", "a".repeat(201))] {
+            assert!(exchange(&name, &host, b"{}\n").is_err());
         }
     }
     #[test]
