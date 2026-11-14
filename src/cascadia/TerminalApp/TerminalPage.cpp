@@ -5184,7 +5184,7 @@ namespace winrt::TerminalApp::implementation
         applicationState.DismissedMessages(std::move(messages));
     }
 
-    // 同步窗口主题与活动内容配色，侧栏复用活动窗格的实际背景画刷。
+    // 同步窗口主题与活动内容配色，侧栏独立绘制活动终端的不透明底色。
     // Args: 无。Returns: 无。Raises: XAML 主题资源或画刷访问错误。
     void TerminalPage::_updateThemeColors()
     {
@@ -5232,7 +5232,16 @@ namespace winrt::TerminalApp::implementation
             }
         }
 
-        DockNavigation().Background(terminalBrush ? terminalBrush : backgroundSolidBrush);
+        til::color sidebarColor{ backgroundSolidBrush.Color() };
+        if (const auto control{ _GetActiveControl() })
+        {
+            sidebarColor = control.BackgroundColor();
+        }
+        else if (terminalBrush)
+        {
+            sidebarColor = ThemeColor::ColorFromBrush(terminalBrush);
+        }
+        DockNavigation().Background(Media::SolidColorBrush{ sidebarColor.with_alpha(255) });
 
         // GH#19604: Get the theme's tabRow color to use as the acrylic tint.
         const auto tabRowBg{ theme.TabRow() ? (_activated ? theme.TabRow().Background() :
