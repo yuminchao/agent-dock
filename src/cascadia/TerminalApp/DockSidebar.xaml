@@ -17,13 +17,13 @@
             <TextBlock Text="项目" VerticalAlignment="Center" />
             <Button x:Name="AddWorkspaceButton" AutomationProperties.AutomationId="AddWorkspaceButton" Content="＋" HorizontalAlignment="Right" AutomationProperties.Name="添加项目" />
         </Grid>
-        <ListView x:Name="WorkspaceList" AutomationProperties.AutomationId="WorkspaceList" Grid.Row="1" Height="180" SelectionMode="Single" AutomationProperties.Name="项目列表" />
+        <ListView x:Name="WorkspaceList" AutomationProperties.AutomationId="WorkspaceList" Grid.Row="1" Height="180" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="项目列表" />
         <Border Grid.Row="2" Height="1" Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />
         <Grid Grid.Row="3">
             <TextBlock Text="Agent 与会话" VerticalAlignment="Center" />
             <Button x:Name="AddAgentButton" AutomationProperties.AutomationId="AddAgentButton" Content="＋" HorizontalAlignment="Right" IsEnabled="False" AutomationProperties.Name="添加 Agent" />
         </Grid>
-        <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="4" SelectionMode="Single" AutomationProperties.Name="Agent 与会话树" />
+        <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="4" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="Agent 与会话树" />
         <Button x:Name="NewTerminalButton" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
         <StackPanel Grid.Row="6">
             <Button x:Name="MemoryButton" AutomationProperties.AutomationId="DockMemoryButton" Content="长期记忆" HorizontalAlignment="Stretch" AutomationProperties.Name="管理个人及当前项目长期记忆" />
