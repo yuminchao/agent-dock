@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 # 机器可读构建证据共用函数；不生成或替代项目交付文档。
 function Get-BuildSourceIdentity([string]$Repository) {
     <#
@@ -40,7 +40,7 @@ function Get-NativeBuildPayloadFiles([string]$Root) {
         }
     }
     Get-ChildItem -LiteralPath $Root -File -Force|Where-Object Extension -in '.exe','.dll','.pdb','.pri','.winmd','.xml','.ttf'
-    foreach($name in @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses','runtime','cli-runtime')){Read-ResourceTree (Get-Item -LiteralPath (Join-Path $Root $name))}
+    foreach($name in @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','bootstrap-scripts','licenses','runtime','cli-runtime')){Read-ResourceTree (Get-Item -LiteralPath (Join-Path $Root $name))}
 }
 function Get-VerifiedBuildEvidence([string]$Repository,[string]$Runtime,[string]$Configuration,[object[]]$Files,[bool]$IncludeSymbols=$true) {
     <#
