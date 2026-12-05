@@ -1,5 +1,7 @@
 #include "precomp.h"
 #include "../TerminalApp/DockWorkbenchServices.h"
+#include "../TerminalApp/DockAgentPolicy.h"
+#include "../TerminalApp/DockBootstrapResult.h"
 #include <deque>
 using namespace agent_dock;
 class DockWorkbenchServicesTests
@@ -398,5 +400,103 @@ process.stdout.write(JSON.stringify({protocolVersion:1,requestId:r.requestId,ope
         VERIFY_IS_FALSE(ui.empty());subscription.reset();
         while(!ui.empty()){auto f=std::move(ui.front());ui.pop_front();f();}
         VERIFY_ARE_EQUAL(size_t{0},deliveries);
+    }
+    TEST_METHOD(AgentPolicyRegistryAndBatResultParsing)
+    {
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::error_code ec; std::filesystem::remove_all(root, ec); });
+        std::filesystem::create_directories(root);
+
+        for (const auto& option : EnabledDockAgents)
+        {
+            const auto* found = FindDockAgentOption(option.kind);
+            VERIFY_IS_NOT_NULL(found);
+            VERIFY_IS_TRUE(std::wstring_view{ found->id }.size() > 0);
+            VERIFY_IS_TRUE(std::wstring_view{ found->name }.size() > 0);
+            VERIFY_IS_TRUE(std::wstring_view{ found->bootstrapScript }.ends_with(L".bat"));
+            const auto scriptPath = DockAgentBootstrapScriptPath(root, option.kind);
+            VERIFY_ARE_EQUAL((root / L"bootstrap-scripts" / option.bootstrapScript).wstring(), scriptPath.wstring());
+        }
+
+        const auto fakeCli = root / L"fake-cli.exe";
+        { std::ofstream out{ fakeCli, std::ios::binary }; out << "bin"; }
+        const auto okResult = root / L"ok.json";
+        {
+            auto escaped = winrt::to_string(fakeCli.wstring());
+            std::string jsonPath;
+            for (char ch : escaped) { if (ch == '\\') jsonPath += "\\\\"; else jsonPath.push_back(ch); }
+            std::ofstream out{ okResult, std::ios::binary };
+            out << "{\"ok\":true,\"executable\":\"" << jsonPath << "\",\"version\":\"2.3.4\"}";
+        }
+        const auto parsed = ReadBatBootstrapResult(okResult);
+        VERIFY_IS_TRUE(parsed.has_value());
+        VERIFY_IS_TRUE(parsed->ok);
+        VERIFY_ARE_EQUAL(fakeCli.wstring(), parsed->executable);
+        VERIFY_ARE_EQUAL(std::wstring{ L"2.3.4" }, parsed->version);
+
+        const auto badRel = root / L"rel.json";
+        { std::ofstream out{ badRel, std::ios::binary }; out << R"({"ok":true,"executable":"relative.exe"})"; }
+        VERIFY_IS_FALSE(ReadBatBootstrapResult(badRel).has_value());
+
+        const auto badMissing = root / L"missing.json";
+        { std::ofstream out{ badMissing, std::ios::binary }; out << R"({"ok":true,"executable":"C:\\nonexistent\\cli.exe"})"; }
+        VERIFY_IS_FALSE(ReadBatBootstrapResult(badMissing).has_value());
+
+        const auto badJson = root / L"corrupt.json";
+        { std::ofstream out{ badJson, std::ios::binary }; out << "{broken"; }
+        VERIFY_IS_FALSE(ReadBatBootstrapResult(badJson).has_value());
+    }
+    TEST_METHOD(QuickAddSkipsProbeWhenRecordValidAndFallsBackWhenMissing)
+    {
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::error_code ec; std::filesystem::remove_all(root, ec); });
+        std::filesystem::create_directories(root / L"projA");
+        std::filesystem::create_directories(root / L"projB");
+        std::filesystem::create_directories(root / L"private");
+
+        DockStore seed{ (root / L"private/workbench.json").wstring() };
+        const auto projA = seed.AddWorkspace((root / L"projA").wstring(), L"A");
+        const auto projB = seed.AddWorkspace((root / L"projB").wstring(), L"B");
+        seed.Save();
+
+        const auto fakeCli = root / L"agy.exe";
+        { std::ofstream out{ fakeCli, std::ios::binary }; out << "bin"; }
+
+        std::deque<std::function<void()>> work;
+        const auto drain = [&] { while (!work.empty()) { auto fn = std::move(work.front()); work.pop_front(); fn(); } };
+        auto service = DockWorkbenchServices::Create({ root.wstring(), (root / L"private").wstring() }, [&](auto fn) { work.push_back(std::move(fn)); });
+        auto endpoint = std::make_shared<DockPageTerminalBackend::Endpoint>();
+        service->Router()->Register(1, endpoint);
+        auto sub = service->Subscribe(1, [](auto fn) { fn(); }, [](auto) {});
+        drain();
+
+        // 无 bootstrap-records 时必须返回 MaintenanceRequired（触发首次交互式检测）。
+        BootstrapReuseResult firstResult = BootstrapReuseResult::Submitted;
+        service->TryQuickAddAgent({ L"first-add", { projA.id, {}, {} }, 1 }, AgentKind::Antigravity, [&](auto r, auto) { firstResult = r; });
+        drain();
+        VERIFY_IS_TRUE(firstResult == BootstrapReuseResult::MaintenanceRequired);
+
+        // 通过 CompleteInteractiveBootstrap 落盘记录并直加，不需要真实 Probe。
+        BootstrapReuseResult completeResult = BootstrapReuseResult::MaintenanceRequired;
+        service->CompleteInteractiveBootstrap({ L"complete-add", { projA.id, {}, {} }, 1 }, AgentKind::Antigravity, fakeCli.wstring(), L"1.5.24", [&](auto r, auto) { completeResult = r; });
+        drain();
+        VERIFY_IS_TRUE(completeResult == BootstrapReuseResult::Submitted);
+
+        // 切换到另一个项目 projB，再次调用 TryQuickAddAgent 应直接 Submitted，无需检测。
+        BootstrapReuseResult secondResult = BootstrapReuseResult::MaintenanceRequired;
+        service->TryQuickAddAgent({ L"second-add", { projB.id, {}, {} }, 1 }, AgentKind::Antigravity, [&](auto r, auto) { secondResult = r; });
+        drain();
+        VERIFY_IS_TRUE(secondResult == BootstrapReuseResult::Submitted);
+
+        // 删除已记录的可执行文件后，TryQuickAddAgent 应自动回退到 MaintenanceRequired。
+        std::filesystem::remove(fakeCli);
+        BootstrapReuseResult missingResult = BootstrapReuseResult::Submitted;
+        service->TryQuickAddAgent({ L"missing-add", { projB.id, {}, {} }, 1 }, AgentKind::Antigravity, [&](auto r, auto) { missingResult = r; });
+        drain();
+        VERIFY_IS_TRUE(missingResult == BootstrapReuseResult::MaintenanceRequired);
     }
 };

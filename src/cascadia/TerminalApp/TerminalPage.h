@@ -365,7 +365,7 @@ namespace winrt::TerminalApp::implementation
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
-        safe_void_coroutine _DockAddAgent();
+        safe_void_coroutine _DockAddAgent(agent_dock::AgentKind kind = agent_dock::AgentKind::Codex);
         // 确认后移除捕获的 Agent 登记；存在活动终端时提示先关闭。
         // Args: workspaceId/clientId: 项目与 Agent 身份。Returns: 异步完成。Raises: 错误显示在侧栏。
         safe_void_coroutine _DockDeleteAgent(std::wstring workspaceId, std::wstring clientId);

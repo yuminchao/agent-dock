@@ -119,6 +119,7 @@ namespace agent_dock
             void Finish(BootstrapReuseResult value,std::optional<OperationError> failure={}){if(result)return;result=value;error=std::move(failure);auto notify=std::move(callbacks);for(const auto& callback:notify)callback(value,error);}
         };
         std::map<std::wstring,std::shared_ptr<Reuse>> reuse;
+        std::wstring runtimeRoot;
         std::wstring privateRoot;
         std::shared_ptr<const std::vector<WorkspaceView>> startupWorkspaces;
         // 在串行队列核验原窗口和项目，不依赖当前选择。Args: source 固定来源。Returns: 是否可提交。Raises: 无。
@@ -143,7 +144,7 @@ namespace agent_dock
         auto service=std::make_shared<DockWorkbenchServices>();auto s=std::make_shared<State>();service->_state=s;
         auto execute=worker;
         if(!worker){s->worker=std::make_shared<Worker>();worker=s->worker->Scheduler();s->cliWorker=std::make_shared<Worker>();execute=s->cliWorker->Scheduler();}
-        s->post=worker;s->privateRoot=roots.privateRoot;
+        s->post=worker;s->runtimeRoot=roots.runtime;s->privateRoot=roots.privateRoot;
         // 外部 CLI 只在专用串行线程执行；结果和全部 Controller/Host 意图仍回控制队列。
         s->runtime=std::make_shared<DockCliRuntime>(roots.runtime,execute,worker);
         s->contexts=std::make_shared<DockTerminalContextRegistry>();
@@ -310,6 +311,8 @@ namespace agent_dock
         }
         return sharedService;
     }
+    std::wstring DockWorkbenchServices::RuntimeRoot() const { return _state->runtimeRoot; }
+    std::wstring DockWorkbenchServices::PrivateRoot() const { return _state->privateRoot; }
     std::shared_ptr<DockPageTerminalBackend> DockWorkbenchServices::Router() const {return _state->router;}
     std::shared_ptr<DockTerminalHost> DockWorkbenchServices::Host() const {return _state->host;}
     std::shared_ptr<DockTerminalContextRegistry> DockWorkbenchServices::Contexts() const {return _state->contexts;}
@@ -321,6 +324,112 @@ namespace agent_dock
         }
         return {};
     }
+    void DockWorkbenchServices::TryQuickAddAgent(OperationContext source, AgentKind kind, std::function<void(BootstrapReuseResult, std::optional<OperationError>)> done)
+    {
+        _state->post([s = _state, source = std::move(source), kind, done = std::move(done)]() mutable {
+            if (!IsDockAgentEnabled(kind))
+            {
+                done(BootstrapReuseResult::RegistrationFailed, OperationError{ L"agent_disabled", L"bootstrap", L"此 Agent 类型尚未开放", false });
+                return;
+            }
+            if (!s->controller || !s->ReuseSourceAlive(source))
+            {
+                done(BootstrapReuseResult::SourceGone, {});
+                return;
+            }
+            const auto recordPath = (std::filesystem::path{ s->privateRoot } / L"bootstrap-records" / (std::to_wstring(static_cast<int>(kind)) + L".json")).wstring();
+            const auto record = LoadBootstrapRecord(recordPath, kind, L"");
+            if (!record)
+            {
+                done(BootstrapReuseResult::MaintenanceRequired, {});
+                return;
+            }
+            const auto entry = !record->resolvedExecutable.empty() ? record->resolvedExecutable : record->client.configuredPath;
+            std::error_code ec;
+            if (entry.empty() || !std::filesystem::path{ entry }.is_absolute() || !std::filesystem::is_regular_file(entry, ec) || ec)
+            {
+                done(BootstrapReuseResult::MaintenanceRequired, {});
+                return;
+            }
+            const auto version = record->version.empty() ? L"verified" : record->version;
+            s->controller->Submit(
+                { SessionAction::AddAgent, source, AgentRegistration{ kind, entry, true, version }, {} },
+                [weak = std::weak_ptr<State>{ s }, source, done = std::move(done)](OperationResult result) {
+                    const auto owner = weak.lock();
+                    done(!owner || !owner->ReuseSourceAlive(source)
+                             ? BootstrapReuseResult::SourceGone
+                             : (result.ok ? BootstrapReuseResult::Submitted : BootstrapReuseResult::RegistrationFailed),
+                         result.error);
+                });
+        });
+    }
+
+    void DockWorkbenchServices::CompleteInteractiveBootstrap(OperationContext source, AgentKind kind, std::wstring detectedPath, std::wstring detectedVersion, std::function<void(BootstrapReuseResult, std::optional<OperationError>)> done)
+    {
+        _state->post([s = _state, source = std::move(source), kind, detectedPath = std::move(detectedPath), detectedVersion = std::move(detectedVersion), done = std::move(done)]() mutable {
+            if (!IsDockAgentEnabled(kind))
+            {
+                done(BootstrapReuseResult::RegistrationFailed, OperationError{ L"agent_disabled", L"bootstrap", L"此 Agent 类型尚未开放", false });
+                return;
+            }
+            if (!s->controller || !s->ReuseSourceAlive(source))
+            {
+                done(BootstrapReuseResult::SourceGone, {});
+                return;
+            }
+            auto commitVerified = [weak = std::weak_ptr<State>{ s }, source, kind, done](const std::wstring& entry, const std::wstring& version) mutable {
+                const auto owner = weak.lock();
+                if (!owner || !owner->controller || !owner->ReuseSourceAlive(source))
+                {
+                    done(BootstrapReuseResult::SourceGone, {});
+                    return;
+                }
+                try
+                {
+                    BootstrapView record;
+                    record.client = { kind, entry };
+                    record.sources.push_back({ source, false, false, L"" });
+                    record.probe = { true, entry, entry, version.empty() ? L"verified" : version, { true, true, true, true, false, false }, {} };
+                    const auto recordPath = (std::filesystem::path{ owner->privateRoot } / L"bootstrap-records" / (std::to_wstring(static_cast<int>(kind)) + L".json")).wstring();
+                    SaveBootstrapRecord(record, recordPath);
+                }
+                catch (...) { }
+                owner->controller->Submit(
+                    { SessionAction::AddAgent, source, AgentRegistration{ kind, entry, true, version.empty() ? L"verified" : version }, {} },
+                    [weak, source, done](OperationResult result) mutable {
+                        const auto live = weak.lock();
+                        done(!live || !live->ReuseSourceAlive(source)
+                                 ? BootstrapReuseResult::SourceGone
+                                 : (result.ok ? BootstrapReuseResult::Submitted : BootstrapReuseResult::RegistrationFailed),
+                             result.error);
+                    });
+            };
+
+            std::error_code ec;
+            if (!detectedPath.empty() && std::filesystem::path{ detectedPath }.is_absolute() && std::filesystem::is_regular_file(detectedPath, ec) && !ec)
+            {
+                commitVerified(detectedPath, detectedVersion);
+                return;
+            }
+            // 脚本返回 0 但未写结果文件时，执行一次后台 Probe 作为兜底解析。
+            CancelToken cancel;
+            s->runtime->Probe({ kind, {} }, cancel, [commitVerified = std::move(commitVerified), done](ProbeReply reply) mutable {
+                if (!reply.ok || !reply.capabilities.newSession)
+                {
+                    done(BootstrapReuseResult::RegistrationFailed, reply.error);
+                    return;
+                }
+                const auto entry = !reply.resolvedExecutable.empty() ? reply.resolvedExecutable : reply.configuredPath;
+                if (entry.empty())
+                {
+                    done(BootstrapReuseResult::RegistrationFailed, OperationError{ L"ClientNotFound", L"bootstrap", L"未检测到有效的客户端可执行路径", false });
+                    return;
+                }
+                commitVerified(entry, reply.version);
+            });
+        });
+    }
+
     void DockWorkbenchServices::TryKnownBootstrap(OperationContext source,AgentKind kind,std::wstring path,std::function<void(BootstrapReuseResult,std::optional<OperationError>)> done)
     {
         _state->post([s=_state,source=std::move(source),kind,path=std::move(path),done=std::move(done)]()mutable {

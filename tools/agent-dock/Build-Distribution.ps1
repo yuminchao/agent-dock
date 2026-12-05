@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 <#
 .SYNOPSIS
 从完整原生运行布局生成独立的分发目录及文件身份清单。
@@ -54,7 +54,7 @@ $required = @('WindowsTerminal.exe','TerminalApp.dll','TerminalConnection.dll','
 $required += @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalApp/DockSidebar.xaml','Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml','_xaml/resources.pri','_xaml/Microsoft.UI.Xaml.dll','licenses/Windows-Terminal-LICENSE','licenses/codync-mem-LICENSE','adapters/opencode/vendor/jsonc-parser/LICENSE.md','adapters/opencode/vendor/jsonc-parser/lib/umd/main.js','adapters/codex/source.mjs','adapters/codex/hook-mcp.mjs','adapters/codex/opening-config.mjs','adapters/opencode/plugin.mjs','adapters/opencode/prepare-config.mjs','adapters/dsh/source-plugin.mjs','adapters/dsh/runtime-merge.mjs','adapters/codex/capabilities.json','adapters/claude-code/capabilities.json','adapters/opencode/capabilities.json','adapters/dsh/capabilities.json')
 # 四种正式适配入口的本地运行依赖闭包（外部客户端自带模块除外）。
 $required += @('adapters/claude-code/hooks/forward.cjs','adapters/claude-code/hooks/hooks.json','adapters/claude-code/.claude-plugin/plugin.json','adapters/codex/strict-json.mjs','adapters/codex/forward.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/package.json','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/format.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js')
-$resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses','runtime','cli-runtime')
+$resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','bootstrap-scripts','licenses','runtime','cli-runtime')
 $required += @('adapters/opencode/capture-transport.mjs','adapters/common/memory-context.cjs')
 $required += @('licenses/third-party/manifest.json','licenses/third-party/upstream/Windows-Terminal-NOTICE.md')
 $required += @('CascadiaCode.ttf','CascadiaCodeItalic.ttf','CascadiaMono.ttf','CascadiaMonoItalic.ttf','NotoSansSC.ttf','licenses/Cascadia-OFL.txt','licenses/NotoSansSC-OFL.txt')

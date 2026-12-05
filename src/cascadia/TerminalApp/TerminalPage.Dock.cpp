@@ -638,10 +638,45 @@ namespace winrt::TerminalApp::implementation
                     self->_DockAddWorkspace();
                 }
             });
-            sidebar->AddAgentMenuItem().Click([weak = get_weak()](auto&&, auto&&) {
-                if (const auto self = weak.get())
+            // 每次打开“＋”菜单时，按 DockAgentPolicy 注册表平铺支持的 Agent 到最前面，已添加项置灰不可重复添加。
+            sidebar->AddSessionMenu().Opening([weak = get_weak()](auto&&, auto&&) {
+                const auto self = weak.get();
+                if (!self) return;
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                const auto items = nav->AddSessionMenu().Items();
+                const auto terminalItem = nav->AddTerminalMenuItem();
+                while (items.Size() > 0 && items.GetAt(0) != terminalItem)
                 {
-                    self->_DockAddAgent();
+                    items.RemoveAt(0);
+                }
+                std::vector<agent_dock::Client> existingClients;
+                const bool hasWorkspace = !self->_dockActiveWorkspace.empty() && self->_DockSnapshot() != nullptr;
+                if (hasWorkspace)
+                {
+                    try { existingClients = self->_DockSnapshot()->Clients(self->_dockActiveWorkspace); }
+                    catch (...) { existingClients.clear(); }
+                }
+                uint32_t insertIndex = 0;
+                for (const auto& option : agent_dock::EnabledDockAgents)
+                {
+                    const bool alreadyAdded = std::ranges::any_of(existingClients, [&](const auto& c) { return c.kind == option.kind; });
+                    Windows::UI::Xaml::Controls::MenuFlyoutItem item;
+                    item.Text(hstring{ option.name });
+                    item.IsEnabled(hasWorkspace && !self->_dockProbeRunning && !alreadyAdded);
+                    Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockQuickAddAgent_" } + option.id });
+                    if (alreadyAdded)
+                    {
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(item, box_value(L"当前项目已添加"));
+                    }
+                    const auto kind = option.kind;
+                    item.Click([weak, kind](auto&&, auto&&) {
+                        if (const auto page = weak.get()) page->_DockAddAgent(kind);
+                    });
+                    items.InsertAt(insertIndex++, item);
+                }
+                if (insertIndex > 0)
+                {
+                    items.InsertAt(insertIndex, Windows::UI::Xaml::Controls::MenuFlyoutSeparator{});
                 }
             });
             sidebar->AddTerminalMenuItem().Click([weak = get_weak()](auto&&, auto&&) {
@@ -925,84 +960,62 @@ namespace winrt::TerminalApp::implementation
         return menu;
     }
 
-    // 检测所选工具并原子保存到打开对话框时的项目。
-    // Returns: 异步完成；取消无变更，检测或保存失败显示中文原因。
-    safe_void_coroutine TerminalPage::_DockAddAgent()
+    // 点击平铺菜单中的 Agent 直接添加：已有有效首次检测记录时跳过检测秒加，首次或失效时自动开交互终端检测。
+    // Args: kind: 目标 Agent 类型。Returns: 异步完成。
+    safe_void_coroutine TerminalPage::_DockAddAgent(agent_dock::AgentKind kind)
     {
         const auto lifetime = get_strong();
         const auto dispatcher = Dispatcher();
-        if (_dockProbeRunning || !_dockWorkbench || _dockActiveWorkspace.empty())
+        if (_dockProbeRunning || !_dockWorkbench || _dockActiveWorkspace.empty() || !agent_dock::IsDockAgentEnabled(kind))
         {
             co_return;
         }
         const auto workspaceId = _dockActiveWorkspace;
         try
         {
-            std::wstring workspacePath;
-            for (const auto& workspace : _DockSnapshot()->Workspaces())
-                if (workspace.id == workspaceId) workspacePath = workspace.path;
-            if (workspacePath.empty()) co_return;
+            const auto snapshot = _DockSnapshot();
+            if (!snapshot) co_return;
+            for (const auto& existing : snapshot->Clients(workspaceId))
+                if (existing.kind == kind) co_return;
             const auto presenter = _dialogPresenter.get();
             if (!presenter) co_return;
-            using namespace Windows::UI::Xaml::Controls;
-            ComboBox kindBox;
-            kindBox.Header(box_value(L"Agent 类型"));
-            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(kindBox, L"DockAgentKind");
-            // 已登记类型仍显示但不可选择，避免同一项目重复添加。
-            const auto& supportedAgents = agent_dock::EnabledDockAgents;
-            const auto existingClients = _DockSnapshot()->Clients(workspaceId);
-            int32_t firstAvailable = -1;
-            int32_t kindIndex = 0;
-            for (const auto& option : supportedAgents)
+
+            GUID requestId{};
+            THROW_IF_FAILED(CoCreateGuid(&requestId));
+            const auto source = agent_dock::OperationContext{ winrt::to_hstring(requestId).c_str(), { workspaceId, {}, {} }, WindowProperties().WindowId() };
+            struct ReuseWait
             {
-                ComboBoxItem item;
-                item.Content(box_value(option.name));
-                for (const auto& client : existingClients)
-                    if (client.kind == option.kind) item.IsEnabled(false);
-                if (item.IsEnabled() && firstAvailable < 0) firstAvailable = kindIndex;
-                kindBox.Items().Append(item);
-                ++kindIndex;
-            }
-            if (firstAvailable < 0)
-            {
-                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"此项目已添加所有可用 Agent");
-                co_return;
-            }
-            kindBox.SelectedIndex(firstAvailable);
-            TextBox pathBox;
-            pathBox.Header(box_value(L"可执行文件绝对路径（可选，留空搜索 PATH）"));
-            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(pathBox, L"DockAgentPath");
-            StackPanel content;
-            content.Children().Append(kindBox);
-            content.Children().Append(pathBox);
-            ContentDialog dialog;
-            dialog.Title(box_value(L"添加 Agent"));
-            dialog.Content(content);
-            dialog.PrimaryButtonText(L"检测并添加");
-            dialog.CloseButtonText(L"取消");
-            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
-            if (_dockProbeRunning) co_return;
-            const auto selectedKind = kindBox.SelectedIndex();
-            if (selectedKind < 0 || selectedKind >= static_cast<int32_t>(ARRAYSIZE(supportedAgents))) co_return;
-            const auto kind = supportedAgents[selectedKind].kind;
-            GUID requestId{}; THROW_IF_FAILED(CoCreateGuid(&requestId));
-            const auto source=agent_dock::OperationContext{winrt::to_hstring(requestId).c_str(),{workspaceId,{},{}},WindowProperties().WindowId()};
-            struct ReuseWait {
-                wil::unique_handle event{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
-                agent_dock::BootstrapReuseResult result{agent_dock::BootstrapReuseResult::MaintenanceRequired};
+                wil::unique_handle event{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+                agent_dock::BootstrapReuseResult result{ agent_dock::BootstrapReuseResult::MaintenanceRequired };
                 std::optional<agent_dock::OperationError> error;
             };
-            const auto reuse=std::make_shared<ReuseWait>();THROW_LAST_ERROR_IF(!reuse->event);
-            _dockProbeRunning=true;
-            _dockWorkbench->TryKnownBootstrap(source,kind,std::wstring{pathBox.Text()},[reuse](auto result,auto error){reuse->result=result;reuse->error=std::move(error);SetEvent(reuse->event.get());});
+            const auto reuse = std::make_shared<ReuseWait>();
+            THROW_LAST_ERROR_IF(!reuse->event);
+            _dockProbeRunning = true;
+            _dockWorkbench->TryQuickAddAgent(source, kind, [reuse](auto result, auto error) {
+                reuse->result = result;
+                reuse->error = std::move(error);
+                SetEvent(reuse->event.get());
+            });
             co_await winrt::resume_on_signal(reuse->event.get());
             co_await wil::resume_foreground(dispatcher);
-            _dockProbeRunning=false;
+            _dockProbeRunning = false;
             _RefreshDock();
-            if(reuse->result==agent_dock::BootstrapReuseResult::RegistrationFailed){get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(hstring{L"添加 Agent 未完成："+(reuse->error?reuse->error->message:std::wstring{L"请检查 Agent 和会话状态"})});co_return;}
-            if(reuse->result!=agent_dock::BootstrapReuseResult::MaintenanceRequired)co_return;
-            const auto bootstrap=std::make_shared<agent_dock::DockBootstrapView>(_dockWorkbench,source);
-            bootstrap->Begin(kind,std::wstring{pathBox.Text()});
+            if (reuse->result == agent_dock::BootstrapReuseResult::RegistrationFailed)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(
+                    hstring{ L"添加 Agent 未完成：" + (reuse->error ? reuse->error->message : std::wstring{ L"请检查 Agent 和会话状态" }) });
+                co_return;
+            }
+            if (reuse->result != agent_dock::BootstrapReuseResult::MaintenanceRequired) co_return;
+
+            _dockProbeRunning = true;
+            const auto clearProbe = wil::scope_exit([&] {
+                _dockProbeRunning = false;
+                _RefreshDock();
+            });
+            const auto bootstrap = std::make_shared<agent_dock::DockBootstrapView>(_dockWorkbench, source);
+            bootstrap->Begin(kind);
             co_await presenter.ShowDialog(bootstrap->DialogControl());
             bootstrap->Close();
         }
@@ -2054,7 +2067,6 @@ namespace winrt::TerminalApp::implementation
             }
         }
         sidebar->AddAgentButton().IsEnabled(true);
-        sidebar->AddAgentMenuItem().IsEnabled(activeFound && !_dockProbeRunning);
         sidebar->NewTerminalButton().IsEnabled(activeFound);
         {
             using namespace Microsoft::UI::Xaml::Controls;

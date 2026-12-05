@@ -467,6 +467,19 @@ namespace agent_dock
                     return;
                 }
             operations.at(id).probing = true;
+            if (command.registration->skipProbe && !command.registration->configuredClientPath.empty())
+            {
+                ProbeReply fastReply;
+                fastReply.ok = true;
+                fastReply.configuredPath = command.registration->configuredClientPath;
+                fastReply.resolvedExecutable = command.registration->configuredClientPath;
+                fastReply.version = command.registration->verifiedVersion.empty() ? L"verified" : command.registration->verifiedVersion;
+                fastReply.capabilities.newSession = true;
+                fastReply.capabilities.resumeExact = true;
+                fastReply.capabilities.listSessions = true;
+                Probed(command, w, std::move(fastReply));
+                return;
+            }
             const auto weak = weak_from_this();
             ports.probe({command.registration->kind, command.registration->configuredClientPath}, [weak, command, w](ProbeReply reply) {
                 if (auto self = weak.lock()) self->Post([command, w, reply = std::move(reply)](State& state) mutable { state.Probed(command, w, std::move(reply)); });

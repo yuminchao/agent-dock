@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 <#
 .SYNOPSIS
 构建包含完整 XAML 依赖和合并资源的原生 EXE 目录。
@@ -87,6 +87,12 @@ try {
     New-Item -ItemType Directory -Path $adapterOutput -Force | Out-Null
     foreach ($adapter in @('codex', 'claude-code', 'opencode', 'dsh', 'common')) {
         Copy-Item -LiteralPath (Join-Path $repository "src/agent-dock/adapters/$adapter") -Destination $adapterOutput -Recurse -Force
+    }
+    $bootstrapScriptsSource = Join-Path $repository 'src/agent-dock/bootstrap-scripts'
+    if (Test-Path -LiteralPath $bootstrapScriptsSource -PathType Container) {
+        $bootstrapScriptsOutput = Join-Path $outputDirectory 'bootstrap-scripts'
+        New-Item -ItemType Directory -Path $bootstrapScriptsOutput -Force | Out-Null
+        Copy-Item -Path (Join-Path $bootstrapScriptsSource '*.bat') -Destination $bootstrapScriptsOutput -Force
     }
     & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $outputDirectory | Out-Host
     $licenseOutput = Join-Path $outputDirectory 'licenses'

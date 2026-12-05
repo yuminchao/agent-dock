@@ -87,7 +87,6 @@
                 <Button x:Name="AddAgentButton" Style="{StaticResource DockCircleAddButton}" AutomationProperties.AutomationId="AddAgentButton" Content="＋" HorizontalAlignment="Right" IsEnabled="False" AutomationProperties.Name="添加会话" ToolTipService.ToolTip="添加会话">
                     <Button.Flyout>
                         <MenuFlyout x:Name="AddSessionMenu" Placement="BottomEdgeAlignedRight">
-                            <MenuFlyoutItem x:Name="AddAgentMenuItem" Text="添加 Agent" />
                             <MenuFlyoutItem x:Name="AddTerminalMenuItem" Text="新建终端" />
                             <MenuFlyoutItem x:Name="AddSshMenuItem" Text="连接 SSH" />
                         </MenuFlyout>

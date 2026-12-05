@@ -90,6 +90,8 @@ namespace agent_dock
     {
         AgentKind kind;
         std::wstring configuredClientPath;
+        bool skipProbe{};
+        std::wstring verifiedVersion;
     };
     struct WorkspaceRegistration
     {

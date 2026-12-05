@@ -37,6 +37,13 @@ namespace agent_dock
         std::shared_ptr<DockTerminalContextRegistry> Contexts() const;
         // 读取进程启动时的登记。Returns: 不可修改的快照，加载中或加载失败时为空指针。
         std::shared_ptr<const std::vector<WorkspaceView>> StartupWorkspaces() const;
+        // 获取运行时根目录与私有数据根目录（供交互式 .bat 检测弹窗定位脚本与结果文件）。
+        std::wstring RuntimeRoot() const;
+        std::wstring PrivateRoot() const;
+        // 快捷添加 Agent：若已存在有效首次检测记录且入口文件仍在磁盘上，跳过检测直接添加；否则交由交互式检测弹窗。
+        void TryQuickAddAgent(OperationContext source, AgentKind kind, std::function<void(BootstrapReuseResult, std::optional<OperationError>)> done);
+        // 交互式 .bat 检测通过后写入首次检测记录并提交 AddAgent（若脚本未写结果文件则自动兜底 Probe）。
+        void CompleteInteractiveBootstrap(OperationContext source, AgentKind kind, std::wstring detectedPath, std::wstring detectedVersion, std::function<void(BootstrapReuseResult, std::optional<OperationError>)> done);
         // 注册固定来源并启动只读检测。Args: source 为真实项目来源，endpoint 为弱 UI 端口。Returns: 异步投影。
         void BeginBootstrap(OperationContext source, AgentKind kind, std::wstring path, std::shared_ptr<BootstrapEndpoint> endpoint);
         // 记录只作为候选，真实轻量复检成功后向固定来源提交一次；失败交回首次维护流程。

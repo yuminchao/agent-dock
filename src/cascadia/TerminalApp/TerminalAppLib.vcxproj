@@ -549,6 +549,7 @@
     <ClInclude Include="DockHistoryView.h" />
     <ClInclude Include="DockSettings.h" />
     <ClInclude Include="DockActiveSessions.h" />
+    <ClInclude Include="DockBootstrapResult.h" />
     <ClInclude Include="DockSsh.h" />
     <ClInclude Include="DockSshCredentials.h" />
     <ClCompile Include="DockHistoryHost.cpp" />
