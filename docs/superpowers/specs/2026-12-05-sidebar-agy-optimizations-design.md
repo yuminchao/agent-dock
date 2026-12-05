@@ -15,6 +15,7 @@
 3. **会话折叠默认条数偏多且不可配置**：当前每个 Agent 分组默认展示 `10` 条会话（硬编码在 `TerminalPage.Dock.cpp`），无法按用户习惯调整。
 4. **Agent 行编辑（新建会话）SVG 图标的 hover 展示不稳定**：期望编辑 SVG 默认隐藏、仅在鼠标悬停（hover）Agent 行时展示，折叠/展开图标保持常驻不变；当前实现存在刷新复用节点时强行覆写 `Opacity` 及悬停命中区不完整的问题。
 5. **设置弹窗配置分散且不便手动编辑**：当前设置弹窗内的配置分散在 `appearance.json`、`ssh.json` 和注册表 `HKCU\Software\AgentDock\UpdateProxy` 多处，没有统一的带注释配置文件，也无法通过直接编辑 JSON 文件修改设置并生效。
+6. **首页「最近会话」未聚焦活跃上下文且缺少启动模式配置**：当前首页右侧「最近会话」直接平铺所有项目的全部历史会话，无法快速回到上次关闭前正在进行的活跃会话；同时缺少配置项让用户选择每次启动时展示首页还是直接恢复上次活跃会话。
 
 ### 目标（Goals）
 
@@ -22,7 +23,8 @@
 - **G2**：为 `agy`（Antigravity）接入只读目录同步能力，开放右键「同步会话」、初始同步与定时同步；在 `agy` 中新建或修改会话名称后，侧栏通过同步自动更新列表与标题。
 - **G3**：将每个 Agent 分组的默认会话折叠上限从 `10` 调整为 `5`，并在「设置与工具 → 外观」中提供可持久化、实时生效的数字配置项。
 - **G4**：确保 Agent 分组行的编辑（新建会话）SVG 仅在 hover（及键盘聚焦）时展示，且不被侧栏刷新打断；折叠/展开图标保持现有常驻行为。
-- **G5**：将设置弹窗内部的所有持久化设置统一收敛到单一配置文件 `%USERPROFILE%\.agent-dock\settings.json`（兼容 `AGENT_DOCK_UI_PREFS_ROOT`），文件内附完整中文注释并按当前默认值填充，支持直接修改 JSON 文件并热加载生效；同时支持单向只读同步系统 `%USERPROFILE%\.ssh\config` 中的 SSH 连接配置。
+- **G5**：将设置弹窗内部的所有持久化设置统一收敛到单一配置文件 `%USERPROFILE%\.agent-dock\dock-settings.json`（兼容 `AGENT_DOCK_UI_PREFS_ROOT`，独立命名避免与 `memory-service` 占用的 `settings.json` 冲突），文件内附完整中文注释并按当前默认值填充，支持直接修改 JSON 文件并热加载生效；同时支持单向只读同步系统 `%USERPROFILE%\.ssh\config` 中的 SSH 连接配置。
+- **G6**：首页改版与启动行为可配置——新增后台守护定时任务定期持久化当前「最近活跃会话」快照；每次打开 Agent Dock 时，首页右侧「最近会话」展示最后一次保存的最近活跃会话列表；并在设置弹窗与 `settings.json` 中提供下拉选项，可选择每次打开是「展示首页」还是「恢复活跃会话」。
 
 ### 非目标（Non-Goals）
 
@@ -36,6 +38,7 @@
 - 不允许 `agy` 目录同步写入、锁定或损坏 `agy` 的本地数据库文件（严格只读打开，遵循防符号链接与 WAL 校验规范）。
 - 不允许因为 hover 逻辑改动导致 Agent 标题右键菜单、点击折叠/展开或键盘导航失效。
 - 不允许将 SSH 密码明文写入 `settings.json`（密码继续仅存 Windows 凭据管理器）；用户手工编辑 `settings.json` 出现语法错误时，不允许覆写破坏原文件；不允许修改或写入用户的 `%USERPROFILE%\.ssh\config`。
+- 不允许后台守护线程频繁重写 `settings.json`（活跃会话快照必须独立存储），也不允许应用刚启动尚未打开会话时用空列表误覆盖上次保存的活跃会话快照。
 
 ---
 
@@ -219,7 +222,7 @@
 - *说明*：`sidebar-width.json` 与 `sidebar-split.json` 属于窗口拖动产生的布局几何状态，不在设置弹窗内，继续独立保存，避免拖动侧栏宽度或分隔线时高频重写 `settings.json`。
 
 #### 配置文件路径与默认模板
-- **路径**：`%USERPROFILE%\.agent-dock\settings.json`（若设置了合法绝对路径的 `AGENT_DOCK_UI_PREFS_ROOT`，则使用 `<AGENT_DOCK_UI_PREFS_ROOT>\settings.json`）。
+- **路径**：`%USERPROFILE%\.agent-dock\dock-settings.json`（若设置了合法绝对路径的 `AGENT_DOCK_UI_PREFS_ROOT`，则使用 `<AGENT_DOCK_UI_PREFS_ROOT>\dock-settings.json`；不复用 `settings.json` 以免与 `memory-service` 内部的严格 JSON 记忆开关文件冲突）。
 - **格式**：UTF-8 带 `//` 中文注释的 JSON（JSONC），由项目现有 `jsoncpp`（`allowComments = true`）直接解析。
 - **默认文件内容**（首次创建时按当前默认值写入）：
 
@@ -233,6 +236,12 @@
     "theme": "default",
     // 每个 Agent 分组默认显示的会话数量（超出部分折叠，范围 1~50）
     "sessionPreviewLimit": 5
+  },
+
+  // 启动设置
+  "startup": {
+    // 每次打开 Agent Dock 时的默认行为："home"（展示首页）、"restoreActiveSessions"（恢复上次活跃会话）
+    "behavior": "home"
   },
 
   // 更新设置
@@ -295,6 +304,64 @@
 
 ---
 
+### 3.6 首页改版：守护线程定时保存最近活跃会话与启动行为配置
+
+#### 现状
+- [TerminalPage.xaml](file:///E:/java/agent-dock/src/cascadia/TerminalApp/TerminalPage.xaml#L60-L124) 中的 `DockHome` 为左右两栏：左侧 `最近项目`（`DockHomeProjects`），右侧 `最近会话`（`DockHomeSessions`）。
+- [TerminalPage.Dock.cpp](file:///E:/java/agent-dock/src/cascadia/TerminalApp/TerminalPage.Dock.cpp#L1875-L1972) 的 `_RefreshDockHome()` 当前直接遍历 `_dockWorkbench->StartupWorkspaces()` 把所有项目的全部会话塞进右侧列表，未区分上次真正活跃的会话。
+- [DockWorkbenchServices.cpp](file:///E:/java/agent-dock/src/cascadia/TerminalApp/DockWorkbenchServices.cpp#L238-L252) 已有工作台后台串行队列与定时调度基础设施（`ThreadPoolTimer`）。
+
+#### 方案选型与核心设计
+
+1. **独立快照文件（与 `settings.json` 解耦）**：
+   - 路径：`%USERPROFILE%\.agent-dock\last-active-sessions.json`（兼容 `AGENT_DOCK_UI_PREFS_ROOT` 覆盖）。
+   - 不写入 `settings.json`，避免守护线程定时落盘干扰用户手动编辑 `settings.json` 或触发设置热加载。
+   - JSON 结构（版本 1）：
+     ```json
+     {
+       "version": 1,
+       "savedAtUtcMs": 1796471600000,
+       "sessions": [
+         {
+           "workspaceId": "{...}",
+           "agentId": "{...}",
+           "appSessionId": "{...}",
+           "name": "会话标题",
+           "workspaceName": "项目名",
+           "agentName": "Antigravity"
+         }
+       ]
+     }
+     ```
+2. **后台守护定时保存（`DockWorkbenchServices`）**：
+   - 在 `DockWorkbenchServices` 初始化就绪后启动周期性守护定时任务（建议每 **15 秒**执行一次，走工作台后台线程，不阻塞 UI）：
+     - 从控制器快照收集所有处于 `InstancePhase::Running`（运行中）的会话，按与侧栏「最近活跃会话」一致的规则排序（项目名 → 项目 ID → `openedOrder`）。
+     - **防误覆盖保护（关键）**：
+       - 启动后尚未有任何会话进入过 `Running` 状态前，**不覆盖**磁盘上已有的 `last-active-sessions.json`（防止应用刚打开停在首页时，守护线程把上次保存的活跃会话清成空数组）。
+       - 若本轮周期内曾经打开过活跃会话，之后用户主动把所有活跃会话全部关闭，则允许写回空列表（或保留空列表并记录变更）；窗口正在退出销毁标签阶段停止守护定时器，不把销毁过程中的半关闭状态写入快照。
+     - 仅当序列化内容相对上次已写入快照发生变化时才原子落盘（临时文件 + `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`），减少无效磁盘写入。
+3. **首页右侧「最近会话」改版**：
+   - 每次打开 Agent Dock 展示首页时，`_RefreshDockHome()` 左侧 `最近项目` 保持不变，右侧 `最近会话` 改为读取 `last-active-sessions.json` 中最后一次保存的最近活跃会话列表：
+     - 与当前 `WorkbenchSnapshot` 核对身份（`workspaceId` + `agentId` + `appSessionId` 仍存在且未归档），显示最新的会话标题、项目名与 Agent 名（`workspaceName · agentName`）；若某条历史快照对应的项目或会话已被移除则自动过滤。
+     - 若快照不存在或过滤后为空，右侧显示空状态文案「暂无最近活跃会话」。
+     - 点击任意条目直接调用现有 `_DockActivate(session.key)` 恢复并聚焦该会话（自动隐藏首页）。
+4. **设置弹窗与 `settings.json` 启动行为配置**：
+   - **配置文件**：在 `settings.json` 中新增 `startup.behavior` 字段：
+     - `"home"`（默认值）：每次打开展示首页。
+     - `"restoreActiveSessions"`：每次打开自动恢复最后一次保存的最近活跃会话。
+     - 非法值自动回退 `"home"`。
+   - **设置弹窗 UI**：在「设置与工具 → 外观」面板（会话折叠数下方）新增「启动行为」下拉框（`ComboBox x:Name="StartupBehaviorBox"`，`AutomationProperties.AutomationId="DockStartupBehavior"`），包含两项：
+     - `展示首页`（对应 `"home"`）
+     - `恢复活跃会话`（对应 `"restoreActiveSessions"`）
+     - 选择后立即通过 `DockSidebar::UpdateSettings` 原子写入 `settings.json`，同样支持手改 `settings.json` 热加载同步下拉框状态。
+   - **启动执行流程**：
+     - 窗口启动、工作台模型进入 `Ready` 且无外部命令行指定启动动作时，读取 `settings.startup.behavior`：
+       - 若为 `"home"`：保持展示 `DockHome`，右侧渲染最后一次保存的最近活跃会话。
+       - 若为 `"restoreActiveSessions"`：读取 `last-active-sessions.json` 并过滤出仍有效的会话列表；若列表非空，依次调用 `_DockActivate(key)` 恢复全部活跃会话（首个会话打开后自动隐藏首页，全部发起恢复后聚焦主会话）；若列表为空或全部已失效，**优雅降级为展示首页**。
+     - 仅在进程首个窗口初始化时执行一次自动恢复（设置热加载或新建后续窗口时不重复批量恢复）。
+
+---
+
 ## 四、测试与验收方案
 
 ### 自动化测试
@@ -303,7 +370,8 @@
    - `DockSessionControllerTests`：
      - 验证 `SessionAction::ReorderClients` 提交后快照中的 `agents` 顺序与持久化结果一致；
      - 验证 `AgentKind::Antigravity` 的初始登记、`SessionAction::Refresh` 与 `RefreshSelectedCatalog` 均正常调用目录拉取，并在 `metadata.title` 变更时更新会话名称。
-   - `DockSidebarLayoutTests` / 统一设置与 SSH 同步测试：验证 `settings.json` 首次生成包含完整中文注释和正确默认值（`theme="default"`、`sessionPreviewLimit=5`、`proxyHost=""`、`proxyPort=""`、`syncSystemConfig=true`、`profiles={}`）；验证支持 `//` 注释解析、旧配置（`appearance.json` / `ssh.json` / `UpdateProxy`）迁移、越界钳制、语法错误时不覆写原文件、外部修改后重载生效；验证系统 `.ssh/config` 只读解析（跳过 `Host *`/通配符/`Match`、展开 `~` 路径、同名被 `settings.json` 覆盖、系统条目生成 `ssh -- <alias>` 命令且不写入原文件）。
+   - `DockSidebarLayoutTests` / 统一设置与 SSH 同步测试：验证 `settings.json` 首次生成包含完整中文注释和正确默认值（`theme="default"`、`sessionPreviewLimit=5`、`startup.behavior="home"`、`proxyHost=""`、`proxyPort=""`、`syncSystemConfig=true`、`profiles={}`）；验证支持 `//` 注释解析、旧配置（`appearance.json` / `ssh.json` / `UpdateProxy`）迁移、越界钳制、语法错误时不覆写原文件、外部修改后重载生效；验证系统 `.ssh/config` 只读解析（跳过 `Host *`/通配符/`Match`、展开 `~` 路径、同名被 `settings.json` 覆盖、系统条目生成 `ssh -- <alias>` 命令且不写入原文件）。
+   - `DockActiveSessionsSnapshotTests`：验证 `last-active-sessions.json` 读写与原子保存、启动未活跃时不覆盖已有快照、活跃会话变更后按序持久化、失效/已删除会话过滤，以及 `startup.behavior == "restoreActiveSessions"` 在有/无有效快照时的恢复与降级首页逻辑。
 2. **Node.js 单元测试（`cli-runtime/tests/antigravity.test.mjs`）**：
    - 验证 `probe()` 返回 `capabilities.listSessions === true`。
    - 使用临时 SQLite 文件（`node:sqlite`）构造 `conversation_summaries` 表，验证：
@@ -330,6 +398,10 @@
 4. **Agent 编辑 SVG hover**：
    - 鼠标未悬停 Agent 行时，仅显示折叠/展开箭头，不显示编辑 SVG。
    - 鼠标悬停 Agent 整行时显示编辑 SVG；悬停期间触发「同步会话」等刷新动作，编辑 SVG 不闪烁消失；移开鼠标后隐藏，折叠箭头始终保持现状。
+5. **首页最近活跃会话与启动行为设置**：
+   - 打开 2 个活跃会话并等待守护定时保存（确认生成 `%USERPROFILE%\.agent-dock\last-active-sessions.json`），关闭并重新打开 Agent Dock：
+     - 当启动行为为「展示首页」时，首页右侧「最近会话」仅展示上述 2 个上次活跃会话，点击可直接恢复。
+     - 在「设置与工具 → 外观」中将启动行为下拉切换为「恢复活跃会话」（验证 `settings.json` 写入 `"behavior": "restoreActiveSessions"`），重启 Agent Dock 后自动恢复这 2 个活跃会话并关闭首页；若清空所有活跃会话再重启，则优雅回退展示首页。
 
 ---
 

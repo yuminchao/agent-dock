@@ -12,6 +12,7 @@
 #include "DockMemoryView.h"
 #include "DockSearch.h"
 #include "DockSsh.h"
+#include "DockActiveSessions.h"
 #include "DockCliRuntime.h"
 #include "DockCodexChatHost.h"
 #include "DockServiceHosts.h"
@@ -1959,16 +1960,32 @@ namespace winrt::TerminalApp::implementation
         for (const auto& project : *startup)
         {
             append(projects, project.id, project.name, project.path, project.pinned);
-            for (const auto& agent : project.agents)
-                for (const auto& session : agent.sessions)
-                    append(sessions, session.key.appSessionId, session.name, project.name + L" · " + agent.name, false);
+        }
+
+        const auto savedActive = agent_dock::LoadActiveSessions(agent_dock::ActiveSessionsPath());
+        const auto validActive = agent_dock::FilterValidActiveSessions(savedActive, _dockWorkbenchSnapshot);
+        for (const auto& session : validActive)
+        {
+            append(sessions, session.appSessionId, session.name, session.workspaceName + L" · " + session.agentName, false);
         }
 
         DockHomeProjectsStatus().Text(L"暂无项目");
-        DockHomeSessionsStatus().Text(L"暂无会话");
+        DockHomeSessionsStatus().Text(L"暂无最近活跃会话");
         DockHomeProjectsStatus().Visibility(projects.Items().Size() ? Visibility::Collapsed : Visibility::Visible);
         DockHomeSessionsStatus().Visibility(sessions.Items().Size() ? Visibility::Collapsed : Visibility::Visible);
         _dockHomeLoaded = true;
+
+        // 进程首个窗口启动且用户配置为“恢复活跃会话”时，自动恢复上次保存的有效活跃会话；无有效快照时回退展示首页。
+        static std::atomic_bool startupRestoreAttempted{ false };
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        if (sidebar && sidebar->StartupBehavior() == L"restoreActiveSessions" && !validActive.empty() &&
+            !startupRestoreAttempted.exchange(true))
+        {
+            for (const auto& session : validActive)
+            {
+                _DockActivate({ session.workspaceId, session.agentId, session.appSessionId });
+            }
+        }
     }
 
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。

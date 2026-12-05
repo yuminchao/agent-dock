@@ -1,5 +1,6 @@
 #include "precomp.h"
 #include "../TerminalApp/DockSettings.h"
+#include "../TerminalApp/DockActiveSessions.h"
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -28,12 +29,13 @@ class DockSettingsTests
         VERIFY_SUCCEEDED(CoCreateGuid(&id));
         const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(id).c_str();
         const auto cleanup = wil::scope_exit([&] { std::error_code ec; std::filesystem::remove_all(root, ec); });
-        const auto path = root / L"settings.json";
+        const auto path = root / L"dock-settings.json";
 
         const auto loaded = LoadOrInitializeSettings(path, root);
         VERIFY_IS_TRUE(std::filesystem::exists(path));
         VERIFY_ARE_EQUAL(std::wstring{ L"default" }, loaded.appearance.theme);
         VERIFY_ARE_EQUAL(uint32_t{ 5 }, loaded.appearance.sessionPreviewLimit);
+        VERIFY_ARE_EQUAL(std::wstring{ L"home" }, loaded.startup.behavior);
         VERIFY_IS_TRUE(loaded.update.proxyHost.empty());
         VERIFY_IS_TRUE(loaded.update.proxyPort.empty());
         VERIFY_IS_TRUE(loaded.ssh.syncSystemConfig);
@@ -42,10 +44,12 @@ class DockSettingsTests
         const auto text = ReadAllBytes(path);
         VERIFY_IS_TRUE(text.find("//") != std::string::npos);
         VERIFY_IS_TRUE(text.find("\"sessionPreviewLimit\": 5") != std::string::npos);
+        VERIFY_IS_TRUE(text.find("\"behavior\": \"home\"") != std::string::npos);
         VERIFY_IS_TRUE(text.find("\"syncSystemConfig\": true") != std::string::npos);
 
         const auto reparsed = ParseSettingsFile(path);
         VERIFY_ARE_EQUAL(uint32_t{ 5 }, reparsed.appearance.sessionPreviewLimit);
+        VERIFY_ARE_EQUAL(std::wstring{ L"home" }, reparsed.startup.behavior);
         VERIFY_IS_TRUE(reparsed.ssh.syncSystemConfig);
     }
 
@@ -167,5 +171,81 @@ class DockSettingsTests
 
         const auto disabledSync = MergeProfiles({ overrideProd }, systemProfiles, false);
         VERIFY_ARE_EQUAL(size_t{ 1 }, disabledSync.size());
+    }
+
+    TEST_METHOD(StartupBehaviorAndActiveSessionsSnapshotGuard)
+    {
+        using namespace agent_dock;
+        GUID id{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&id));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(id).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::error_code ec; std::filesystem::remove_all(root, ec); });
+        std::filesystem::create_directories(root);
+
+        // 验证 startup.behavior 持久化与非法值回退。
+        const auto settingsFile = root / L"dock-settings.json";
+        DockSettings settings;
+        settings.startup.behavior = L"restoreActiveSessions";
+        SaveSettings(settingsFile, settings);
+        VERIFY_ARE_EQUAL(std::wstring{ L"restoreActiveSessions" }, ParseSettingsFile(settingsFile).startup.behavior);
+
+        const auto invalidStartupFile = root / L"invalid-startup.json";
+        {
+            std::ofstream out{ invalidStartupFile, std::ios::binary };
+            out << R"({"startup":{"behavior":"unknownValue"}})";
+        }
+        VERIFY_ARE_EQUAL(std::wstring{ L"home" }, ParseSettingsFile(invalidStartupFile).startup.behavior);
+
+        // 验证活跃会话快照收集、过滤与防误覆盖。
+        WorkbenchSnapshot snapshot;
+        WorkspaceView ws;
+        ws.id = L"w1";
+        ws.name = L"ProjA";
+        AgentView agent;
+        agent.agentId = L"a1";
+        agent.name = L"Antigravity";
+        SessionView s1;
+        s1.key = { L"w1", L"a1", L"s1" };
+        s1.name = L"会话一";
+        s1.status.phase = InstancePhase::Running;
+        s1.openedOrder = 2;
+        SessionView s2;
+        s2.key = { L"w1", L"a1", L"s2" };
+        s2.name = L"会话二";
+        s2.status.phase = InstancePhase::Running;
+        s2.openedOrder = 1;
+        SessionView s3;
+        s3.key = { L"w1", L"a1", L"s3" };
+        s3.name = L"已退出";
+        s3.status.phase = InstancePhase::Exited;
+        agent.sessions = { s1, s2, s3 };
+        ws.agents = { agent };
+        snapshot.workspaces = { ws };
+
+        const auto running = CollectRunningSessions(snapshot);
+        VERIFY_ARE_EQUAL(size_t{ 2 }, running.size());
+        VERIFY_ARE_EQUAL(std::wstring{ L"s2" }, running[0].appSessionId);
+        VERIFY_ARE_EQUAL(std::wstring{ L"s1" }, running[1].appSessionId);
+
+        const auto activeFile = root / L"last-active-sessions.json";
+        SaveActiveSessions(activeFile, running);
+        const auto loaded = LoadActiveSessions(activeFile);
+        VERIFY_ARE_EQUAL(size_t{ 2 }, loaded.size());
+        VERIFY_ARE_EQUAL(std::wstring{ L"s2" }, loaded[0].appSessionId);
+
+        // 启动后未观测到运行中会话前，空列表不能触发覆写。
+        ActiveSessionSnapshotGuard guard;
+        VERIFY_IS_FALSE(guard.ShouldPersist({}));
+        VERIFY_IS_TRUE(guard.ShouldPersist(running));
+        VERIFY_IS_FALSE(guard.ShouldPersist(running));
+        VERIFY_IS_TRUE(guard.ShouldPersist({}));
+
+        // 从快照中移除 s1 后，FilterValidActiveSessions 仅保留 s2 并带最新标题。
+        snapshot.workspaces[0].agents[0].sessions[1].name = L"会话二改名";
+        snapshot.workspaces[0].agents[0].sessions.erase(snapshot.workspaces[0].agents[0].sessions.begin());
+        const auto filtered = FilterValidActiveSessions(loaded, snapshot);
+        VERIFY_ARE_EQUAL(size_t{ 1 }, filtered.size());
+        VERIFY_ARE_EQUAL(std::wstring{ L"s2" }, filtered[0].appSessionId);
+        VERIFY_ARE_EQUAL(std::wstring{ L"会话二改名" }, filtered[0].name);
     }
 };

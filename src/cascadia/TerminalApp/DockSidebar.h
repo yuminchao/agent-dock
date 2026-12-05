@@ -29,6 +29,8 @@ namespace winrt::TerminalApp::implementation
         const agent_dock::DockSettings& Settings() const { return _settings; }
         uint32_t SessionPreviewLimit() const { return _settings.appearance.sessionPreviewLimit; }
         void SetSessionPreviewLimit(uint32_t limit);
+        std::wstring StartupBehavior() const { return _settings.startup.behavior; }
+        void SetStartupBehavior(std::wstring behavior);
         void UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate);
         bool ReloadSettingsFromDisk(bool reportError);
         std::function<void(uint32_t)> SessionPreviewLimitChanged;

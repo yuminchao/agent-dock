@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "DockAgentPolicy.h"
 #include "DockWorkbenchServices.h"
+#include "DockActiveSessions.h"
 #include <AgentDockLog.h>
 #include <condition_variable>
 #include <deque>
@@ -83,11 +84,14 @@ namespace agent_dock
         std::map<uint64_t, std::weak_ptr<std::atomic_bool>> windowSubscriptions;
         uint64_t currentWindow{};
         winrt::Windows::System::Threading::ThreadPoolTimer catalogTimer{ nullptr };
+        winrt::Windows::System::Threading::ThreadPoolTimer activeSessionsTimer{ nullptr };
+        ActiveSessionSnapshotGuard activeSessionsGuard;
         ~State()
         {
             try
             {
                 if (catalogTimer) catalogTimer.Cancel();
+                if (activeSessionsTimer) activeSessionsTimer.Cancel();
             }
             CATCH_LOG()
         }
@@ -250,6 +254,32 @@ namespace agent_dock
                                 });
                             }
                         }, std::chrono::seconds{ 30 });
+                        // 守护定时任务：每 15 秒保存当前运行中的最近活跃会话快照；窗口销毁或尚未活跃时不误覆盖。
+                        s->activeSessionsTimer = winrt::Windows::System::Threading::ThreadPoolTimer::CreatePeriodicTimer([weak](const auto&) {
+                            if (const auto state = weak.lock())
+                            {
+                                state->post([weak] {
+                                    if (const auto state = weak.lock(); state && state->controller)
+                                    {
+                                        const auto window = state->CurrentWindow();
+                                        if (!window) return;
+                                        try
+                                        {
+                                            const auto snapshot = state->controller->ReadSnapshot(window);
+                                            const auto running = CollectRunningSessions(snapshot);
+                                            if (state->activeSessionsGuard.ShouldPersist(running))
+                                            {
+                                                SaveActiveSessions(ActiveSessionsPath(), running);
+                                            }
+                                        }
+                                        catch (...)
+                                        {
+                                            LOG_CAUGHT_EXCEPTION();
+                                        }
+                                    }
+                                });
+                            }
+                        }, std::chrono::seconds{ 15 });
                     }
                     catch (...)
                     {

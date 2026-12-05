@@ -198,6 +198,17 @@
                                                Minimum="1" Maximum="50" Value="5" SmallChange="1" LargeChange="5"
                                                SpinButtonPlacementMode="Compact" Width="140" HorizontalAlignment="Left" />
                             </StackPanel>
+                            <StackPanel Spacing="6" MaxWidth="360" HorizontalAlignment="Left">
+                                <TextBlock Text="启动行为" FontSize="15" />
+                                <TextBlock Text="每次打开 Agent Dock 时默认展示首页或恢复上次活跃会话" Opacity="0.7" TextWrapping="Wrap" />
+                                <ComboBox x:Name="StartupBehaviorBox"
+                                          AutomationProperties.AutomationId="DockStartupBehavior"
+                                          AutomationProperties.Name="启动行为"
+                                          SelectedIndex="0" Width="220" HorizontalAlignment="Left">
+                                    <ComboBoxItem Content="展示首页" Tag="home" />
+                                    <ComboBoxItem Content="恢复活跃会话" Tag="restoreActiveSessions" />
+                                </ComboBox>
+                            </StackPanel>
                         </StackPanel>
                     </ContentControl>
                         <StackPanel x:Name="SshSettingsPanel" Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Visibility="Collapsed">

@@ -24,6 +24,11 @@ namespace agent_dock
         uint32_t sessionPreviewLimit{ DefaultSessionPreviewLimit };
     };
 
+    struct DockStartupSettings
+    {
+        std::wstring behavior{ L"home" };
+    };
+
     struct DockUpdateSettings
     {
         std::wstring proxyHost;
@@ -39,22 +44,24 @@ namespace agent_dock
     struct DockSettings
     {
         DockAppearanceSettings appearance;
+        DockStartupSettings startup;
         DockUpdateSettings update;
         DockSshSettings ssh;
     };
 
     // 定位统一配置文件路径，兼容 AGENT_DOCK_UI_PREFS_ROOT 覆盖。
-    // Returns: settings.json 绝对路径。Raises: 无法定位用户目录。
+    // 使用 dock-settings.json 避免与 memory-service 的 settings.json 冲突。
+    // Returns: dock-settings.json 绝对路径。Raises: 无法定位用户目录。
     inline std::filesystem::path SettingsPath()
     {
         wchar_t overrideRoot[32768]{};
         const auto length = GetEnvironmentVariableW(L"AGENT_DOCK_UI_PREFS_ROOT", overrideRoot, ARRAYSIZE(overrideRoot));
         if (length > 0 && length < ARRAYSIZE(overrideRoot) && std::filesystem::path{ overrideRoot }.is_absolute())
-            return std::filesystem::path{ overrideRoot } / L"settings.json";
+            return std::filesystem::path{ overrideRoot } / L"dock-settings.json";
         PWSTR profile{};
         THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile));
         const auto release = wil::scope_exit([&] { CoTaskMemFree(profile); });
-        return std::filesystem::path{ profile } / L".agent-dock" / L"settings.json";
+        return std::filesystem::path{ profile } / L".agent-dock" / L"dock-settings.json";
     }
 
     namespace detail
@@ -100,6 +107,12 @@ namespace agent_dock
             return L"default";
         }
 
+        inline std::wstring NormalizeStartupBehavior(std::string_view raw)
+        {
+            if (raw == "restoreActiveSessions") return L"restoreActiveSessions";
+            return L"home";
+        }
+
         inline uint32_t ClampPreviewLimit(int64_t value)
         {
             if (value < static_cast<int64_t>(MinSessionPreviewLimit)) return MinSessionPreviewLimit;
@@ -131,6 +144,8 @@ namespace agent_dock
                                                     ? settings.appearance.theme
                                                     : std::wstring{ L"default" });
         const auto limit = std::clamp(settings.appearance.sessionPreviewLimit, MinSessionPreviewLimit, MaxSessionPreviewLimit);
+        const auto startupBehaviorUtf8 = winrt::to_string(
+            settings.startup.behavior == L"restoreActiveSessions" ? L"restoreActiveSessions" : L"home");
 
         std::ostringstream out;
         out << "{\n"
@@ -141,6 +156,11 @@ namespace agent_dock
             << "    \"theme\": " << detail::EscapeJsonString(themeUtf8) << ",\n"
             << "    // 每个 Agent 分组默认显示的会话数量（超出部分折叠，范围 1~50）\n"
             << "    \"sessionPreviewLimit\": " << limit << "\n"
+            << "  },\n\n"
+            << "  // 启动设置\n"
+            << "  \"startup\": {\n"
+            << "    // 每次打开 Agent Dock 时的默认行为：\"home\"（展示首页）、\"restoreActiveSessions\"（恢复上次活跃会话）\n"
+            << "    \"behavior\": " << detail::EscapeJsonString(startupBehaviorUtf8) << "\n"
             << "  },\n\n"
             << "  // 更新设置\n"
             << "  \"update\": {\n"
@@ -234,6 +254,11 @@ namespace agent_dock
                 result.appearance.theme = detail::NormalizeTheme(appearance["theme"].asString());
             if (appearance["sessionPreviewLimit"].isIntegral())
                 result.appearance.sessionPreviewLimit = detail::ClampPreviewLimit(appearance["sessionPreviewLimit"].asInt64());
+        }
+        if (const auto& startup = root["startup"]; startup.isObject())
+        {
+            if (startup["behavior"].isString())
+                result.startup.behavior = detail::NormalizeStartupBehavior(startup["behavior"].asString());
         }
         if (const auto& update = root["update"]; update.isObject())
         {

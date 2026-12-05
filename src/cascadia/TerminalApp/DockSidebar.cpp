@@ -98,6 +98,28 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void DockSidebar::SetStartupBehavior(std::wstring behavior)
+    {
+        const std::wstring normalized = behavior == L"restoreActiveSessions" ? L"restoreActiveSessions" : L"home";
+        const bool changed = _settings.startup.behavior != normalized;
+        _settings.startup.behavior = normalized;
+        _syncingSettingsUi = true;
+        StartupBehaviorBox().SelectedIndex(normalized == L"restoreActiveSessions" ? 1 : 0);
+        _syncingSettingsUi = false;
+        if (changed)
+        {
+            try
+            {
+                const auto path = agent_dock::SettingsPath();
+                agent_dock::SaveSettings(path, _settings);
+                std::error_code ec;
+                const auto mtime = std::filesystem::last_write_time(path, ec);
+                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+            } catch(...) { }
+            if (SettingsChanged) SettingsChanged(_settings);
+        }
+    }
+
     void DockSidebar::UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate)
     {
         if (!mutate) return;
@@ -124,6 +146,7 @@ namespace winrt::TerminalApp::implementation
         DarkThemeButton().IsChecked(nextTheme == Windows::UI::Xaml::ElementTheme::Dark);
         LightThemeButton().IsChecked(nextTheme == Windows::UI::Xaml::ElementTheme::Light);
         SessionPreviewLimitBox().Value(static_cast<double>(_settings.appearance.sessionPreviewLimit));
+        StartupBehaviorBox().SelectedIndex(_settings.startup.behavior == L"restoreActiveSessions" ? 1 : 0);
         _syncingSettingsUi = false;
         if (notify)
         {
@@ -267,6 +290,10 @@ namespace winrt::TerminalApp::implementation
         SessionPreviewLimitBox().ValueChanged([weak=get_weak()](auto&&, const Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs& args) {
             if (auto self = weak.get(); self && !self->_syncingSettingsUi && std::isfinite(args.NewValue()))
                 self->SetSessionPreviewLimit(static_cast<uint32_t>(std::llround(args.NewValue())));
+        });
+        StartupBehaviorBox().SelectionChanged([weak=get_weak()](auto&&, auto&&) {
+            if (auto self = weak.get(); self && !self->_syncingSettingsUi)
+                self->SetStartupBehavior(self->StartupBehaviorBox().SelectedIndex() == 1 ? L"restoreActiveSessions" : L"home");
         });
         OpenSettingsFileButton().Click([weak=get_weak()](auto&&, auto&&) {
             if (auto self = weak.get())

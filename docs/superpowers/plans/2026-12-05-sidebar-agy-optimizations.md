@@ -14,7 +14,7 @@
 
 - 所有文档、复杂方法及新增接口注释使用中文；交付文档须同步至 Trilium 知识库。
 - 默认会话折叠数 `sessionPreviewLimit` 为 `5`，合法范围为 `1` 到 `50`（缺失/非法回退 `5`，越界钳制到 `[1, 50]`）。
-- `settings.json` 默认位于 `%USERPROFILE%\.agent-dock\settings.json`（若 `AGENT_DOCK_UI_PREFS_ROOT` 为合法绝对路径则使用 `<AGENT_DOCK_UI_PREFS_ROOT>\settings.json`），采用 UTF-8 带 `//` 注释格式；SSH 密码严禁明文写入 JSON，继续仅存 Windows 凭据管理器。
+- `dock-settings.json` 默认位于 `%USERPROFILE%\.agent-dock\dock-settings.json`（若 `AGENT_DOCK_UI_PREFS_ROOT` 为合法绝对路径则使用 `<AGENT_DOCK_UI_PREFS_ROOT>\dock-settings.json`；独立命名以避免与 `memory-service` 占用的 `settings.json` 冲突），采用 UTF-8 带 `//` 注释格式；SSH 密码严禁明文写入 JSON，继续仅存 Windows 凭据管理器。
 - `%USERPROFILE%\.ssh\config` 严格只读，绝不修改或删除；默认开启 `ssh.syncSystemConfig = true`，同名连接以 `settings.json` 的 `ssh.profiles` 优先。
 - `antigravity-catalog.mjs` 必须以只读方式打开 `conversation_summaries.db`，并沿用符号链接校验、`-wal`/`-shm` 检查、5 秒超时与 20000 行上限；本次不实现 `agy` 侧栏右键重命名。
 - 会话节点保持按时间排序、不支持拖动改位；任何拖拽不得改变 Agent 分组与会话节点的层级关系；保留普通终端/SSH 标签页既有拖放能力。
@@ -393,3 +393,15 @@ Expected: 全部 PASS
 按项目记忆规则：
 - 确认当前分支非 `master`（如需则从 `ownrepo/master` 切独立开发分支），推送当前开发分支到远端 `ownrepo`；
 - **停在此处等待用户指令**——未收到打包指令前，不合并到 `master`、不执行打包与发布。
+
+---
+
+### Task 8: 修复 `settings.json` 冲突改名为 `dock-settings.json` 并实现首页最近活跃会话改版与启动行为配置
+
+**Files:**
+- Modify: `src/cascadia/TerminalApp/DockSettings.h`（改为 `dock-settings.json` 并新增 `startup.behavior`）
+- Create: `src/cascadia/TerminalApp/DockActiveSessions.h`（`last-active-sessions.json` 读写、过滤与防误覆盖保护器）
+- Modify: `src/cascadia/TerminalApp/DockWorkbenchServices.cpp`（15 秒周期守护定时保存运行中会话快照）
+- Modify: `src/cascadia/TerminalApp/DockSidebar.xaml/.h/.cpp`（外观页新增「启动行为」下拉框并接入 `dock-settings.json`）
+- Modify: `src/cascadia/TerminalApp/TerminalPage.Dock.cpp`（首页右侧「最近会话」改为读取上次活跃会话快照，并在配置为 `restoreActiveSessions` 时启动自动恢复）
+- Modify: `src/cascadia/ut_app/DockSettingsTests.cpp`（补充 `startup.behavior` 与 `ActiveSessionsSnapshotGuard` 单元测试）
