@@ -24,6 +24,7 @@ namespace winrt::TerminalApp::implementation
                                              const std::shared_ptr<TerminalSettingsCache>& cache,
                                              const winrt::Microsoft::Terminal::Control::TermControl& control) :
         _control{ control },
+        _contentOwnership{ control.ContentId() },
         _cache{ cache },
         _profile{ profile }
     {
@@ -71,8 +72,7 @@ namespace winrt::TerminalApp::implementation
         // This is to prevent reentrancy issues, pointless callbacks, etc.
         _removeControlEvents();
 
-        agent_dock::DockManagedContents::Erase(_control.ContentId());
-        _control.Close();
+        _contentOwnership.Close([](uint64_t id) { agent_dock::DockManagedContents::Erase(id); }, [&] { _control.Close(); });
     }
 
     winrt::hstring TerminalPaneContent::Icon() const
@@ -125,7 +125,7 @@ namespace winrt::TerminalApp::implementation
         // It probably is once again possible, but Dustin doesn't know how to undo
         // the damage done in the ControlSettings migration.
 
-        const auto managed = agent_dock::DockManagedContents::Get(_control.ContentId());
+        const auto managed = agent_dock::DockManagedContents::Get(_contentOwnership.ContentId());
         if (managed && !managed->retired) args.DockRestoreDescriptor(managed->descriptor);
         if (managed && managed->retired) args.Commandline(L"");
         switch (kind)
@@ -135,7 +135,7 @@ namespace winrt::TerminalApp::implementation
             // Only fill in the ContentId if absolutely needed. If you fill in a number
             // here (even 0), we'll serialize that number, AND treat that action as an
             // "attach existing" rather than a "create"
-            args.ContentId(_control.ContentId());
+            args.ContentId(_contentOwnership.ContentId());
             break;
         case BuildStartupKind::Persist:
         {
@@ -146,7 +146,7 @@ namespace winrt::TerminalApp::implementation
                 args.Commandline(L"");
             }
             const auto connection = _control.Connection();
-            const auto id = agent_dock::DockManagedContents::BufferSessionId(_control.ContentId(),connection ? connection.SessionId() : winrt::guid{});
+            const auto id = agent_dock::DockManagedContents::BufferSessionId(_contentOwnership.ContentId(),connection ? connection.SessionId() : winrt::guid{});
             if (id != winrt::guid{})
             {
                 args.SessionId(id);

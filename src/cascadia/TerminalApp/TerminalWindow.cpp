@@ -1,7 +1,8 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
 #include "pch.h"
+#include "DockSidebar.h"
 #include "TerminalWindow.h"
 
 #include "AppLogic.h"
@@ -172,9 +173,13 @@ namespace winrt::TerminalApp::implementation
             // .TabLayout(). We can re-evaluate that as a part of TODO: GH#12633
             _root->SetStartupActions(wil::to_vector(layout.TabLayout()));
         }
-        else if (_appArgs)
+        else if (_appArgs && HasCommandlineArguments())
         {
             _root->SetStartupActions(_appArgs->ParsedArgs().GetStartupActions());
+        }
+        else if (_appArgs)
+        {
+            _root->SetDockHomeStartup();
         }
 
         return _root->Initialize(hwnd);
@@ -206,6 +211,16 @@ namespace winrt::TerminalApp::implementation
             _root->SetStartupActions(_settingsStartupArgs);
         }
 
+        const auto sidebar=get_self<DockSidebar>(_root->DockNavigation());
+        if(sidebar->PreferredTheme()!=Windows::UI::Xaml::ElementTheme::Default)
+            _settings.WindowSettingsDefaults().Theme(Microsoft::Terminal::Settings::Model::ThemePair{sidebar->PreferredTheme()==Windows::UI::Xaml::ElementTheme::Light?L"light":L"dark"});
+        _root->DockThemeChanged=[weak=get_weak()](const auto theme) {
+            if(const auto self=weak.get())
+            {
+                self->_settings.WindowSettingsDefaults().Theme(Microsoft::Terminal::Settings::Model::ThemePair{theme==Windows::UI::Xaml::ElementTheme::Light?L"light":L"dark"});
+                self->_RefreshThemeRoutine();
+            }
+        };
         _root->SetSettings(_settings, false); // We're on our UI thread right now, so this is safe
         _root->Loaded({ get_weak(), &TerminalWindow::_OnLoaded });
         _root->Initialized({ get_weak(), &TerminalWindow::_pageInitialized });
@@ -760,6 +775,11 @@ namespace winrt::TerminalApp::implementation
     void TerminalWindow::UpdateSettings(winrt::TerminalApp::SettingsLoadEventArgs args)
     {
         _settings = args.NewSettings();
+        // 设置热重载保留用户在侧栏选择的独立皮肤偏好。
+        const auto preferred=get_self<DockSidebar>(_root->DockNavigation())->PreferredTheme();
+        if(preferred!=Windows::UI::Xaml::ElementTheme::Default)
+            _settings.WindowSettingsDefaults().Theme(Microsoft::Terminal::Settings::Model::ThemePair{preferred==Windows::UI::Xaml::ElementTheme::Light?L"light":L"dark"});
+
 
         // Update the settings in TerminalPage
         // We're on our UI thread right now, so this is safe

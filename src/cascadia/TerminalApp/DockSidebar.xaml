@@ -3,41 +3,233 @@
              xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:mux="using:Microsoft.UI.Xaml.Controls"
-             Width="260" Background="{ThemeResource ApplicationPageBackgroundThemeBrush}">
-    <Grid Padding="12" RowSpacing="12" Background="{Binding Background, ElementName=SidebarRoot}">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
-        <Grid>
-            <TextBlock Text="项目" VerticalAlignment="Center" />
-            <Button x:Name="AddWorkspaceButton" AutomationProperties.AutomationId="AddWorkspaceButton" Content="＋" HorizontalAlignment="Right" AutomationProperties.Name="添加项目" />
-        </Grid>
-        <ListView x:Name="WorkspaceList" AutomationProperties.AutomationId="WorkspaceList" Grid.Row="1" Height="180" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="项目列表" />
-        <Border Grid.Row="2" Height="1" Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />
-        <Grid Grid.Row="3">
-            <TextBlock Text="Agent 与会话" VerticalAlignment="Center" />
-            <Button x:Name="AddAgentButton" AutomationProperties.AutomationId="AddAgentButton" Content="＋" HorizontalAlignment="Right" IsEnabled="False" AutomationProperties.Name="添加 Agent" />
-        </Grid>
-        <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="4" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="Agent 与会话树" />
-        <Button x:Name="NewTerminalButton" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
-        <StackPanel Grid.Row="6">
-            <Button x:Name="MemoryButton" AutomationProperties.AutomationId="DockMemoryButton" Content="长期记忆" HorizontalAlignment="Stretch" AutomationProperties.Name="管理个人及当前项目长期记忆" />
-            <Button x:Name="HistoryButton" AutomationProperties.AutomationId="DockHistoryButton" Content="聊天历史" HorizontalAlignment="Stretch" AutomationProperties.Name="浏览和搜索聊天历史" />
-            <FontIcon x:Name="ElevationShield" AutomationProperties.AutomationId="DockElevationShield"
-                      AutomationProperties.Name="管理员终端" HorizontalAlignment="Left"
-                      FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"
-                      Glyph="&#xEA18;" Visibility="Collapsed" />
-            <StackPanel Orientation="Horizontal">
-                <Button x:Name="NativeMenuButton" AutomationProperties.AutomationId="NativeMenuButton" Content="终端菜单" AutomationProperties.Name="原生终端菜单与设置" />
-                <Button x:Name="WindowLayoutButton" AutomationProperties.AutomationId="WindowLayoutButton" Content="窗口布局" AutomationProperties.Name="命名窗口工作区菜单" />
+             Width="260">
+    <UserControl.Resources>
+        <ResourceDictionary>
+        <ResourceDictionary.ThemeDictionaries>
+            <ResourceDictionary x:Key="Light">
+                <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="#FFF3F3F3" />
+                <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="#FF1A1A1A" />
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="Dark">
+                <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="#FF202020" />
+                <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="#FFF2F2F2" />
+            </ResourceDictionary>
+            <ResourceDictionary x:Key="HighContrast">
+                <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+            </ResourceDictionary>
+        </ResourceDictionary.ThemeDictionaries>
+        <FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///NotoSansSC.ttf#Noto Sans SC</FontFamily>
+        <FontFamily x:Key="TextControlThemeFontFamily">ms-appx:///NotoSansSC.ttf#Noto Sans SC</FontFamily>
+        <FontFamily x:Key="XamlAutoFontFamily">ms-appx:///NotoSansSC.ttf#Noto Sans SC</FontFamily>
+        <Style TargetType="TextBlock">
+            <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
+        </Style>
+        <Style x:Key="DockSettingsMenuItemStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Left" />
+            <Setter Property="Padding" Value="8,6" />
+        </Style>
+        <DataTemplate x:Key="DockAddIconTemplate"><Viewbox Width="14" Height="14" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="1.25" ScaleY="1.25" TranslateX="-128" TranslateY="-128"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M469.333333 469.333333V170.666667h85.333334v298.666666h298.666666v85.333334h-298.666666v298.666666h-85.333334v-298.666666H170.666667v-85.333334h298.666666z"/></Canvas></Viewbox></DataTemplate>
+        <Style x:Key="DockCircleAddButton" TargetType="Button">
+            <Setter Property="ContentTemplate" Value="{StaticResource DockAddIconTemplate}"/>
+            <Setter Property="Width" Value="28"/><Setter Property="Height" Value="28"/>
+            <Setter Property="MinWidth" Value="28"/><Setter Property="MinHeight" Value="28"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="CornerRadius" Value="20" />
+            <Setter Property="MinHeight" Value="28" />
+            <Setter Property="Padding" Value="10,3" />
+        </Style>
+        </ResourceDictionary>
+    </UserControl.Resources>
+    <UserControl.Style>
+        <Style TargetType="UserControl">
+            <Setter Property="FontFamily" Value="{ThemeResource ContentControlThemeFontFamily}" />
+            <Setter Property="Background" Value="{ThemeResource DockSidebarBackgroundBrush}" />
+            <Setter Property="Foreground" Value="{ThemeResource DockSidebarForegroundBrush}" />
+        </Style>
+    </UserControl.Style>
+    <Grid>
+        <Grid x:Name="DockMainLayout" Padding="8,8,12,8" RowSpacing="6" Background="{Binding Background, ElementName=SidebarRoot}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <Grid x:Name="WorkspaceHeading" Background="Transparent">
+                <TextBlock Text="项目" VerticalAlignment="Center" />
+                <Button x:Name="AddWorkspaceButton" Style="{StaticResource DockCircleAddButton}" AutomationProperties.AutomationId="AddWorkspaceButton" Content="＋" HorizontalAlignment="Right" AutomationProperties.Name="添加项目" ToolTipService.ToolTip="添加项目" />
+            </Grid>
+            <Grid x:Name="SplitArea" Grid.Row="1">
+                <Grid.RowDefinitions><RowDefinition x:Name="ProjectRow" Height="180"/><RowDefinition Height="6"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <ListView x:Name="WorkspaceList" AutomationProperties.AutomationId="WorkspaceList" Grid.Row="0" SelectionMode="Single" Background="Transparent" AutomationProperties.Name="项目列表">
+                <ListView.ItemContainerStyle><Style TargetType="ListViewItem"><Setter Property="MinHeight" Value="28"/><Setter Property="Height" Value="28"/><Setter Property="Padding" Value="0,2,8,2"/><Setter Property="Margin" Value="0"/></Style></ListView.ItemContainerStyle>
+            </ListView>
+            <Thumb x:Name="SidebarSplitThumb" Grid.Row="1" Height="6" IsTabStop="True"
+                   AutomationProperties.Name="调整项目和 Agent 区域高度" AutomationProperties.HelpText="上下方向键每次调整 10，Home 和 End 调整到边界"
+                   ToolTipService.ToolTip="拖动调整高度，或使用上下方向键、Home、End">
+                <Thumb.Template><ControlTemplate TargetType="Thumb"><Grid Background="Transparent"><Border Height="2" VerticalAlignment="Center" Background="{ThemeResource SystemControlForegroundBaseMediumBrush}"/></Grid></ControlTemplate></Thumb.Template>
+            </Thumb>
+            <Grid x:Name="AgentHeading" Background="Transparent" Grid.Row="2" Margin="0,4,0,4">
+                <TextBlock Text="Agent 与会话" VerticalAlignment="Center" />
+                <Button x:Name="AddAgentButton" Style="{StaticResource DockCircleAddButton}" AutomationProperties.AutomationId="AddAgentButton" Content="＋" HorizontalAlignment="Right" IsEnabled="False" AutomationProperties.Name="添加会话" ToolTipService.ToolTip="添加会话">
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="AddSessionMenu" Placement="BottomEdgeAlignedRight">
+                            <MenuFlyoutItem x:Name="AddAgentMenuItem" Text="添加 Agent" />
+                            <MenuFlyoutItem x:Name="AddTerminalMenuItem" Text="新建终端" />
+                            <MenuFlyoutItem x:Name="AddSshMenuItem" Text="连接 SSH" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+            <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="3" SelectionMode="None" Background="Transparent" AutomationProperties.Name="Agent 与会话树" />
+            </Grid>
+            <Button x:Name="NewTerminalButton" Visibility="Collapsed" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="2" MinHeight="32" Padding="12,5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
+            <StackPanel Grid.Row="3" Spacing="4">
+                <FontIcon x:Name="ElevationShield" AutomationProperties.AutomationId="DockElevationShield"
+                          AutomationProperties.Name="管理员终端" HorizontalAlignment="Left"
+                          FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"
+                          Glyph="&#xEA18;" Visibility="Collapsed" />
+                <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="StatusText" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" MaxHeight="20" ToolTipService.ToolTip="{Binding Text, ElementName=StatusText}" AutomationProperties.Name="侧栏状态" />
+                <Border><Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="28" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="32" />
+                    </Grid.ColumnDefinitions>
+                    <AutoSuggestBox Grid.ColumnSpan="3" x:Name="GlobalSearchBox"
+                                    AutomationProperties.AutomationId="DockGlobalSearchBox"
+                                    AutomationProperties.Name="搜索项目、Agent 和会话"
+                                    PlaceholderText="搜索项目、Agent、会话"
+                                    TextMemberPath="Text">
+                        <AutoSuggestBox.ItemContainerStyle>
+                            <Style TargetType="ListViewItem">
+                                <Setter Property="Height" Value="26" />
+                                <Setter Property="MinHeight" Value="26" />
+                                <Setter Property="Padding" Value="8,0" />
+                                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                            </Style>
+                        </AutoSuggestBox.ItemContainerStyle>
+                        <AutoSuggestBox.Template>
+                            <ControlTemplate TargetType="AutoSuggestBox">
+                                <Grid x:Name="LayoutRoot">
+                                    <TextBox x:Name="TextBox" PlaceholderText="{TemplateBinding PlaceholderText}"
+                                             FontFamily="{TemplateBinding FontFamily}" FontSize="{TemplateBinding FontSize}"
+                                             Padding="28,4,32,4" Background="Transparent" BorderThickness="0"
+                                             AutomationProperties.Name="搜索项目、Agent 和会话" />
+                                    <Popup x:Name="SuggestionsPopup">
+                                        <Border x:Name="SuggestionsContainer">
+                                            <ListView x:Name="SuggestionsList"
+                                                      ItemContainerStyle="{TemplateBinding ItemContainerStyle}"
+                                                      Background="{ThemeResource AutoSuggestBoxSuggestionsListBackground}"
+                                                      BorderBrush="{ThemeResource AutoSuggestBoxSuggestionsListBorderBrush}"
+                                                      BorderThickness="1" IsItemClickEnabled="True"
+                                                      MaxHeight="262" Padding="0,2" />
+                                        </Border>
+                                    </Popup>
+                                </Grid>
+                            </ControlTemplate>
+                        </AutoSuggestBox.Template>
+                    </AutoSuggestBox>
+                    <Border Grid.ColumnSpan="3" BorderThickness="1" BorderBrush="{ThemeResource SystemControlForegroundBaseMediumLowBrush}"
+                            CornerRadius="18" IsHitTestVisible="False" />
+                    <FontIcon Glyph="&#xE721;" FontSize="14" FontFamily="{ThemeResource SymbolThemeFontFamily}" IsHitTestVisible="False" />
+                    <Button x:Name="SettingsButton" Grid.Column="2" Width="30" MinWidth="30" Padding="0" BorderThickness="0" Background="Transparent"
+                            AutomationProperties.AutomationId="DockSettingsButton"
+                            AutomationProperties.Name="侧栏设置与工具" ToolTipService.ToolTip="设置与工具">
+                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE713;" FontSize="16" />
+
+                    </Button>
+                </Grid></Border>
             </StackPanel>
-            <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="StatusText" TextWrapping="Wrap" AutomationProperties.Name="侧栏状态" />
-        </StackPanel>
+        </Grid>
+    <ContentDialog x:Name="SettingsDialog" Title="设置与工具" CloseButtonText="关闭" AutomationProperties.AutomationId="DockSettingsDialog">
+        <ContentDialog.Resources>
+            <x:Double x:Key="ContentDialogMaxWidth">4096</x:Double>
+            <x:Double x:Key="ContentDialogMaxHeight">950</x:Double>
+        </ContentDialog.Resources>
+        <Grid x:Name="SettingsPanel" Width="1200" Height="800"
+              Background="{ThemeResource ContentDialogBackground}" AutomationProperties.AutomationId="DockSettingsPanel">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="104" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,8,0">
+                <StackPanel x:Name="SettingsMenu" Spacing="2">
+                    <Button x:Name="AppearanceButton" Content="外观" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAppearanceButton" />
+                    <Button x:Name="MemoryButton" Content="长期记忆" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockMemoryButton" AutomationProperties.Name="管理个人及当前项目长期记忆" />
+                    <Button x:Name="HistoryButton" Content="聊天历史" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockHistoryButton" AutomationProperties.Name="浏览和搜索聊天历史" />
+                    <Button x:Name="UpdateButton" Content="更新" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockUpdateButton" />
+                    <Button x:Name="NativeMenuButton" Content="终端菜单" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="原生终端菜单与设置" />
+                    <Button x:Name="WindowLayoutButton" Content="窗口布局" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="WindowLayoutButton" AutomationProperties.Name="命名窗口工作区菜单" />
+                    <Button x:Name="SshSettingsButton" Content="SSH" Style="{StaticResource DockSettingsMenuItemStyle}" />
+                </StackPanel>
+            </ScrollViewer>
+            <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}" Padding="12,0,0,0">
+                <ScrollViewer x:Name="SettingsScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                              VerticalScrollBarVisibility="Auto" ZoomMode="Disabled">
+                  <Grid x:Name="SettingsPreview">
+                    <ContentControl x:Name="SettingsContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" AutomationProperties.AutomationId="DockSettingsContent">
+                        <StackPanel x:Name="AppearancePanel" Spacing="16">
+                            <TextBlock Text="外观" FontSize="24" />
+                            <StackPanel Orientation="Horizontal" Spacing="12">
+                                <RadioButton x:Name="DarkThemeButton" Content="黑色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockDarkTheme" />
+                                <RadioButton x:Name="LightThemeButton" Content="白色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockLightTheme" />
+                            </StackPanel>
+                        </StackPanel>
+                    </ContentControl>
+                        <StackPanel x:Name="SshSettingsPanel" Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                            <TextBlock Text="SSH 连接" FontSize="24" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <ComboBox x:Name="SshProfiles" PlaceholderText="已保存的连接" MinWidth="160" />
+                                <Button x:Name="SshNewButton" Content="新建" />
+                            </StackPanel>
+                            <TextBox x:Name="SshName" Header="连接名称" MaxLength="100" />
+                            <TextBox x:Name="SshHost" Header="主机" PlaceholderText="主机名或 IP 地址" MaxLength="253" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+                            <TextBox x:Name="SshPort" Header="端口" Text="22" MaxLength="5" InputScope="Digits" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+                            <TextBox x:Name="SshUser" Header="账号" MaxLength="253" />
+                            <ComboBox x:Name="SshAuth" Header="认证方式" SelectedIndex="0">
+                                <x:String>密码</x:String>
+                                <x:String>私钥文件</x:String>
+                            </ComboBox>
+                            <TextBox x:Name="SshKey" Header="私钥文件路径" Visibility="Collapsed" />
+                            <PasswordBox x:Name="SshPassword" Header="密码" PlaceholderText="留空可在连接时输入" MaxLength="256" />
+                            <Button x:Name="SshClearPassword" Content="清除已保存的密码" IsEnabled="False" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <Button x:Name="SshSaveButton" Content="保存" />
+                                <Button x:Name="SshDeleteButton" Content="删除" IsEnabled="False" />
+                            </StackPanel>
+                            <TextBlock x:Name="SshStatus" TextWrapping="Wrap" />
+                        </StackPanel>
+                  </Grid>
+                </ScrollViewer>
+            </Border>
+        </Grid>
+    </ContentDialog>
+    <Thumb x:Name="SidebarResizeThumb" Width="6" HorizontalAlignment="Right"
+           IsTabStop="True" Background="Transparent"
+           ToolTipService.ToolTip="拖动调整宽度，或使用左右方向键"
+           AutomationProperties.Name="调整侧栏宽度，使用左右方向键">
+        <Thumb.Template>
+            <ControlTemplate TargetType="Thumb">
+                <Grid Background="Transparent">
+                    <Border Width="1" HorizontalAlignment="Center"
+                            Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />
+                </Grid>
+            </ControlTemplate>
+        </Thumb.Template>
+    </Thumb>
     </Grid>
 </UserControl>

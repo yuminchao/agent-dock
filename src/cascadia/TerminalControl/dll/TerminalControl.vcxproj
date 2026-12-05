@@ -115,4 +115,16 @@
 
   <!-- This -must- go after cppwinrt.build.post.props because that includes many VS-provided props including appcontainer.common.props, which stomps on what cppwinrt.targets did. -->
   <Import Project="$(OpenConsoleDir)src\common.nugetversions.targets" />
+  <!-- 静态库生成当前 XBF/PRI；DLL 打包目录必须同步完整资源树，不能沿用旧增量副本。 -->
+  <Target Name="SyncTerminalControlXamlResources" AfterTargets="Build" BeforeTargets="GetPackagingOutputs">
+    <PropertyGroup>
+      <_ControlXamlOutput>$(OpenConsoleCommonOutDir)Microsoft.Terminal.Control.Lib\</_ControlXamlOutput>
+    </PropertyGroup>
+    <Error Condition="!Exists('$(_ControlXamlOutput)Microsoft.Terminal.Control.pri')" Text="Missing current TerminalControlLib PRI" />
+    <ItemGroup>
+      <_ControlXamlFiles Include="$(_ControlXamlOutput)Microsoft.Terminal.Control\**\*" />
+    </ItemGroup>
+    <Copy SourceFiles="$(_ControlXamlOutput)Microsoft.Terminal.Control.pri" DestinationFiles="$(OutDir)Microsoft.Terminal.Control.pri" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(_ControlXamlFiles)" DestinationFiles="@(_ControlXamlFiles->'$(OutDir)Microsoft.Terminal.Control\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

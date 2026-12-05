@@ -1,9 +1,10 @@
 #Requires -Version 7.4
 <#
 .SYNOPSIS
-准备完整组件测试依赖并运行已构建的 Debug/x64 TerminalApp 测试。
+准备完整组件测试依赖并运行已构建的 x64 TerminalApp 测试。
 .DESCRIPTION
 Args:
+    Configuration: 与被测产物一致的 Debug 或 Release。
     Selection: TAEF 查询，默认运行整个 TerminalApp 测试程序集。
     LogDirectory: 新建或空的日志目录，默认位于本树 obj/agent-dock-test-runs。
     TimeoutSeconds: 单次测试进程总期限。
@@ -14,6 +15,7 @@ Raises:
 #>
 [CmdletBinding()]
 param(
+    [ValidateSet('Debug','Release')][string]$Configuration='Debug',
     [string]$Selection="@Name='*'",
     [string]$LogDirectory,
     [ValidateRange(10,3600)][int]$TimeoutSeconds=600
@@ -27,13 +29,13 @@ if(Test-Path -LiteralPath $destination){
     if(!$item.PSIsContainer-or($item.Attributes-band[IO.FileAttributes]::ReparsePoint)-or@(Get-ChildItem -LiteralPath $destination -Force).Count){throw '日志目录必须是新目录或非链接空目录'}
 }
 $tool=Join-Path $repository 'packages/Microsoft.Taef.10.100.251104001/build/Binaries/x64'
-$assembly=Join-Path $repository 'bin/x64/Debug/UnitTests_TerminalApp/Terminal.App.Unit.Tests.dll'
-$component=Join-Path $repository 'bin/x64/Debug/TerminalConnection/TerminalConnection.dll'
-$hostSource=Join-Path $repository 'bin/x64/Debug/OpenConsole.exe'
+$assembly=Join-Path $repository "bin/x64/$Configuration/UnitTests_TerminalApp/Terminal.App.Unit.Tests.dll"
+$component=Join-Path $repository "bin/x64/$Configuration/TerminalConnection/TerminalConnection.dll"
+$hostSource=Join-Path $repository "bin/x64/$Configuration/OpenConsole.exe"
 $hostTarget=Join-Path (Split-Path $component -Parent) 'OpenConsole.exe'
-$pri=Join-Path $repository 'bin/x64/Debug/WindowsTerminal/resources.pri'
+$pri=Join-Path $repository "bin/x64/$Configuration/WindowsTerminal/resources.pri"
 foreach($file in @((Join-Path $tool 'te.exe'),$assembly,$component,$hostSource,$pri)){
-    if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "缺少 $file；先构建 Debug portable 布局及 TerminalApp.UnitTests"}
+    if(!(Test-Path -LiteralPath $file -PathType Leaf)){throw "缺少 $file；先构建对应配置 portable 布局及 TerminalApp.UnitTests"}
 }
 if((Get-Item -LiteralPath (Split-Path $component -Parent)).Attributes-band[IO.FileAttributes]::ReparsePoint){throw '组件输出目录不能是链接'}
 if((Test-Path -LiteralPath $hostTarget)-and((Get-Item -LiteralPath $hostTarget -Force).Attributes-band[IO.FileAttributes]::ReparsePoint)){throw '组件宿主文件不能是链接'}

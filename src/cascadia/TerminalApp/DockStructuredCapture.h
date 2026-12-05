@@ -1,6 +1,7 @@
 #pragma once
 #include "DockAdapters/DockAdapterRegistry.h"
 #include "DockHistoryRuntime.h"
+#include "DockSourceMetadata.h"
 #include "DockNativeTranscript.h"
 #include "DockTranscriptSinks.h"
 #include "DockSnapshotAdmission.h"
@@ -12,6 +13,7 @@ namespace agent_dock
 {
     class DockStructuredCapture : public std::enable_shared_from_this<DockStructuredCapture>
     {
+        std::function<void(const DockSourceMetadata&)> _metadata;
         EventBindings _binding;
         AgentKind _kind;
         std::wstring _cwd;
@@ -20,6 +22,7 @@ namespace agent_dock
         std::function<Json::Value()> _opening;
         std::function<void(const std::string&)> _status;
         std::string _lastStatus;
+        Json::Value _antigravityOpening;
         std::filesystem::path _checkpoint;
         std::unique_ptr<DockTranscriptSinks> _transcript;
         std::unique_ptr<DockSnapshotAdmission> _snapshots;
@@ -57,6 +60,9 @@ namespace agent_dock
                               std::function<void(const CapturedEvent&)> memory = {},
                               std::function<void(const std::string&)> nativeSession = {}, int64_t attachedAtMs = 0, std::function<Json::Value()> opening = {}, std::function<void(const std::string&)> status = {}, std::filesystem::path checkpoint = {}, std::function<HistoryHostResult(const std::string&,Json::Value)> history = {}) :
             _binding(std::move(binding)), _kind(kind), _cwd(std::move(cwd)), _memory(std::move(memory)), _nativeSession(std::move(nativeSession)), _opening(std::move(opening)), _status(std::move(status)), _checkpoint(std::move(checkpoint)), _history(std::move(history)), _attachedAtMs(attachedAtMs ? attachedAtMs : Now()) {_preboundNative=!_binding.nativeSessionId.empty();}
+        // 显式订阅无正文元数据；回调不会产生正文票据。
+        // Args: callback: 元数据接收器。Returns: 无。Raises: 分配错误。
+        void UseSourceMetadata(std::function<void(const DockSourceMetadata&)> callback){std::lock_guard lock{_sourceGate};_metadata=std::move(callback);}
         // 接入可信 Organizer 实例；后续原票据与只读 receipt 不改变项目范围。
         // Args: host/channel: 宿主实际绑定。Returns: 无。Raises: 无。
         void UseMemory(std::shared_ptr<DockMemoryHost> host,std::shared_ptr<MemoryChannel> channel){_memoryHost=std::move(host);_memoryChannel=std::move(channel);if(_transcript)_transcript->UseMemory(_memoryHost,_memoryChannel);}
@@ -144,30 +150,69 @@ namespace agent_dock
             const bool openCode = _kind == AgentKind::OpenCode;
             const bool dsh = _kind == AgentKind::Dsh;
             const bool codex = _kind == AgentKind::Codex;
-            if ((!claude && !openCode && !dsh && !codex) || !frame.isObject() || frame.size() != 3 ||
-                frame["protocol"] != (claude ? "agent-dock-claude-hook-v2" : openCode ? "agent-dock-opencode-plugin-v1" : codex?"agent-dock-codex-source-v1":"agent-dock-dsh-plugin-v1") ||
+            const bool antigravity = _kind == AgentKind::Antigravity;
+            if ((!claude && !openCode && !dsh && !codex && !antigravity) || !frame.isObject() || frame.size() != 3 ||
+                frame["protocol"] != (claude ? "agent-dock-claude-hook-v2" : openCode ? "agent-dock-opencode-plugin-v1" : codex ? "agent-dock-codex-source-v1" : antigravity ? "agent-dock-antigravity-hook-v1" : "agent-dock-dsh-plugin-v1") ||
                 !frame["event_id"].isString() || (frame["event_id"].asString().empty() || frame["event_id"].asString().size() > 512) || !frame["event"].isObject()) return fail("UnknownSchema");
             const auto& event = frame["event"];
+            if (antigravity)
+            {
+                static const std::regex uuid{"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"};
+                if (!_rootProcess || (event["hookEventName"] != "SessionStart" && event["hookEventName"] != "PreInvocation") ||
+                    !event["conversationId"].isString() || event["conversationId"].asString().size() != 36 ||
+                    !std::regex_match(event["conversationId"].asString(), uuid) || !event["cwd"].isString() ||
+                    !CodexProjectPathMatches(winrt::to_hstring(event["cwd"].asString()).c_str(), _cwd))
+                    return fail("NativeBindingMismatch");
+                const auto native = event["conversationId"].asString();
+                if (!_binding.nativeSessionId.empty() && _binding.nativeSessionId != native) return fail("NativeBindingMismatch");
+                if (!_sourceOpened)
+                {
+                    _binding.nativeSessionId = native;
+                    if (_nativeSession) _nativeSession(native);
+                    _sourceOpened = true;
+                }
+                const auto opening = _opening ? _opening() : Json::Value{};
+                if (opening.isObject() && opening != _antigravityOpening)
+                {
+                    response["opening"] = opening;
+                    _antigravityOpening = opening;
+                }
+                else response["unchanged"] = true;
+                Status(opening.isObject() ? "OpeningAvailable" : "OpeningDisabledOrUnavailable");
+                return response;
+            }
             if(codex)
             {
-                if(event["source_version"]!="0.157.1"||event["request"]!="opening"||!event["native_event"].isObject())return fail("ReadonlyDiscoveryOnly");
+                const bool opening = event["request"] == "opening";
+                const bool discovery = event["request"] == "discovery";
+                if(event["source_version"]!="0.157.1"||(!opening&&!discovery)||!event["native_event"].isObject())return fail("ReadonlyDiscoveryOnly");
                 const auto& input=event["native_event"];
-                if(input["hook_event_name"]!="SessionStart"||!input["session_id"].isString()||input["session_id"].asString().empty()||!input["cwd"].isString()||!input["transcript_path"].isString()||
-                    std::filesystem::path{winrt::to_hstring(input["cwd"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal())return fail("NativeBindingMismatch");
-                const auto native=input["session_id"].asString();const auto path=std::filesystem::path{winrt::to_hstring(input["transcript_path"].asString()).c_str()};
+                if(input["hook_event_name"]!=(opening?"SessionStart":"Stop")||!input["session_id"].isString()||input["session_id"].asString().empty()||!input["cwd"].isString()||
+                    !CodexProjectPathMatches(winrt::to_hstring(input["cwd"].asString()).c_str(),_cwd))return fail("NativeBindingMismatch");
+                const auto native=input["session_id"].asString();
                 if(!_binding.nativeSessionId.empty()&&_binding.nativeSessionId!=native)return fail("NativeBindingMismatch");
+                if (opening && _boundTranscript.empty() && input["source"] != "startup" &&
+                    !(input["source"] == "resume" && _preboundNative)) return fail("NativeBindingMismatch");
+                if (discovery && !_boundTranscript.empty()) return response;
+                const auto path = input["transcript_path"].isString() ?
+                    std::filesystem::path{winrt::to_hstring(input["transcript_path"].asString()).c_str()} : std::filesystem::path{};
+                if (discovery && path.empty()) return fail("SourceMetadataUnavailable");
                 if(!_boundTranscript.empty()&&_boundTranscript!=path)return fail("NativeBindingMismatch");
-                if(_boundTranscript.empty())try{
+                if(_boundTranscript.empty() && !path.empty())try{
                     DockNativeTranscript::FirstRecord(path,[&](const Json::Value& header){
-                        const bool resume=input["source"]=="resume"&&_preboundNative;
-                        if((input["source"]!="startup"&&!resume)||!CodexDiscoveryMatches(header,native,_cwd,resume?0:_attachedAtMs,Now()))throw std::runtime_error{"NativeBindingMismatch"};
+                        const bool resume=(discovery||input["source"]=="resume")&&_preboundNative;
+                        if((!discovery&&input["source"]!="startup"&&!resume)||!CodexDiscoveryMatches(header,native,_cwd,resume?0:_attachedAtMs,Now()))throw std::runtime_error{"NativeBindingMismatch"};
                         auto candidate=_binding;candidate.nativeSessionId=native;
                         auto sinks=std::make_unique<DockTranscriptSinks>(candidate,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return SourceAlive();});
                         sinks->UseMemory(_memoryHost,_memoryChannel);sinks->UseRoot(_rootPid);sinks->Attach(path,!resume);
                         _binding=std::move(candidate);_transcript=std::move(sinks);_boundTranscript=path;
                     });
                     if(_nativeSession)_nativeSession(native);
-                }catch(...){return fail("SourceMetadataMismatch");}
+                }catch(...){
+                    if (discovery || (input["source"]!="startup" && input["source"]!="resume")) return fail("SourceMetadataMismatch");
+                    Status("SourceBindingDeferred");
+                }
+                if (discovery) return response;
                 response["opening"]=_opening?_opening():Json::Value{};Status(response["opening"].isObject()?"OpeningAvailable":"OpeningDisabledOrUnavailable");return response;
             }
             if (claude && (event["session_id"] != _binding.nativeSessionId || !event["cwd"].isString() ||
@@ -185,6 +230,12 @@ namespace agent_dock
                         sourceReady=true;
                     }
                     catch(...) {response["capture_error"]="TranscriptUnavailable";}
+                }
+                // 精确预期 ID、项目与 transcript 均已验证后只发布一次身份，不申请正文票据。
+                if(sourceReady && !_sourceOpened)
+                {
+                    _sourceOpened=true;
+                    if(_nativeSession)_nativeSession(_binding.nativeSessionId);
                 }
                 if (!_opening) return fail("OpeningUnavailable");
                 response["opening"] = _opening();
@@ -217,13 +268,13 @@ namespace agent_dock
                 if(event["native_event"]["type"]=="assistant/chunk"||event["native_event"]["type"]=="tool/call")
                 {response["awaiting_native_message"]=true;return response;}
             }
-            if (openCode && event["source_version"] != "1.17.11") return fail("UnknownSourceVersion");
+            if (openCode && ((event["source_version"] != "1.17.11" && event["source_version"] != "1.19.5") || (!_binding.clientVersion.empty() && event["source_version"] != _binding.clientVersion))) return fail("UnknownSourceVersion");
             if (openCode && (event["native_event"]["type"] == "session.created" || event["native_event"]["type"] == "session.bound"))
             {
                 const auto& info = event["native_event"]["properties"]["info"];
-                if (!info["id"].isString() || !info["id"].asString().starts_with("ses_") || info["id"].asString().size() > 128 ||
-                    !info["directory"].isString() || !info["time"]["created"].isIntegral() || info["time"]["created"].asInt64()>Now() || (info["time"]["created"].asInt64() < _attachedAtMs && event["native_event"]["type"]!="session.bound") ||
-                    (event["native_event"]["type"]=="session.bound"&&(_binding.nativeSessionId.empty()||info["id"]!=_binding.nativeSessionId||info["version"]!="1.17.11")) ||
+                if ((info.isMember("parentID") && !info["parentID"].isNull()) || !info["id"].isString() || !info["id"].asString().starts_with("ses_") || info["id"].asString().size() > 128 ||
+                    (event["native_event"]["type"]=="session.created" && ((info.isMember("version") && info["version"] != event["source_version"]) || (!_binding.clientVersion.empty() && info["version"] != _binding.clientVersion))) || !info["directory"].isString() || !info["time"]["created"].isIntegral() || info["time"]["created"].asInt64()>Now() || (info["time"]["created"].asInt64() < _attachedAtMs && event["native_event"]["type"]!="session.bound") ||
+                    (event["native_event"]["type"]=="session.bound"&&(_binding.nativeSessionId.empty()||info["id"]!=_binding.nativeSessionId||!info["version"].isString()||info["version"].asString().empty()||info["version"].asString().size()>128)) ||
                     std::filesystem::path{winrt::to_hstring(info["directory"].asString()).c_str()}.lexically_normal() != std::filesystem::path{_cwd}.lexically_normal() ||
                     (!_binding.nativeSessionId.empty() && info["id"] != _binding.nativeSessionId)) return fail("NativeBindingMismatch");
                 _binding.nativeSessionId = info["id"].asString();
@@ -233,6 +284,22 @@ namespace agent_dock
                 if(event["native_event"]["type"]=="session.bound"&&event["request"]=="opening")response["opening"]=_opening?_opening():Json::Value{};
                 _sourceOpened=true;Status("SourceBound");
                 return response;
+            }
+            if(openCode && (event["native_event"]["type"]=="session.updated" || event["native_event"]["type"]=="session.status"))
+            {
+                if(!_metadata || !_rootProcess || !SourceAlive() || !_sourceOpened || _binding.nativeSessionId.empty())return fail("MissingSourceOpening");
+                const auto& props=event["native_event"]["properties"];
+                DockSourceMetadata metadata{DockSourceMetadata::Kind::Title,_binding.nativeSessionId,{}};
+                if(event["native_event"]["type"]=="session.updated"){
+                    const auto& info=props["info"];
+                    if((info.isMember("parentID") && !info["parentID"].isNull()) || info["id"]!=_binding.nativeSessionId || !info["version"].isString() || info["version"].asString().empty() || info["version"].asString().size()>128 || !info["directory"].isString() || !info["title"].isString() ||
+                       std::filesystem::path{winrt::to_hstring(info["directory"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal())return fail("NativeBindingMismatch");
+                    metadata.title=info["title"].asString();
+                }else{
+                    if(props["sessionID"]!=_binding.nativeSessionId || (props["status"]["type"]!="busy" && props["status"]["type"]!="idle"))return fail("NativeBindingMismatch");
+                    metadata.kind=props["status"]["type"]=="busy"?DockSourceMetadata::Kind::Busy:DockSourceMetadata::Kind::Idle;
+                }
+                _metadata(metadata);response["source_opened"]=true;return response;
             }
             if (_binding.nativeSessionId.empty()) return fail("MissingSourceOpening");
             if(!_sourceOpened||!ticket||!_snapshots)return fail("MissingSourceTicket");

@@ -33,6 +33,10 @@ namespace agent_dock
         // Args: host: 可信宿主；workspace: 宿主工作区；root: ConPTY 根进程句柄；publicPipeName: 预生成公开定位符或空；cancellation: 发布前后共享撤销状态或空。
         // Returns: 启动结果；PipeName 仅成功后有效。 Raises: 内存分配或线程创建失败。
         HistoryHostResult Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName = {}, std::shared_ptr<DockAgentCancellation> cancellation = {}, CaptureHandler capture = {}, FrameBegin beginFrame = {}, SnapshotCaptureHandler snapshotCapture = {});
+        // 验证 Chat 驱动报告的子进程，再启动项目记忆端点。
+        // Args: host 和 workspace 为宿主身份；driver 为已持有的驱动句柄；childPid 为报告的 App Server PID。
+        // Returns: 端点启动结果。Raises: 内存分配或线程创建失败。
+        HistoryHostResult StartForChild(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE driver, DWORD childPid);
         // 立即撤销端点并唤醒 I/O，后台有界清理；不终止终端根进程。
         // Args: 无。 Returns: 无。 Raises: 无。
         void Stop() noexcept;

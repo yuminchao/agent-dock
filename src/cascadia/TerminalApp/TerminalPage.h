@@ -4,10 +4,16 @@
 #pragma once
 
 #include <ThrottledFunc.h>
+#include <atomic>
+#include <set>
 
 #include "TerminalPage.g.h"
 #include "Tab.h"
 #include "DockStore.h"
+#include "DockSidebarPresenter.h"
+#include "DockWorkbenchServices.h"
+#include "DockPageTerminalBackend.h"
+#include "DockPageTerminalOwnership.h"
 #include "DockLayoutRestore.h"
 #include "AppKeyBindings.h"
 #include "AppCommandlineArgs.h"
@@ -145,6 +151,7 @@ namespace winrt::TerminalApp::implementation
     struct TerminalPage : TerminalPageT<TerminalPage>
     {
     public:
+        std::function<void(winrt::Windows::UI::Xaml::ElementTheme)> DockThemeChanged;
         TerminalPage(TerminalApp::WindowProperties properties, const TerminalApp::ContentManager& manager);
 
         // This implements shobjidl's IInitializeWithWindow, but due to a XAML Compiler bug we cannot
@@ -192,6 +199,8 @@ namespace winrt::TerminalApp::implementation
         void RequestSetMaximized(bool newMaximized);
 
         void SetStartupActions(std::vector<Microsoft::Terminal::Settings::Model::ActionAndArgs> actions);
+        // 启用普通启动的首页。Returns: 无。
+        void SetDockHomeStartup() noexcept { _dockHomeStartup = true; }
         void SetStartupConnection(winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection connection);
 
         static std::vector<Microsoft::Terminal::Settings::Model::ActionAndArgs> ConvertExecuteCommandlineToActions(const Microsoft::Terminal::Settings::Model::ExecuteCommandlineArgs& args);
@@ -268,8 +277,25 @@ namespace winrt::TerminalApp::implementation
         WINRT_OBSERVABLE_PROPERTY(winrt::hstring, SavedActionCommandLine, PropertyChanged.raise, L"");
 
     private:
-        std::shared_ptr<agent_dock::DockStore> _dockStore;
         std::wstring _dockActiveWorkspace;
+        struct DockSearchResult
+        {
+            Windows::Foundation::IInspectable item;
+            std::wstring workspaceId;
+            std::wstring sessionId;
+        };
+        std::vector<DockSearchResult> _dockSearchResults;
+        std::wstring _dockSearchQuery;
+        Windows::UI::Xaml::DispatcherTimer _dockCatalogTimer{ nullptr };
+        std::atomic<bool> _dockCatalogScanning{ false };
+        // 在后台扫描所有项目的原生会话，回到 UI 线程后验证身份并合并。
+        // Returns: 异步完成。Raises: 无；失败保留现有登记并显示状态。
+        safe_void_coroutine _DockRefreshNativeSessions();
+        // 按用户查询构建跨项目搜索候选。Args: query: 搜索文本。Returns: 无。Raises: 错误显示在侧栏。
+        void _DockUpdateSearch(std::wstring query);
+        // 通过候选对象身份定位项目和会话。Args: suggestion: 选中项，空值使用当前查询首项。
+        // Returns: 无。Raises: 错误显示在侧栏。
+        void _DockNavigateSearch(const Windows::Foundation::IInspectable& suggestion);
         winrt::weak_ref<winrt::TerminalApp::Tab> _dockLastSelectedTab;
         std::wstring _dockLastSelectedSession;
         // 同步原生标签到侧栏；仅实际切换标签时跟随所属项目。
@@ -278,10 +304,26 @@ namespace winrt::TerminalApp::implementation
         // 显式重命名时揭示节点，展开祖先并滚动到编辑器。
         // Args: tab: 目标标签。Returns: 无。Raises: 不抛出，错误记录日志。
         bool _DockRevealNavigationHeader(const winrt::TerminalApp::Tab& tab) noexcept;
+        // 按真实当前标签绘制选择及重命名头，不回报宿主或触发导航。
+        // Args: tab 为本 Page 当前原生标签。Returns: 无。Raises: XAML 投影错误。
+        void _DockPaintSelectedTab(const winrt::TerminalApp::Tab& tab);
         void _DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace, bool forceWorkspace = false) noexcept;
-        std::vector<std::pair<std::wstring, winrt::TerminalApp::Tab>> _dockTabs;
+        // 跟踪本窗口右侧当前展示的启动请求。Args: command 为请求。Raises: 提交或 XAML 错误。
+        void _DockLaunchSession(agent_dock::SessionCommand command);
+        // 关闭本窗口加载视图并恢复终端输入。Returns: 无。Raises: XAML 错误。
+        void _DockDismissSessionOpening();
+        // 判断启动结果是否仍对应本窗口正在等待的会话。Args: operation 为宿主启动请求。Returns: 是否可交接焦点。
+        bool _DockWantsSession(const agent_dock::OperationContext& operation) const;
+        std::optional<agent_dock::SessionCommand> _dockPendingSession;
+        bool _dockSessionOpeningFailed{};
+        bool _dockOpeningInBackground{};
         std::vector<std::pair<winrt::weak_ref<winrt::TerminalApp::Tab>, winrt::event_token>> _dockTitleTokens;
+        agent_dock::DockSidebarPresenter _dockSidebarPresenter;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;
+        std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, agent_dock::SessionKey>> _dockRecentSessionNodes;
+        std::wstring _dockRecentSelection;
+        std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockAgentNodes;
+        std::set<std::wstring> _dockExpandedSessionLists;
         // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。
         void _DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node);
         // 释放移出本窗口的终端绑定。Args: tab: 原生流程正在移除的标签。
@@ -291,19 +333,19 @@ namespace winrt::TerminalApp::implementation
         void _QueueDockRefresh() noexcept;
         // 创建原生菜单标签。Args: title: 显示名称；tab: 可空的本窗口标签；state: 工作台状态。
         // Returns: 可访问的文本元素，右键菜单仍使用原生动作。
-        Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab, const winrt::hstring& state = L"");
+        Windows::UI::Xaml::FrameworkElement _DockTabLabel(const winrt::hstring& title, const winrt::TerminalApp::Tab& tab, const winrt::hstring& state = L"", bool followTabTitle = true);
         // 撤销标题订阅。Args: tab: 指定标签或空值。Returns: 无。Raises: 不抛出。
         void _DockClearTitleSubscriptions(const winrt::TerminalApp::Tab& tab = nullptr) noexcept;
         // 重绑内容。Args: 无。Returns: 无。Raises: 不抛出。
         void _DockRebindTabs() noexcept;
         // 获取一致快照。Args: 无。Returns: 模型副本或空。Raises: 内存分配错误。
-        std::shared_ptr<agent_dock::DockStore> _DockSnapshot() const;
-        // 登记迁移。Args: tab: 来源；pane: 迁移树。Returns: 无。Raises: 不抛出。
-        void _DockPrepareTransfer(const winrt::TerminalApp::Tab& tab, const std::shared_ptr<Pane>& pane) noexcept;
+        std::shared_ptr<const agent_dock::DockReadView> _DockSnapshot() const;
+        // 提交固定意图，结果异步返回 UI。Args: command 为命令。Returns: 无。
+        void _DockSubmit(agent_dock::SessionCommand command);
+        // 三种导航共用的固定身份入口。Args: key 为会话身份。Returns: 无。
+        void _DockActivate(agent_dock::SessionKey key);
         // 记录状态。Args: contentId: 内容；closed: 关闭状态。Returns: 无。Raises: 不抛出。
         void _DockContentState(uint64_t contentId, bool closed) noexcept;
-        // 显示错误。Args: 无。Returns: 无。Raises: 不抛出。
-        void _DockLifecycleError() noexcept;
         // 在确认后记录关闭树。Args: pane: 关闭树。Returns: 无。Raises: 不抛出。
         void _DockClosePane(const std::shared_ptr<Pane>& pane) noexcept;
         // 释放绑定。Args: tab: 标签。Returns: 无。Raises: 不抛出。
@@ -324,40 +366,52 @@ namespace winrt::TerminalApp::implementation
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
         safe_void_coroutine _DockAddAgent();
+        // 确认后移除捕获的 Agent 登记；存在活动终端时提示先关闭。
+        // Args: workspaceId/clientId: 项目与 Agent 身份。Returns: 异步完成。Raises: 错误显示在侧栏。
+        safe_void_coroutine _DockDeleteAgent(std::wstring workspaceId, std::wstring clientId);
+        // 创建 Agent 的指针与键盘通用右键菜单。
+        // Args: workspaceId/clientId: 稳定身份。Returns: 菜单。Raises: XAML 错误。
+        Windows::UI::Xaml::Controls::MenuFlyout _DockAgentMenu(std::wstring workspaceId, std::wstring clientId);
+        // 打开固定项目和 Agent 的详情。Args: workspaceId/clientId 为菜单捕获的身份。Returns: 异步完成。
+        safe_void_coroutine _DockShowAgentDetails(std::wstring workspaceId, std::wstring clientId);
+        // 打开原生 Codex 对话。Args: key 为项目、Agent 与可选会话。Returns: 异步完成。
+        safe_void_coroutine _DockShowCodexChat(agent_dock::SessionKey key);
         // 选择配置并为当前项目打开原生终端。Returns: 异步完成，取消无变更。
         safe_void_coroutine _DockNewTerminal();
+        // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
+        void _DockInitializeSsh();
+        // 从已保存的名称中选择连接。Returns: 异步完成。
+        safe_void_coroutine _DockChooseSsh();
+        // 按保存的名称打开 SSH。Args: name: 连接名称。Raises: 错误在侧栏显示。
+        void _DockOpenSsh(const hstring& name);
         // 为登记客户端验证路径并创建新会话。
-        // Args: clientId: 当前项目中的客户端标识；resumeSessionId: 精确的既有会话或空。
+        // Args: clientId: 客户端标识；resumeSessionId: 精确的既有会话或空；sourceWorkspaceId: 点击来源项目或空。
         // Returns: 异步完成；失败仅显示状态。
-        safe_void_coroutine _DockNewAgentSession(std::wstring clientId, std::wstring resumeSessionId = {});
-        // 重建布局中的托管进程。Args: snapshot: 登记快照；serialized: 描述；contentId/generation: 真实内容代次。Returns: 新运行时绑定。Raises: 登记或 Prepare 错误。
-        static std::shared_ptr<agent_dock::DockLayoutLaunch> _DockPrepareLayout(const std::shared_ptr<agent_dock::DockStore>& snapshot, const std::wstring& serialized, uint64_t contentId, uint64_t generation);
+        safe_void_coroutine _DockNewAgentSession(std::wstring clientId, std::wstring resumeSessionId = {}, std::wstring sourceWorkspaceId = {});
+        // 为来源项目和 Agent 选择会话，按需创建或复用目标终端，保留来源终端。
+        // Args: workspaceId/clientId: 来源稳定身份。Returns: 异步完成，取消不切换。Raises: 错误显示在侧栏。
+        safe_void_coroutine _DockShowResumePicker(std::wstring workspaceId, std::wstring clientId);
+        // 在当前窗口为托管终端接入会话导航，跨窗口新控件也使用此入口。
+        // Args: control: 本窗口实际终端控件。Returns: 无。Raises: WinRT 事件错误。
+        void _DockAttachResumeControl(const Microsoft::Terminal::Control::TermControl& control);
         // 重启托管内容，停止旧来源后仅允许本内容的新代次替换。
         // Args: content: 真实目标。Returns: 无。Raises: 错误显示在界面。
         void _DockRestartManaged(const TerminalApp::TerminalPaneContent& content);
-        // 等待真实初始阶段，再为尚未绑定的占位内容接续准备。
-        // Args: args/control/profile: 原生参数及目标。Returns: 无。Raises: XAML 订阅错误。
-        void _DockSchedulePendingLayout(const Microsoft::Terminal::Settings::Model::NewTerminalArgs& args, const Microsoft::Terminal::Control::TermControl& control, const Microsoft::Terminal::Settings::Model::Profile& profile);
-        // 后台准备后回 UI 核对原连接与代次，保持原 pane 位置。
-        // Args: args/control/profile: 原生重放参数及目标。Returns: 异步完成。Raises: 错误显示在原位置。
-        safe_void_coroutine _DockRestoreLayoutAsync(Microsoft::Terminal::Settings::Model::NewTerminalArgs args, Microsoft::Terminal::Control::TermControl control, Microsoft::Terminal::Settings::Model::Profile profile);
-        // 绑定已创建内容，不改变 pane 树。Args: launch: 新运行时；control: 内容。Returns: 无。Raises: 绑定错误。
-        void _DockBindLayout(const std::shared_ptr<agent_dock::DockLayoutLaunch>& launch, const Microsoft::Terminal::Control::TermControl& control);
-        // 共用源配置。Args: runtime/client/workspace/sessionId/sessionDisplayName/control: 已验证绑定。Returns: 无。Raises: 配置错误。
-        void _DockConfigureAgentCapture(const std::shared_ptr<agent_dock::DockAgentLaunch>& runtime, const agent_dock::Client& client,
-            const agent_dock::Workspace& boundWorkspace, const std::wstring& sessionId, const std::wstring& sessionDisplayName,
-            const Microsoft::Terminal::Control::TermControl& control);
 
         // 初始化持久化侧栏。Raises: XAML 控件访问失败。
         void _InitializeDock();
         // 刷新项目列表及当前选择。
         void _RefreshDock();
+        // 填充首页的项目与会话。Raises: XAML 控件访问失败。
+        void _RefreshDockHome();
         // 更新当前项目。
         void _DockWorkspaceSelectionChanged();
         // 显示项目登记对话框，保存成功后发布工作区快照。
         // Returns: 异步完成；输入或保存错误在侧栏显示。
         safe_void_coroutine _DockAddWorkspace();
         // 打开本地聊天历史。Args: 无。 Returns: 异步完成。 Raises: 错误显示于侧栏。
+        safe_void_coroutine _DockShowSettings();
+        bool _dockSettingsOpen{};
         safe_void_coroutine _DockShowMemory();
         safe_void_coroutine _DockShowHistory();
         // 定位本窗口运行会话。Args: workspace: 项目；session: 会话。 Returns: 是否找到。 Raises: 无。
@@ -367,7 +421,6 @@ namespace winrt::TerminalApp::implementation
         safe_void_coroutine _DockEditMetadata(std::wstring workspaceId, std::wstring sessionId, bool remove);
         // 结束来源会话。Args: sessionId: 会话身份。
         // Returns: 异步完成。Raises: 错误显示于侧栏。
-        safe_void_coroutine _DockEndSession(std::wstring sessionId);
         // 生成元数据菜单。Args: workspaceId: 项目；sessionId: 会话。
         // Returns: 菜单。Raises: XAML 创建错误。
         Windows::UI::Xaml::Controls::MenuFlyout _DockMetadataMenu(std::wstring workspaceId, std::wstring sessionId);
@@ -429,6 +482,8 @@ namespace winrt::TerminalApp::implementation
         StartupState _startupState{ StartupState::NotInitialized };
 
         std::vector<Microsoft::Terminal::Settings::Model::ActionAndArgs> _startupActions;
+        bool _dockHomeStartup{};
+        bool _dockHomeLoaded{};
         winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection _startupConnection{ nullptr };
 
         std::shared_ptr<Toast> _windowIdToast{ nullptr };
@@ -481,6 +536,44 @@ namespace winrt::TerminalApp::implementation
         // Args: newContentArgs: 原生启动参数；createdTab: 可选输出，未创建或提权转交时为空。
         // Returns: 原有 HRESULT 语义，失败由调用方处理。
         HRESULT _OpenNewTab(const Microsoft::Terminal::Settings::Model::INewContentArgs& newContentArgs, winrt::TerminalApp::Tab* createdTab = nullptr);
+        // 在 UI 线程创建固定来源的真实 ConPTY。Args: request/plan/context 为可信启动数据。Returns: 原生身份。Raises: 原生创建异常。
+        std::optional<agent_dock::NativeTerminal> _DockHostOpen(const agent_dock::TerminalOpenRequest& request, const agent_dock::ConsumedPlan& plan, const std::shared_ptr<const agent_dock::TerminalContext>& context);
+        std::map<uint64_t, winrt::TerminalApp::Tab> _dockHostTabs;
+        std::shared_ptr<agent_dock::DockPageTerminalBackend::Endpoint> _dockHostEndpoint;
+        std::shared_ptr<agent_dock::DockWorkbenchServices> _dockWorkbench;
+        std::shared_ptr<agent_dock::WorkbenchSubscription> _dockWorkbenchSubscription;
+        Windows::Foundation::Collections::IMapView<hstring, hstring> _dockSshLaunchEnvironment{ nullptr };
+        agent_dock::WorkbenchSnapshot _dockWorkbenchSnapshot;
+        // 同步注册已赋予窗口身份的端点，模型异步加载。Returns: 无。Raises: 路径或注册错误。
+        void _DockEnsureWorkbench();
+        // 新宿主恢复选择器只读取已缓存快照。Args: workspace/agent 为固定来源。Returns: 异步选择。
+        safe_void_coroutine _DockShowWorkbenchResumePicker(std::wstring workspace, std::wstring agent);
+        std::weak_ptr<agent_dock::DockTerminalHost> _dockTerminalHost;
+        std::weak_ptr<agent_dock::DockPageTerminalBackend> _dockTerminalRouter;
+        std::map<uint64_t, agent_dock::InstanceKey> _dockHostInstances;
+        std::optional<agent_dock::TerminalOpenRequest> _dockHostOpening;
+        std::map<uint64_t, agent_dock::TerminalPurpose> _dockHostPurposes;
+        // 注册窗口 UI 回调。Args: router/host 为共享宿主。Returns: 无。Raises: 分配异常。
+        void _DockRegisterHost(const std::shared_ptr<agent_dock::DockPageTerminalBackend>& router, std::weak_ptr<agent_dock::DockTerminalHost> host);
+        // 保留原生确认后报告关闭结果。Args: native/done 为目标与回调。Returns: 异步操作。Raises: 原生关闭异常。
+        safe_void_coroutine _DockHostClose(agent_dock::NativeTerminal native, std::function<void(bool)> done);
+        // 有界等待真实接收，超时由路由器回挂原内容。Args: router/content 为迁移身份。Returns: 异步等待。Raises: 无。
+        static safe_void_coroutine _DockTransferTimeout(std::weak_ptr<agent_dock::DockPageTerminalBackend> router, uint64_t content, uint64_t ticket);
+        // 后台关闭无法回挂的自身连接，再发布真实退出。Args: connection/host/router/instance 为精确资源。Returns: 异步关闭。Raises: 无。
+        static safe_void_coroutine _DockAbandonTransfer(winrt::agile_ref<Microsoft::Terminal::TerminalConnection::ConptyConnection> connection,
+            std::weak_ptr<agent_dock::DockTerminalHost> host, std::weak_ptr<agent_dock::DockPageTerminalBackend> router, agent_dock::InstanceKey instance, std::function<void()> done);
+        struct DockDeparture
+        {
+            std::vector<Microsoft::Terminal::Settings::Model::ActionAndArgs> actions;
+            bool detached{};
+        };
+        std::map<uint64_t, DockDeparture> _dockHostTransferActions;
+        bool _dockHostSending{};
+        std::optional<uint64_t> _dockHostRollbackContent;
+        // 登记所有原生菜单及拖拽拆离的托管叶子。Args: pane 为固定来源树。Returns: 无。Raises: 登记失败。
+        void _DockTrackNativeDeparture(const std::shared_ptr<Pane>& pane);
+        // 先拆离再移除目标接收树，保证源回挂不共享活 control。Args: content 为本次接收内容。Returns: 是否彻底移除。Raises: UI 异常。
+        bool _DockRollbackIncoming(uint64_t content);
         TerminalApp::Tab _CreateNewTabFromPane(std::shared_ptr<Pane> pane, uint32_t insertPosition = -1);
 
         std::wstring _evaluatePathForCwd(std::wstring_view path);
@@ -572,6 +665,7 @@ namespace winrt::TerminalApp::implementation
         bool _ShouldWarnOnCloseTab(const winrt::com_ptr<Tab>& tab) const;
         safe_void_coroutine _SetFocusedTab(const winrt::TerminalApp::Tab tab);
         safe_void_coroutine _CloseFocusedPane();
+        winrt::Windows::Foundation::IAsyncOperation<bool> _CloseTargetPane(winrt::com_ptr<Tab> tab, std::shared_ptr<Pane> pane);
         safe_void_coroutine _ClosePanes(weak_ref<Tab> weakTab, std::vector<uint32_t> paneIds);
         void _CloseRemainingPanes(weak_ref<Tab> weakTab, std::vector<uint32_t> paneIds);
         winrt::Windows::Foundation::IAsyncOperation<bool> _PaneConfirmCloseReadOnly(std::shared_ptr<Pane> pane);
@@ -706,6 +800,16 @@ namespace winrt::TerminalApp::implementation
         static bool _IsMessageDismissed(const winrt::Microsoft::Terminal::Settings::Model::InfoBarMessage& message);
         static void _DismissMessage(const winrt::Microsoft::Terminal::Settings::Model::InfoBarMessage& message);
 
+        // 对现有或新接入终端应用窗口皮肤的临时配色，不更改配置或重建连接。
+        // Args: control 为真实终端。Returns: 无。Raises: XAML/终端错误。
+        void _DockApplyTerminalAppearance(const winrt::Microsoft::Terminal::Control::TermControl& control, bool force = false);
+        struct DockAppliedAppearance
+        {
+            winrt::weak_ref<winrt::Microsoft::Terminal::Control::TermControl> control;
+            winrt::Windows::UI::Xaml::ElementTheme theme;
+            winrt::Microsoft::Terminal::Settings::Model::ColorScheme scheme{nullptr};
+        };
+        std::vector<DockAppliedAppearance> _dockAppliedAppearances;
         void _updateThemeColors();
         void _updateAllTabCloseButtons();
         void _updatePaneResources(const winrt::Windows::UI::Xaml::ElementTheme& requestedTheme);

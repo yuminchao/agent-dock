@@ -9,9 +9,26 @@ Module Name:
 
 #include <winmeta.h>
 #include <wil/common.h>
+#include "AgentDockLog.h"
 
 namespace Microsoft::Console::ErrorReporting
 {
+    // 保存 WIL 错误代码与来源；不写入可能含凭据的自定义异常正文。
+    // Args: failure 为原生错误上下文。Returns: 无。Raises: 无，保留原有遥测处理。
+    inline void __stdcall ReportFailureToFile(const wil::FailureInfo& failure) noexcept
+    {
+        if (failure.hr == 0x80131515L) return;
+        try
+        {
+            wchar_t code[100]{};
+            swprintf_s(code, L"hresult=0x%08X line=%u type=%u", static_cast<unsigned int>(failure.hr), failure.uLineNumber, static_cast<unsigned int>(failure.type));
+            auto details = std::wstring{code};
+            if (failure.pszFile) details += L" file=" + std::filesystem::path{failure.pszFile}.filename().wstring();
+            if (failure.pszModule) details += L" module=" + std::filesystem::path{failure.pszModule}.filename().wstring();
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "native", "wil-failure", details);
+        }
+        catch (...) {}
+    }
     __declspec(selectany) TraceLoggingHProvider FallbackProvider;
     __declspec(noinline) inline void WINAPI ReportFailureToFallbackProvider(bool alreadyReported, const wil::FailureInfo& failure) noexcept
     try
@@ -61,6 +78,7 @@ namespace Microsoft::Console::ErrorReporting
     try
     {
         FallbackProvider = provider;
+        ::wil::SetResultLoggingCallback(ReportFailureToFile);
         ::wil::SetResultTelemetryFallback(::Microsoft::Console::ErrorReporting::ReportFailureToFallbackProvider);
     }
     catch (...)

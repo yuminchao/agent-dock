@@ -12,6 +12,12 @@ foreach ($name in @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','Term
     [IO.File]::WriteAllText($path, 'fixture')
 }
 $repository = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+foreach ($name in @('CascadiaCode.ttf','CascadiaCodeItalic.ttf','CascadiaMono.ttf','CascadiaMonoItalic.ttf','NotoSansSC.ttf')) {
+    Copy-Item (Join-Path $repository "res/fonts/$name") -Destination $runtime
+}
+foreach ($name in @('Cascadia-OFL.txt','NotoSansSC-OFL.txt')) {
+    Copy-Item (Join-Path $repository "res/fonts/$name") -Destination (Join-Path $runtime 'licenses')
+}
 $noticesRoot=Join-Path $runtime 'licenses/third-party'
 $cargo=Get-Command cargo.exe -ErrorAction SilentlyContinue
 $cargoPath=if($cargo){$cargo.Source}else{Join-Path $env:USERPROFILE '.cargo/bin/cargo.exe'}
@@ -21,6 +27,7 @@ $noticeManifest=Get-Content $noticeManifestPath -Raw | ConvertFrom-Json
 $unicode=$noticeManifest.packages | Where-Object name -eq 'unicode-ident'
 $crateBase=$unicode.basePath
 Copy-Item -LiteralPath (Join-Path $repository 'src/agent-dock/adapters') -Destination $runtime -Recurse
+& (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $runtime | Out-Null
 foreach ($private in @('adapters/codex/history/private.db','adapters/codex/.git/config')) {
     $privatePath = Join-Path $runtime $private
     New-Item -ItemType Directory -Path (Split-Path $privatePath) -Force | Out-Null
@@ -42,6 +49,11 @@ function Reject($arguments) {
     Assert $rejected '必须拒绝无效分发输入'
 }
 $out = Join-Path $fixture 'out'
+& (Join-Path $PSScriptRoot 'Initialize-LoggingLayout.ps1') -Root $runtime
+[IO.File]::WriteAllText((Join-Path $runtime 'config.ini'), "[logging]`nlevel=error`n")
+[IO.File]::WriteAllText((Join-Path $runtime 'logs/private.log'), 'private runtime log')
+& (Join-Path $PSScriptRoot 'Initialize-LoggingLayout.ps1') -Root $runtime
+Assert ((Get-Content (Join-Path $runtime 'config.ini') -Raw) -match 'level=error') '覆盖了已有日志配置'
 $noticeOriginal=[IO.File]::ReadAllBytes($noticeManifestPath)
 foreach($fault in 'synchronized-unicode-removal','removed-package','rewritten-upstream','rewritten-unicode','policy','expression','missing-text','tampered-text','missing-record','missing-required','escape','duplicate','wrong-scope','schema','target') {
     $broken=Get-Content $noticeManifestPath -Raw | ConvertFrom-Json
@@ -102,11 +114,41 @@ Assert (!(Get-Content $noticeManifestPath -Raw).Contains($env:USERPROFILE)) '声
 Assert (Test-Path (Join-Path $out 'adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js')) 'vendor资源丢失'
 Assert (Test-Path (Join-Path $out '_xaml/zh-CN/view.xbf')) '语言资源丢失'
 Assert (!(Test-Path (Join-Path $out 'settings'))) '泄漏settings'
+Assert ((Get-Content (Join-Path $out 'config.ini') -Raw) -match 'level=debug') '新分发未使用默认debug配置'
+Assert ((Get-ChildItem (Join-Path $out 'logs') -Force).Count -eq 0) '泄漏运行日志'
 Assert (!(Test-Path (Join-Path $out 'adapters/codex/history'))) '泄漏history'
 Assert (!(Test-Path (Join-Path $out 'adapters/codex/.git'))) '泄漏git'
 $manifest = Get-Content (Join-Path $out 'build-manifest.json') -Raw | ConvertFrom-Json
 Assert ($manifest.provenance -eq 'not-final-existing-layout-source-match-unproven') '错误构建证明'
+Reject @{SkipBuild=$true;RequireBuildEvidence=$true;RuntimeDirectory=$runtime;OutputDirectory=(Join-Path $fixture 'missing-build-evidence')}
+[IO.File]::WriteAllText((Join-Path $runtime 'build-origin.json'),'{"schemaVersion":1,"kind":"native-build-origin","succeeded":false}')
+Reject @{SkipBuild=$true;RequireBuildEvidence=$true;RuntimeDirectory=$runtime;OutputDirectory=(Join-Path $fixture 'failed-build-evidence')}
+Remove-Item -LiteralPath (Join-Path $runtime 'build-origin.json')
 foreach ($file in $manifest.files) { Assert ((Get-FileHash (Join-Path $out $file.path)).Hash -eq $file.sha256) '摘要错误' }
+& (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null
+foreach($file in 'runtime/node/node.exe','runtime/node/LICENSE','runtime/node/manifest.json','cli-runtime/driver.mjs','cli-runtime/bootstrap.mjs','cli-runtime/common/bootstrap-resources.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/lib/umd/main.js','cli-runtime/protocol.mjs','cli-runtime/protocol-v1.schema.json','cli-runtime/common/process.mjs','cli-runtime/common/strict-json.mjs','adapters/common/memory-context.cjs'){
+    Assert (Test-Path -LiteralPath (Join-Path $out $file) -PathType Leaf) "最终发行目录缺少 $file"
+    Assert ((Get-FileHash -LiteralPath (Join-Path $out $file)).Hash -ceq (Get-FileHash -LiteralPath (Join-Path $runtime $file)).Hash) "最终发行字节不符 $file"
+}
+$outputDriver=Join-Path $out 'cli-runtime/driver.mjs'
+$savedDriver=[IO.File]::ReadAllBytes($outputDriver)
+[IO.File]::AppendAllText($outputDriver,'// tampered')
+$rejected=$false
+try { & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null } catch { $rejected=$true }
+Assert $rejected '最终发行脚本篡改没有被拒绝'
+[IO.File]::WriteAllBytes($outputDriver,$savedDriver)
+foreach ($scriptName in 'codex-chat-driver.mjs','clients/codex-chat.mjs','clients/codex-app-server.mjs') {
+    $chatScript = Join-Path $out "cli-runtime/$scriptName"
+    $original = [IO.File]::ReadAllBytes($chatScript)
+    Remove-Item -LiteralPath $chatScript
+    try {
+        $rejected = $false
+        try { & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null } catch { $rejected = $_.Exception.Message -like '*RuntimeScriptMissing*' }
+        Assert $rejected "发行校验接受了缺失的 Codex Chat 脚本 $scriptName"
+    } finally {
+        [IO.File]::WriteAllBytes($chatScript, $original)
+    }
+}
 Reject @{SkipBuild=$true;RuntimeDirectory=$runtime;OutputDirectory=$out}
 Assert (Test-Path (Join-Path $out 'WindowsTerminal.exe')) '拒绝覆盖时破坏已有文件'
 foreach ($markup in @('Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml')) {

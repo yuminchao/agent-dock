@@ -1,0 +1,8 @@
+{
+  "version": "24.10.0",
+  "platform": "win-x64",
+  "source": "https://nodejs.org/dist/v24.10.0/win-x64/node.exe",
+  "sha256": "93D6B1A22733FB035B19649041C0574B1A890DF75EBCE9D5E6E1BBE35D12B4A8",
+  "licenseSource": "https://raw.githubusercontent.com/nodejs/node/v24.10.0/LICENSE",
+  "licenseSha256": "537308465103A306D0E3EECF42632B4FF1B48AAAEC044E9FC10A78C81FD00B34"
+}

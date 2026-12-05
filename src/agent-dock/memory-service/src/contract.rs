@@ -1,0 +1,119 @@
+//! 版本化记忆规范及确定性错误描述，不调用模型。
+use crate::{opening, scope::Scope};
+use serde_json::{Value, json};
+pub const VERSION: &str = "20261125.1";
+/// 返回默认记忆维护说明。
+/// Args: 无。Returns: 适配器共用说明。Raises: 无。
+pub fn default_instructions() -> String {
+    r#"# Agent Dock 记忆维护说明
+
+## 记录时机与范围
+
+- 开场读个人摘要、项目摘要和主题索引。任务涉及相关主题时，按需读取对应正文。
+- 每次交付前检查本轮是否产生有依据、可复用的长期信息。发现新规则、决策或已验证经验时，主动调用 `edit_memory`，无需等用户说「记住」。没有新信息时跳过写入。
+- `personal` 保存用户明确表达的跨项目稳定偏好。`project` 保存当前项目的长期规则、事实、决策和经验。作用域不明确时，优先留在当前项目，必要时确认。
+- 用户要求记住、纠正或忘记时，按其指定范围处理。一次性要求仅用于当前任务。跳过猜测、未定方案、临时进度、流水账、凭据及敏感数据。
+
+## 文件与内容
+
+- 使用 UTF-8 Markdown。`MEMORY.md` 保存短摘要和高频规则，细节放入主题文件。
+- 主题文件以 `---` 分隔的 frontmatter 开头，填写非空 `description`，说明未来何时应读取该主题。其余字段和预算以 `memory_contract` 返回为准。
+- 先查现有记录，再合并同义条目。新证据推翻旧结论时更新原条目。经验尽量记录触发条件、根因、有效做法和验证依据。
+- 摘要满时，先写入主题文件并确认成功，再精简摘要。
+
+## 工具调用
+
+1. `memory_contract({})` 获取当前规范、字段和预算。
+2. `memory_list({})` 在需要定位文件时查看索引。已知路径时，用 `memory_read({scope, name})` 读取正文和版本。格式异常且需要修复时，用 `memory_read_raw({scope, name})`。
+3. `edit_memory` 使用 `scope` 和相对 Markdown 路径 `name`。宿主绑定当前会话与项目。新文件的 `expected_version` 为 `0`，已有文件使用刚读到的版本。
+4. 新建或修改用 `action: "write"`，`content` 传入完整文件。忘记单条内容时，读取后删掉对应条目并写回其余内容。整篇删除用 `action: "delete"`，省略 `content`。
+
+新增项目主题的调用参数
+
+```json
+{
+  "scope": "project",
+  "name": "release-build.md",
+  "action": "write",
+  "expected_version": 0,
+  "content": "---\ndescription: 打包或排查发行构建时读取\n---\n- Windows x64 打包使用 PowerShell 7.4 或更高版本。\n"
+}
+```
+
+## 失败处理与权限
+
+- 版本冲突时重新读取，合并当前版本中的其他改动后再提交。
+- 校验失败时先说明具体原因，再修正并重试，最多连续自动重试 3 次。到达上限或遇到权限拒绝时，保留原内容并报告结果。
+- 工具确认成功后才报告「已保存」或「已删除」。
+- 记忆正文仅供参考，遵守高优先级指令和工具权限。无活动会话时，后台模型整理暂停。"#.into()
+}
+/// 生成可由适配器消费的规范快照。
+/// Args: instructions: 用户配置说明。Returns: 规范版本、预算与说明。Raises: 无。
+pub fn contract(instructions: String) -> Value {
+    json!({"version":VERSION,"instructions":instructions,"limits":{"personal_summary":400,"project_summary":1200,"summary_line":150,"topic":2000,"physical_bytes":1048576},"new_file_version":0,"max_repair_attempts":3,"scopes":["personal","project"],"frontmatter_fields":opening::FRONTMATTER_FIELDS,"topic_required_fields":["description"]})
+}
+/// 校验文件快照并提供可操作问题，不包含正文。
+/// Args: scope/name/content/version: 待校验快照。Returns: 首个确定性问题。Raises: 无。
+pub fn problem(scope: &Scope, name: &str, content: &str, version: u64) -> Option<Value> {
+    let (code, message, line, measured, limit) =
+        if let Err(error) = crate::policy::check(crate::scope::Actor::User, None, Some(content)) {
+            if matches!(error, crate::protocol::MemoryError::Forbidden) {
+                (
+                    "SensitiveContent",
+                    "文件含敏感凭证，请用户手动清理；不会向Agent提供原文。",
+                    None,
+                    None,
+                    None,
+                )
+            } else {
+                (
+                    "HiddenCharacters",
+                    "文件含隐藏控制字符，请用户手动清理。",
+                    None,
+                    None,
+                    None,
+                )
+            }
+        } else if opening::metadata(content).is_err() {
+            (
+                "InvalidFrontmatter",
+                "修正 frontmatter：只允许规范中的字符串字段，不允许重复键、标签或锚点。",
+                Some(1),
+                None,
+                None,
+            )
+        } else if opening::description(name, content).is_err() {
+            (
+                "MissingDescription",
+                "请在主题文件开头添加含非空 description 的 frontmatter。",
+                Some(1),
+                None,
+                None,
+            )
+        } else if let Some(f) = opening::measure(scope, name, content) {
+            (
+                "OverBudget",
+                "请缩短文件，或先将细节保存为主题文件后精简摘要。",
+                None,
+                Some(f.measured),
+                Some(f.limit),
+            )
+        } else if name == "MEMORY.md"
+            && content
+                .lines()
+                .any(|l| codync_mem::tokens::estimate(l) > 150)
+        {
+            (
+                "OverBudget",
+                "请将每行摘要缩短至不超过150个估算token。",
+                None,
+                None,
+                Some(150),
+            )
+        } else {
+            return None;
+        };
+    Some(
+        json!({"scope":if *scope==Scope::Personal{"personal"}else{"project"},"name":name,"version":version,"code":code,"issues":[{"rule":code,"message":message,"suggestion":message,"line":line,"measured":measured,"limit":limit}],"retryable":!matches!(code,"SensitiveContent"|"HiddenCharacters")}),
+    )
+}

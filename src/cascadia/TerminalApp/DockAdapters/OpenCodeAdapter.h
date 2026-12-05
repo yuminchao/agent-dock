@@ -17,7 +17,7 @@ namespace agent_dock
             Json::CharReaderBuilder builder; builder["rejectDupKeys"] = true; builder["failIfExtra"] = true; builder["allowComments"] = false;
             Json::Value input; std::string errors; const std::unique_ptr<Json::CharReader> reader{builder.newCharReader()};
             if (!reader->parse(json.data(), json.data() + json.size(), &input, &errors) || !input.isObject() || input.size() != 3 ||
-                input["source_version"] != "1.17.11" || !input["native_event"].isObject() || !input["message"].isObject()) return {};
+                (input["source_version"] != "1.17.11" && input["source_version"] != "1.19.5") || (!binding.clientVersion.empty() && input["source_version"] != binding.clientVersion) || !input["native_event"].isObject() || !input["message"].isObject()) return {};
             const auto& event = input["native_event"]; const auto& message = input["message"]; const auto& info = message["info"];
             if (event["type"] != "message.updated" && event["type"] != "message.part.updated" && event["type"] != "message.part.delta") return {};
             if (!info.isObject() || !info["id"].isString() || info["id"].asString().empty() || info["sessionID"] != binding.nativeSessionId ||

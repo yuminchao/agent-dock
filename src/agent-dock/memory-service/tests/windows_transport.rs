@@ -145,7 +145,7 @@ mod windows {
         exchange(stream,&serde_json::json!({"method":"host.dispatch","channel":channel,"request":{"id":1,"method":method,"params":params}}).to_string())
     }
     #[test]
-    fn authenticated_parent_ingests_without_history_and_manages_model() {
+    fn authenticated_parent_uses_agent_managed_memory_without_independent_model() {
         use serde_json::json;
         let mut host = Host::start(None, None, std::process::id());
         let mut stream = host.connect();
@@ -164,7 +164,14 @@ mod windows {
             .unwrap()
             .to_owned();
         let mut ingest = json!({"method":"host.ingest_verified_captured","channel":organizer,"ticket":ticket,"source_time_ms":source_time_ms,"event":{"message_id":"synthetic-native-source","role":"User","text":"synthetic fact","quoted_or_pasted":false,"verified_personal_preference":false}});
-        assert_eq!(exchange(&mut stream, &ingest.to_string())["accepted"], true);
+        let refused = exchange(&mut stream, &ingest.to_string());
+        assert_eq!(refused["accepted"], false);
+        assert_eq!(refused["reason"], "agent_managed");
+        // 拒绝后台整理也必须消费原票据，不能用同一票重复提交。
+        assert_eq!(
+            exchange(&mut stream, &ingest.to_string())["error"]["code"],
+            "Forbidden"
+        );
         ingest["ticket"] = exchange(
             &mut stream,
             &json!({"method":"host.capture","channel":organizer}).to_string(),
@@ -175,10 +182,10 @@ mod windows {
                 &mut stream,
                 &json!({"method":"host.organizer.status","channel":user}).to_string()
             )["paused_reason"],
-            "model_not_configured"
+            "agent_managed"
         );
         assert_eq!(exchange(&mut stream,&json!({"method":"host.model.settings.configure","channel":organizer,"endpoint":"http://127.0.0.1:1/v1","model":"test","key":null,"explicit_ack":false}).to_string())["error"]["code"],"Forbidden");
-        assert_eq!(exchange(&mut stream,&json!({"method":"host.model.settings.configure","channel":user,"endpoint":"https://example.com/v1","model":"test","key":null,"explicit_ack":false}).to_string())["error"]["code"],"ConsentRequired");
+        assert_eq!(exchange(&mut stream,&json!({"method":"host.model.settings.configure","channel":user,"endpoint":"https://example.com/v1","model":"test","key":null,"explicit_ack":false}).to_string())["error"]["code"],"IndependentModelRemoved");
         assert_eq!(
             rpc(
                 &mut stream,
@@ -189,8 +196,8 @@ mod windows {
             false
         );
         assert_eq!(
-            exchange(&mut stream, &ingest.to_string())["error"]["code"],
-            "Disabled"
+            exchange(&mut stream, &ingest.to_string())["accepted"],
+            false
         );
         assert_eq!(
             rpc(
@@ -205,9 +212,91 @@ mod windows {
             exchange(
                 &mut stream,
                 &json!({"method":"host.model.settings.get","channel":user}).to_string()
-            )["has_key"],
-            false
+            )["error"]["code"],
+            "IndependentModelRemoved"
         );
+        let agent = bind(&mut stream, "editor", "a", "Agent");
+        let contract = rpc(&mut stream, &agent, "memory.contract", json!({}));
+        assert_eq!(contract["result"]["version"], "20261125.1");
+        assert!(
+            contract["result"]["instructions"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+        );
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &agent,
+                "memory.instructions.set",
+                json!({"content":"forbidden"})
+            )["error"]["code"],
+            "Forbidden"
+        );
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &user,
+                "memory.instructions.set",
+                json!({"content":"管道测试说明"})
+            )["result"]["content"],
+            "管道测试说明"
+        );
+        assert_eq!(
+            rpc(&mut stream, &user, "memory.instructions.get", json!({}))["result"]["content"],
+            "管道测试说明"
+        );
+        assert_eq!(
+            rpc(&mut stream, &agent, "memory.contract", json!({}))["result"]["instructions"],
+            "管道测试说明"
+        );
+        let bad = rpc(
+            &mut stream,
+            &agent,
+            "memory.edit",
+            json!({"scope":"project","name":"topic.md","action":"write","expected_version":0,"content":"missing description"}),
+        );
+        assert_eq!(bad["error"]["code"], "MissingDescription");
+        assert!(bad["error"]["operation_id"].is_string());
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &agent,
+                "memory.read_raw",
+                json!({"scope":"project","name":"topic.md"})
+            )["result"]["version"],
+            0
+        );
+        let good = rpc(
+            &mut stream,
+            &agent,
+            "memory.edit",
+            json!({"scope":"project","name":"topic.md","action":"write","expected_version":0,"content":"---\ndescription: fixed\n---\nfact"}),
+        );
+        assert!(good.get("error").is_none(), "{good}");
+        let version = good["result"]["version"].clone();
+        let bad = rpc(
+            &mut stream,
+            &agent,
+            "memory.edit",
+            json!({"scope":"project","name":"topic.md","action":"write","expected_version":version,"content":"bad again"}),
+        );
+        assert_eq!(bad["error"]["code"], "MissingDescription");
+        assert_eq!(
+            rpc(
+                &mut stream,
+                &agent,
+                "memory.read_raw",
+                json!({"scope":"project","name":"topic.md"})
+            )["result"]["version"],
+            version
+        );
+        assert!(
+            rpc(&mut stream, &agent, "memory.opening", json!({}))["result"]["problems"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        exchange(&mut stream, r#"{"shutdown":true}"#);
         drop(stream);
         host.wait();
     }

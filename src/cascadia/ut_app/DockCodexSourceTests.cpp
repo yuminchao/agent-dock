@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "DockLegacyTestLaunch.h"
 #include "../TerminalApp/DockAdapters/CodexDiscovery.h"
 #include "../TerminalApp/DockStructuredCapture.h"
 #include <fstream>
@@ -30,11 +31,19 @@ class DockCodexSourceTests
         Json::Value header;header["type"]="session_meta";header["timestamp"]="1970-01-01T00:00:01.600Z";
         auto& meta=header["payload"];meta["id"]="native";meta["cwd"]="C:/fixture";meta["cli_version"]="0.157.1";meta["source"]="cli";meta["timestamp"]="1970-01-01T00:00:01.500Z";
         VERIFY_IS_TRUE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1000,2000));
+        VERIFY_IS_TRUE(CodexDiscoveryMatches(header,"native",LR"(\\?\c:\fixture\)",1000,2000));
+        VERIFY_IS_TRUE(CodexProjectPathMatches(LR"(\\?\UNC\server\share\work)",LR"(\\SERVER\share\work)"));
         VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"other-root",L"C:\\fixture",1000,2000));
         VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\other",1000,2000));
         VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1501,2000));
         VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1000,1499));
-        meta["cli_version"]="unknown";VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1000,2000));
+        meta["source"]="vscode";meta["cli_version"]="0.154.0-alpha.6.2";
+        VERIFY_IS_TRUE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",0,2000));
+        VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1000,2000));
+        meta["source"]="unknown";VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",0,2000));
+        meta["source"]="cli";
+        meta["cli_version"]="";VERIFY_IS_FALSE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",0,2000));
+        meta["cli_version"]="0.172.0";VERIFY_IS_TRUE(CodexDiscoveryMatches(header,"native",L"C:\\fixture",1000,2000));
     }
     // 恢复仅接受宿主预绑定身份，并以当前 EOF 为前沿，旧文件不能首帧自授恢复权限。
     // Args: 无。Returns: 断言。Raises: 文件系统或测试失败。
@@ -69,7 +78,7 @@ class DockCodexSourceTests
         for(const auto kind:{AgentKind::Codex,AgentKind::ClaudeCode,AgentKind::OpenCode,AgentKind::Dsh}){
             const std::wstring native=kind==AgentKind::OpenCode?L"ses_e3561b902ffeEYtcsEsl9FHGcE":L"11111111-2222-4333-8444-555555555555";
             Client client{L"client",L"workspace",(directory/L"fixture.exe").wstring(),L"fixture",kind};
-            auto runtime=DockAgentLaunch::Prepare(client,workspace,directory,directory/std::to_wstring(++index),{},ResumeRequest{native});
+            auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory,directory/std::to_wstring(++index),{},ResumeRequest{native});
             VERIFY_ARE_EQUAL(native,runtime->nativeSessionId);
             const auto& args=runtime->launch.args;VERIFY_IS_TRUE(std::find(args.begin(),args.end(),native)!=args.end());
             const std::wstring option=kind==AgentKind::Codex?L"resume":kind==AgentKind::OpenCode?L"--session":L"--resume";

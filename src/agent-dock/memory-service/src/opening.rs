@@ -3,6 +3,15 @@ use crate::{
     scope::{Context, Scope},
     store::Store,
 };
+pub(crate) const FRONTMATTER_FIELDS: [&str; 7] = [
+    "description",
+    "verification",
+    "status",
+    "replacement",
+    "date",
+    "source",
+    "title",
+];
 #[derive(Debug, Clone)]
 pub struct NoteIndex {
     pub scope: Scope,
@@ -14,6 +23,7 @@ pub struct Opening {
     pub personal_summary: String,
     pub project_summary: String,
     pub notes: Vec<NoteIndex>,
+    pub problems: Vec<serde_json::Value>,
 }
 #[derive(Debug, Clone)]
 pub struct BudgetFailure {
@@ -66,17 +76,7 @@ pub(crate) fn metadata(
         map.insert(key.to_owned(), value.to_owned());
     }
     for k in map.keys() {
-        if ![
-            "description",
-            "verification",
-            "status",
-            "replacement",
-            "date",
-            "source",
-            "title",
-        ]
-        .contains(&k.as_str())
-        {
+        if !FRONTMATTER_FIELDS.contains(&k.as_str()) {
             return Err(MemoryError::InvalidDocument);
         }
     }

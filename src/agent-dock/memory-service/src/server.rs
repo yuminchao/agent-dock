@@ -26,6 +26,7 @@ struct State {
     store: Store,
     settings: Settings,
     cancellations: Vec<std::sync::Weak<std::sync::atomic::AtomicBool>>,
+    scan_problems: std::collections::HashMap<String, Vec<Value>>,
 }
 pub struct Service {
     identity: Arc<()>,
@@ -65,6 +66,8 @@ struct Params {
     kind: Option<String>,
     title: Option<String>,
     slug: Option<String>,
+    action: Option<String>,
+    expected_version: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -89,22 +92,6 @@ impl Service {
         state
             .store
             .organizer_source_admitted(&context.workspace_id, message)
-    }
-    #[cfg(test)]
-    pub(crate) fn test_while_busy<T>(&self, action: impl FnOnce() -> T) -> T {
-        let _guard = self.state.lock().unwrap();
-        action()
-    }
-
-    /// 在提交锁内取消模型，保证配置更新返回后旧请求不能提交。
-    /// Args: cancel: 在飞取消信号。Returns: 无。Raises: 无。
-    pub(crate) fn cancel_model(&self, cancel: &crate::model::Cancellation) {
-        if let Ok(_state) = self.state.lock() {
-            cancel.0.store(true, std::sync::atomic::Ordering::Release);
-        }
-    }
-    pub(crate) fn model_settings_path(&self) -> PathBuf {
-        self.settings_path.with_file_name("model-settings.json")
     }
     /// 获取执行截止时间取消句柄，不暴露存储或管理能力。
     /// Args: 无。Returns: 当前 SQLite 中断句柄。Raises: 锁不可用时返回 None。
@@ -144,6 +131,7 @@ impl Service {
                 store,
                 settings,
                 cancellations: Vec::new(),
+                scan_problems: std::collections::HashMap::new(),
             }),
             settings_path,
             organizer_model_gate: Mutex::new(()),
@@ -175,14 +163,6 @@ impl Service {
         })
     }
 }
-impl CaptureTicket {
-    /// 绑定可信适配器已验证的原始来源时间，不重获代数授权。
-    /// Args: source_time_ms: UTC 毫秒。Returns: 原票据。Raises: 无，提交时原子校验。
-    pub(crate) fn with_source_time(mut self, source_time_ms: u64) -> Self {
-        self.source_time_ms = Some(source_time_ms);
-        self
-    }
-}
 impl Connection<'_> {
     /// 分发受限 JSON；正文始终作为纯文本数据返回，不解释其中指令。
     /// Args: input: 单个 JSON 请求。Returns: 带原请求 ID 的响应。Raises: 错误编码在响应中。
@@ -203,7 +183,11 @@ impl Connection<'_> {
         if self.context.actor == Actor::Organizer
             && matches!(
                 request.method.as_str(),
-                "memory.write" | "memory.delete" | "memory.restore" | "memory.set_enabled"
+                "memory.write"
+                    | "memory.delete"
+                    | "memory.edit"
+                    | "memory.restore"
+                    | "memory.set_enabled"
             )
         {
             return error(request.id, "Forbidden", None);
@@ -237,10 +221,88 @@ impl Connection<'_> {
         {
             return error(request.id, "Disabled", None);
         }
+        let operation_id = crate::diagnostics::operation_id();
+        let started = std::time::Instant::now();
         let result = self.route(&mut state, &request);
+        let method = match request.method.as_str() {
+            m @ ("memory.edit"
+            | "memory.read"
+            | "memory.read_raw"
+            | "memory.opening"
+            | "memory.list"
+            | "memory.contract"
+            | "memory.instructions.get"
+            | "memory.instructions.set"
+            | "memory.write"
+            | "memory.delete"
+            | "memory.restore"
+            | "memory.inventory"
+            | "memory.templates"
+            | "memory.create_adr"
+            | "memory.status"
+            | "memory.set_enabled"
+            | "memory.export"
+            | "memory.versions") => m,
+            _ => "unknown",
+        };
+        crate::diagnostics::event(
+            "memory_request",
+            json!({"operation_id":operation_id,"request_id":request.id,"method":method,"workspace_id":self.context.workspace_id,"scope":match request.params.scope {Some(WireScope::Personal)=>"personal",Some(WireScope::Project)=>"project",None=>""},"name":request.params.name,"action":match request.params.action.as_deref(){Some("write")=>"write",Some("delete")=>"delete",_=>""},"elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
+            result.is_err(),
+        );
         match result {
-            Ok(value) => json!({"id":request.id,"result":value}),
+            Ok(mut value) => {
+                if request.method == "memory.edit" {
+                    value["operation_id"] = json!(operation_id);
+                }
+                json!({"id":request.id,"result":value})
+            }
             Err(e) => {
+                if matches!(
+                    request.method.as_str(),
+                    "memory.edit" | "memory.read" | "memory.read_raw"
+                ) {
+                    let p = &request.params;
+                    let scope = if matches!(p.scope, Some(WireScope::Personal)) {
+                        Scope::Personal
+                    } else {
+                        Scope::Project(self.context.workspace_id.clone())
+                    };
+                    let read_document = if request.method == "memory.read" {
+                        p.name.as_deref().and_then(|name| {
+                            state.store.read(&self.context, scope.clone(), name).ok()
+                        })
+                    } else {
+                        None
+                    };
+                    let mut details = p.content.as_deref().or_else(||read_document.as_ref().map(|d|d.content.as_str())).and_then(|text| crate::contract::problem(&scope,p.name.as_deref().unwrap_or(""),text,read_document.as_ref().map_or(p.expected_version.unwrap_or(0),|d|d.version)))
+                        .unwrap_or_else(|| json!({"scope":if scope==Scope::Personal{"personal"}else{"project"},"name":p.name,"code":code(&e),"issues":[{"rule":code(&e),"message":repair_message(&e),"suggestion":repair_message(&e)}]}));
+                    if !matches!(e, MemoryError::InvalidDocument | MemoryError::OverBudget) {
+                        details["code"] = json!(code(&e));
+                    }
+                    details["operation_id"] = json!(operation_id);
+                    if details.get("retryable").is_none() {
+                        details["retryable"] = json!(matches!(
+                            e,
+                            MemoryError::InvalidDocument
+                                | MemoryError::OverBudget
+                                | MemoryError::Conflict
+                                | MemoryError::Busy
+                        ));
+                    }
+                    let mut diagnostic = details.clone();
+                    diagnostic["workspace_id"] = json!(self.context.workspace_id);
+                    if let Some(issue) = details["issues"]
+                        .as_array()
+                        .and_then(|issues| issues.first())
+                    {
+                        for key in ["rule", "line", "column", "measured", "limit"] {
+                            diagnostic[key] = issue[key].clone();
+                        }
+                    }
+                    crate::diagnostics::event("memory_validation_failed", diagnostic, true);
+                    return json!({"id":request.id,"error":details});
+                }
                 let details = if matches!(e, MemoryError::OverBudget) {
                     state
                         .store
@@ -266,6 +328,33 @@ impl Connection<'_> {
         ) && self.context.actor != Actor::User
         {
             return Err(MemoryError::Forbidden);
+        }
+        if request.method == "memory.instructions.get"
+            || request.method == "memory.instructions.set"
+        {
+            if self.context.actor != Actor::User {
+                return Err(MemoryError::Forbidden);
+            }
+            let root = self
+                .service
+                .settings_path
+                .parent()
+                .ok_or(MemoryError::Unavailable)?;
+            if request.method == "memory.instructions.set" {
+                crate::instructions::save(
+                    root,
+                    p.content.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                )?;
+            }
+            return Ok(json!({"content":crate::instructions::load(root)?}));
+        }
+        if request.method == "memory.contract" {
+            return Ok(crate::contract::contract(crate::instructions::load(
+                self.service
+                    .settings_path
+                    .parent()
+                    .ok_or(MemoryError::Unavailable)?,
+            )?));
         }
         if request.method == "memory.status" {
             return Ok(
@@ -312,9 +401,9 @@ impl Connection<'_> {
             let opening = opening::build_opening(&mut state.store, &self.context)?;
             let notes:Vec<Value>=opening.notes.into_iter().map(|n|json!({"scope":match n.scope{Scope::Personal=>"personal",Scope::Project(_)=>"project"},"name":n.name,"description":n.description})).collect();
             return Ok(if request.method == "memory.list" {
-                json!({"notes":notes})
+                json!({"notes":notes,"problems":opening.problems,"contract":crate::contract::contract(crate::instructions::load(self.service.settings_path.parent().ok_or(MemoryError::Unavailable)?)?)})
             } else {
-                json!({"personal_summary":opening.personal_summary,"project_summary":opening.project_summary,"notes":notes})
+                json!({"personal_summary":opening.personal_summary,"project_summary":opening.project_summary,"notes":notes,"problems":opening.problems,"contract":crate::contract::contract(crate::instructions::load(self.service.settings_path.parent().ok_or(MemoryError::Unavailable)?)?)})
             });
         }
         let scope = match p.scope.as_ref().ok_or(MemoryError::InvalidDocument)? {
@@ -337,8 +426,60 @@ impl Connection<'_> {
         }
         let name = p.name.as_deref().ok_or(MemoryError::InvalidDocument)?;
         let store = &mut state.store;
+        if request.method == "memory.edit" {
+            let expected = p.expected_version.ok_or(MemoryError::InvalidDocument)?;
+            if p.expected.is_some() {
+                return Err(MemoryError::InvalidDocument);
+            }
+            match p.action.as_deref() {
+                Some("write") => {
+                    let content = p.content.as_deref().ok_or(MemoryError::InvalidDocument)?;
+                    if let Some(problem) = crate::contract::problem(&scope, name, content, expected)
+                    {
+                        return Err(if problem["code"] == "OverBudget" {
+                            MemoryError::OverBudget
+                        } else {
+                            MemoryError::InvalidDocument
+                        });
+                    }
+                    let document =
+                        store.write_note(&self.context, scope, name, expected, content)?;
+                    return Ok(
+                        json!({"action":"write","scope":if matches!(p.scope,Some(WireScope::Personal)){"personal"}else{"project"},"name":name,"version":document.version,"content":document.content,"problems":related_problems(store,&self.context)}),
+                    );
+                }
+                Some("delete") if p.content.is_none() => {
+                    store.delete(&self.context, scope.clone(), name, expected)?;
+                    let doc = store.read(&self.context, scope, name)?;
+                    return Ok(
+                        json!({"action":"delete","deleted":true,"name":name,"version":doc.version,"problems":related_problems(store,&self.context)}),
+                    );
+                }
+                _ => return Err(MemoryError::InvalidDocument),
+            }
+        }
         let document = match request.method.as_str() {
-            "memory.read" => store.read(&self.context, scope, name)?,
+            "memory.read" => {
+                let doc = store.read(&self.context, scope.clone(), name)?;
+                if doc.exists
+                    && let Some(problem) =
+                        crate::contract::problem(&scope, name, &doc.content, doc.version)
+                {
+                    return Err(if problem["code"] == "OverBudget" {
+                        MemoryError::OverBudget
+                    } else {
+                        MemoryError::InvalidDocument
+                    });
+                }
+                doc
+            }
+            "memory.read_raw" => {
+                let doc = store.read(&self.context, scope, name)?;
+                if self.context.actor != Actor::User {
+                    crate::policy::check(Actor::User, None, Some(&doc.content))?;
+                }
+                doc
+            }
             "memory.write" => store.write_note(
                 &self.context,
                 scope,
@@ -374,7 +515,25 @@ impl Connection<'_> {
             }
             _ => return Err(MemoryError::InvalidDocument),
         };
-        Ok(json!({"content":document.content,"version":document.version}))
+        Ok(
+            json!({"content":document.content,"version":document.version,"exists":document.exists,"problems":related_problems(store,&self.context)}),
+        )
+    }
+}
+/// 读取关联问题；编辑成功后的扫描故障作为问题反馈，不能伪装成编辑失败或静默忽略。
+/// Args: store: 当前存储；context: 固定项目身份。Returns: 当前问题或扫描故障。Raises: 无。
+fn related_problems(store: &mut Store, context: &Context) -> Vec<Value> {
+    match store.opening_snapshot(context) {
+        Ok(opening) => opening.problems,
+        Err(error) => {
+            let problem = json!({"scope":"project","name":"","code":code(&error),"retryable":false,"issues":[{"rule":"ScanUnavailable","message":"关联记忆检查未完成，请查看日志并重试读取；本次编辑结果以成功响应为准。","suggestion":"重新读取记忆清单，检查服务日志。"}]});
+            crate::diagnostics::event(
+                "memory_related_scan_failed",
+                json!({"operation_id":crate::diagnostics::operation_id(),"workspace_id":context.workspace_id,"code":code(&error)}),
+                true,
+            );
+            vec![problem]
+        }
     }
 }
 fn code(error: &MemoryError) -> &'static str {
@@ -683,6 +842,68 @@ impl Service {
             .mark_organizer_done(workspace, messages)
     }
 }
+fn repair_message(e: &MemoryError) -> &'static str {
+    match e {
+        MemoryError::Conflict => "版本冲突，请重新读取后合并修改。",
+        MemoryError::InvalidDocument => {
+            "请按 memory_contract 检查 frontmatter、description 和编辑参数。"
+        }
+        MemoryError::OverBudget => "请缩短文件或拆分主题。",
+        MemoryError::Forbidden => "权限或遗忘规则拒绝，不得绕过限制。",
+        _ => "操作未完成，请检查服务状态和日志。",
+    }
+}
+impl Service {
+    /// 同步扫描当前绑定项目及个人记忆，不启动模型或改写文件。
+    /// Args: context: 可信宿主身份。Returns: 当前问题快照。Raises: Disabled、Busy 或存储错误。
+    pub fn scan_memory(&self, context: &Context) -> Result<Value, MemoryError> {
+        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        if !state.settings.enabled {
+            return Err(MemoryError::Disabled);
+        }
+        let snapshot = state.store.opening_snapshot(context);
+        let current = match &snapshot {
+            Ok(opening) => opening.problems.clone(),
+            Err(error) => {
+                vec![json!({"scope":"project","name":"","code":code(error),"retryable":false})]
+            }
+        };
+        let previous = state
+            .scan_problems
+            .get(&context.workspace_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let operation_id = crate::diagnostics::operation_id();
+        for (event, mut problem) in crate::diagnostics::transitions(previous, &current) {
+            if let Some(issue) = problem["issues"]
+                .as_array()
+                .and_then(|issues| issues.first())
+                .cloned()
+            {
+                for key in ["rule", "line", "column", "measured", "limit"] {
+                    if !issue[key].is_null() {
+                        problem[key] = issue[key].clone();
+                    }
+                }
+            }
+            problem["operation_id"] = json!(operation_id);
+            problem["workspace_id"] = json!(context.workspace_id);
+            crate::diagnostics::event(event, problem, event == "memory_problem_detected");
+        }
+        // 与宿主最多256个绑定保持同量级，避免切换历史项目造成无界缓存。
+        if state.scan_problems.len() >= 256
+            && !state.scan_problems.contains_key(&context.workspace_id)
+            && let Some(key) = state.scan_problems.keys().next().cloned()
+        {
+            state.scan_problems.remove(&key);
+        }
+        state
+            .scan_problems
+            .insert(context.workspace_id.clone(), current);
+        snapshot.map(|opening| json!({"problems":opening.problems}))
+    }
+}
+
 #[cfg(test)]
 mod switch_tests {
     use super::*;

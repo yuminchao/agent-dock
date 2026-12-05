@@ -66,6 +66,15 @@ Session DockStore::AddSession(Session session)
     {
         throw std::invalid_argument("Session name must not be empty");
     }
+    if ((session.surface == SessionSurface::CodexChat &&
+         std::none_of(clients.begin(), clients.end(), [&](const auto& client) {
+             return client.id == session.clientId && client.kind == AgentKind::Codex;
+         })) ||
+        (!session.memoryReceipt.empty() &&
+         (session.surface != SessionSurface::CodexChat || session.nativeId.empty() || !IsChatMemoryReceipt(session.memoryReceipt))))
+    {
+        throw std::invalid_argument("Invalid Codex Chat session");
+    }
     switch (session.state)
     {
     case SessionState::Starting:
@@ -96,6 +105,19 @@ Session DockStore::AddSession(Session session)
     _sessions.push_back(session);
     return session;
 }
+void DockStore::SetWorkspacePinned(const std::wstring& id, bool pinned)
+{
+    const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == id; });
+    if (workspace == _workspaces.end()) throw std::invalid_argument("Unknown workspace");
+    workspace->pinned = pinned;
+}
+void DockStore::SetSessionTimes(const std::wstring& id, uint64_t createdAt, uint64_t updatedAt)
+{
+    const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
+    if (session == _sessions.end()) throw std::invalid_argument("Unknown session");
+    if (createdAt) session->createdAt = createdAt;
+    if (updatedAt) session->updatedAt = updatedAt;
+}
 void DockStore::RenameSession(const std::wstring& id, const std::wstring& name)
 {
     const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
@@ -114,6 +136,34 @@ void DockStore::BindNativeSession(const std::wstring& id, const std::wstring& wo
     if (nativeId.empty() || nativeId.size() > 128 || session == _sessions.end() || session->workspaceId != workspaceId || session->clientId != clientId ||
         (!session->nativeId.empty() && session->nativeId != nativeId)) throw std::invalid_argument{"Native session binding mismatch"};
     session->nativeId = nativeId;
+}
+void DockStore::RecordChatMemory(const std::wstring& id, const std::wstring& nativeId, const std::string& receipt)
+{
+    const auto session = std::ranges::find(_sessions, id, &Session::id);
+    if (session == _sessions.end() || session->surface != SessionSurface::CodexChat ||
+        nativeId.empty() || session->nativeId != nativeId || !IsChatMemoryReceipt(receipt))
+    {
+        throw std::invalid_argument("Invalid Codex Chat memory receipt");
+    }
+    session->memoryReceipt = receipt;
+}
+std::vector<std::wstring> DockStore::MergeNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId)
+{
+    auto candidate = *this;
+    candidate.BindNativeSession(id, workspaceId, clientId, nativeId);
+    const auto anchor = std::ranges::find(candidate._sessions, id, &Session::id);
+    std::vector<std::wstring> removed;
+    for (const auto& s : candidate._sessions)
+        if (s.id != id && s.workspaceId == workspaceId && s.clientId == clientId && s.nativeId == nativeId)
+        {
+            if (s.state == SessionState::Starting || s.state == SessionState::Running)
+                throw std::logic_error{"Active native identity conflict"};
+            anchor->updatedAt = (std::max)(anchor->updatedAt, s.updatedAt);
+            removed.push_back(s.id);
+        }
+    std::erase_if(candidate._sessions, [&](const auto& s) { return std::find(removed.begin(), removed.end(), s.id) != removed.end(); });
+    _sessions = std::move(candidate._sessions);
+    return removed;
 }
 void DockStore::SetState(const std::wstring& id, SessionState state)
 {
@@ -139,7 +189,21 @@ void DockStore::SetState(const std::wstring& id, SessionState state)
     }
     session->state = state;
 }
-void DockStore::Archive(const std::wstring& id)
+bool DockStore::DiscardUnboundSession(const std::wstring& id)
+{
+    return std::erase_if(_sessions, [&](const auto& session) { return session.id == id && session.nativeId.empty(); }) != 0;
+}
+void DockStore::RestoreCatalogSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId)
+{
+    const auto session=std::find_if(_sessions.begin(),_sessions.end(),[&](const auto& item){return item.id==id;});
+    if(session==_sessions.end() || nativeId.empty() || session->workspaceId!=workspaceId || session->clientId!=clientId || session->nativeId!=nativeId)
+        throw std::invalid_argument("Catalog binding mismatch");
+    if(!session->archived || (session->state!=SessionState::Exited && session->state!=SessionState::Failed))
+        throw std::logic_error("Catalog session is not archived history");
+    session->archived=false;
+    session->catalogHidden=false;
+}
+void DockStore::Archive(const std::wstring& id, bool catalogHidden)
 {
     const auto session = std::find_if(_sessions.begin(), _sessions.end(), [&](const auto& item) { return item.id == id; });
     if (session == _sessions.end())
@@ -151,6 +215,7 @@ void DockStore::Archive(const std::wstring& id)
         throw std::logic_error("Active session cannot be archived");
     }
     session->archived = true;
+    session->catalogHidden = catalogHidden;
 }
 std::vector<Session> DockStore::Sessions(const std::wstring& workspaceId) const
 {
@@ -182,6 +247,7 @@ Client DockStore::AddClient(Client client)
     case AgentKind::OpenCode:
     case AgentKind::Pi:
     case AgentKind::Dsh:
+    case AgentKind::Antigravity:
         break;
     default:
         throw std::invalid_argument("Unknown client kind");
@@ -216,6 +282,21 @@ Client DockStore::AddClient(Client client)
     _clients.push_back(client);
     return client;
 }
+// 验证归属和会话状态后移除登记，不访问原生 CLI 的磁盘文件。
+// Args: workspaceId/clientId: 项目与 Agent 身份。Returns: 无。Raises: 参数或活动状态错误。
+void DockStore::RemoveClient(const std::wstring& workspaceId, const std::wstring& clientId)
+{
+    const auto client = std::find_if(_clients.begin(), _clients.end(), [&](const auto& entry) {
+        return entry.id == clientId && entry.workspaceId == workspaceId;
+    });
+    if (client == _clients.end()) throw std::invalid_argument{"Unknown workspace client"};
+    if (std::any_of(_sessions.begin(), _sessions.end(), [&](const auto& session) {
+        return session.clientId == clientId && (session.state == SessionState::Starting || session.state == SessionState::Running);
+    })) throw std::logic_error{"Client has active sessions"};
+    std::erase_if(_sessions, [&](const auto& session) { return session.clientId == clientId; });
+    _clients.erase(client);
+}
+
 std::vector<Client> DockStore::Clients(const std::wstring& workspaceId) const
 {
     const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == workspaceId; });

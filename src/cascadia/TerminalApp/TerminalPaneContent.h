@@ -7,6 +7,7 @@
 #include "NotificationEventArgs.g.h"
 #include "BasicPaneEvents.h"
 #include "DockLayoutRestore.h"
+#include "DockPageTerminalOwnership.h"
 
 namespace winrt::TerminalApp::implementation
 {
@@ -43,6 +44,8 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::Foundation::Size MinimumSize();
         void Focus(winrt::Windows::UI::Xaml::FocusState reason = winrt::Windows::UI::Xaml::FocusState::Programmatic);
         void Close();
+        // 真实拆离成功后放弃共享描述清理权。Args: 无。Returns: 无。Raises: 无。
+        void MarkDetached() noexcept { _contentOwnership.Detached(); }
 
         winrt::Microsoft::Terminal::Settings::Model::INewContentArgs GetNewTerminalArgs(BuildStartupKind kind) const;
 
@@ -51,7 +54,12 @@ namespace winrt::TerminalApp::implementation
 
         // 设置宿主验证过的托管恢复描述；空串将退出输出退役为普通内容。
         // Args: descriptor: 稳定 JSON 描述。Returns: 无。Raises: 内存分配失败。
-        void SetManagedRestoreDescriptor(const winrt::hstring& descriptor) { if(descriptor.empty())agent_dock::DockManagedContents::Retire(_control.ContentId());else agent_dock::DockManagedContents::Set(_control.ContentId(), std::wstring{descriptor}); }
+        void SetManagedRestoreDescriptor(const winrt::hstring& descriptor)
+        {
+            if (!_contentOwnership.OwnsContent()) return;
+            if (descriptor.empty()) agent_dock::DockManagedContents::Retire(_contentOwnership.ContentId());
+            else agent_dock::DockManagedContents::Set(_contentOwnership.ContentId(), std::wstring{descriptor});
+        }
 
         void MarkAsDefterm();
 
@@ -77,6 +85,7 @@ namespace winrt::TerminalApp::implementation
 
     private:
         winrt::Microsoft::Terminal::Control::TermControl _control{ nullptr };
+        agent_dock::DockPaneContentOwnership _contentOwnership;
         winrt::Microsoft::Terminal::TerminalConnection::ConnectionState _connectionState{ winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::NotConnected };
         winrt::Microsoft::Terminal::Settings::Model::Profile _profile{ nullptr };
         std::shared_ptr<TerminalSettingsCache> _cache{};

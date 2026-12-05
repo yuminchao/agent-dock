@@ -1,4 +1,4 @@
-
+﻿
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
@@ -332,6 +332,7 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::Create()
     {
+        _DockEnsureWorkbench();
         // Hookup the key bindings
         _HookupKeyBindings(_settings.ActionMap());
         _InitializeDock();
@@ -686,8 +687,7 @@ namespace winrt::TerminalApp::implementation
     //   ActualHeight, so we can now attempt to process our list of startup
     //   actions.
     // - We'll remove this event handler when the event is first handled.
-    // - If there are no startup actions, we'll open a single tab with the
-    //   default profile.
+    // - Normal Agent Dock startup without actions shows the home page.
     // Arguments:
     // - <unused>
     // Return Value:
@@ -713,6 +713,11 @@ namespace winrt::TerminalApp::implementation
             else if (!_startupActions.empty())
             {
                 ProcessStartupActions(std::move(_startupActions));
+            }
+            else if (_dockHomeStartup)
+            {
+                DockHome().Visibility(Visibility::Visible);
+                _RefreshDockHome();
             }
 
             _CompleteInitialization();
@@ -854,7 +859,7 @@ namespace winrt::TerminalApp::implementation
         // GH#12267: Make sure that we don't instantly close ourselves when
         // we're readying to accept a defterm connection. In that case, we don't
         // have a tab yet, but will once we're initialized.
-        if (_tabs.Size() == 0)
+        if (_tabs.Size() == 0 && DockHome().Visibility() != Visibility::Visible)
         {
             CloseWindowRequested.raise(*this, nullptr);
             co_return;
@@ -1453,11 +1458,11 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_OpenNewTabDropdown()
     {
         // 导航迁移后，快捷键菜单仍须锚定可见控件；聚焦模式使用终端区域。
-        if (_dockStore)
+        if (_dockWorkbench)
         {
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
             const auto anchor = DockNavigation().Visibility() == Visibility::Visible ?
-                sidebar->NativeMenuButton().as<FrameworkElement>() : TabContent().as<FrameworkElement>();
+                sidebar->SettingsButton().as<FrameworkElement>() : TabContent().as<FrameworkElement>();
             _newTabButton.Flyout().ShowAt(anchor);
             return;
         }
@@ -1612,7 +1617,15 @@ namespace winrt::TerminalApp::implementation
         else
         {
             auto settingsInternal{ winrt::get_self<Settings::TerminalSettings>(settings) };
-            const auto environment = settingsInternal->EnvironmentVariables();
+            auto environment = settingsInternal->EnvironmentVariables();
+            if (_dockSshLaunchEnvironment)
+            {
+                const auto merged = winrt::single_threaded_map<hstring, hstring>();
+                if (environment)
+                    for (const auto& entry : environment) merged.Insert(entry.Key(), entry.Value());
+                for (const auto& entry : _dockSshLaunchEnvironment) merged.Insert(entry.Key(), entry.Value());
+                environment = merged.GetView();
+            }
 
             // Update the path to be relative to whatever our CWD is.
             //
@@ -1662,6 +1675,14 @@ namespace winrt::TerminalApp::implementation
             valueSet.Insert(L"sessionId", Windows::Foundation::PropertyValue::CreateGuid(id));
         }
 
+        if (_dockHostOpening && _dockHostOpening->purpose == agent_dock::TerminalPurpose::AgentSession && _dockWorkbench)
+        {
+            const auto context = _dockWorkbench->Contexts()->Find(_dockHostOpening->instance);
+            if (context && context->client.kind == agent_dock::AgentKind::Codex)
+            {
+                valueSet.Insert(L"suppressDefaultColorReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
+            }
+        }
         connection.Initialize(valueSet);
 
         TraceLoggingWrite(
@@ -2472,7 +2493,7 @@ namespace winrt::TerminalApp::implementation
         case ConfirmOnClose::Automatic:
         {
             // Warn if there's more than one tab, or the one tab has more than one pane.
-            return _HasMultipleTabs() || _GetTabImpl(_tabs.GetAt(0))->GetLeafPaneCount() > 1;
+            return _HasMultipleTabs() || (_tabs.Size() == 1 && _GetTabImpl(_tabs.GetAt(0))->GetLeafPaneCount() > 1);
         }
         case ConfirmOnClose::Never:
         default:
@@ -2622,10 +2643,9 @@ namespace winrt::TerminalApp::implementation
                 if (const auto pane{ tabImpl->GetActivePane() })
                 {
                     auto startupActions = pane->BuildStartupActions(0, 1, BuildStartupKind::MovePane);
-                    _DockPrepareTransfer(*focusedTab, pane);
                     _DetachPaneFromWindow(pane);
-                    _MoveContent(std::move(startupActions.args), windowId, tabIdx);
                     focusedTab->DetachPane();
+                    _MoveContent(std::move(startupActions.args), windowId, tabIdx);
 
                     if (auto autoPeer = Automation::Peers::FrameworkElementAutomationPeer::FromElement(*this))
                     {
@@ -2666,7 +2686,6 @@ namespace winrt::TerminalApp::implementation
             {
                 return false;
             }
-            _DockPrepareTransfer(*focusedTab, focusedTab->GetActivePane());
             auto pane = focusedTab->DetachPane();
             targetTab->AttachPane(pane);
             _SetFocusedTab(*targetTab);
@@ -2682,7 +2701,6 @@ namespace winrt::TerminalApp::implementation
         }
         else
         {
-            _DockPrepareTransfer(*focusedTab, focusedTab->GetActivePane());
             auto pane = focusedTab->DetachPane();
             _CreateNewTabFromPane(pane);
             if (auto autoPeer = Automation::Peers::FrameworkElementAutomationPeer::FromElement(*this))
@@ -2701,11 +2719,65 @@ namespace winrt::TerminalApp::implementation
     // and tabs to other windows.
     void TerminalPage::_DetachPaneFromWindow(std::shared_ptr<Pane> pane)
     {
+        _DockTrackNativeDeparture(pane);
+        struct PreparedDeparture
+        {
+            uint64_t id{};
+            DockDeparture* departure{};
+            std::shared_ptr<agent_dock::DockPageTerminalBackend> router;
+            std::function<void(std::function<void()>)> cleanup;
+            std::function<void()> failed;
+        };
         pane->WalkTree([&](auto p) {
             if (const auto& control{ p->GetTerminalControl() })
             {
-                agent_dock::DockManagedContents::SuspendPendingOnDetach(control.ContentId());
-                _manager.Detach(control);
+                const auto terminalContent = p->GetContent().as<TerminalApp::TerminalPaneContent>();
+                const auto contentImpl = get_self<TerminalPaneContent>(terminalContent);
+                agent_dock::DockPageTerminalOwnership::DetachPrepared(
+                    [&] {
+                        PreparedDeparture cached;
+                        cached.id = control.ContentId();
+                        const auto departure = _dockHostTransferActions.find(cached.id);
+                        if (departure == _dockHostTransferActions.end())
+                        {
+                            if (!_dockHostInstances.contains(cached.id)) agent_dock::DockManagedContents::SuspendPendingOnDetach(cached.id);
+                            return cached;
+                        }
+                        cached.departure = &departure->second;
+                        const auto instance = _dockHostInstances.at(cached.id);
+                        const auto connection = control.Connection().try_as<TerminalConnection::ConptyConnection>();
+                        cached.router = _dockTerminalRouter.lock();
+                        if (!connection || !cached.router) throw winrt::hresult_illegal_method_call();
+                        cached.cleanup = [connection = winrt::make_agile(connection), host = _dockTerminalHost, router = _dockTerminalRouter, instance](std::function<void()> done) {
+                            _DockAbandonTransfer(connection, host, router, instance, std::move(done));
+                        };
+                        const auto ticket = cached.router->TransferTicket(cached.id);
+                        cached.failed = [router = cached.router, id = cached.id, ticket, cleanup = cached.cleanup]() mutable {
+                            router->FinishFailed(id, ticket, std::move(cleanup));
+                        };
+                        return cached;
+                    },
+                    [&] {
+                        _manager.Detach(control);
+                        contentImpl->MarkDetached();
+                    },
+                    [&](PreparedDeparture& cached) {
+                        if (!cached.departure) return;
+                        cached.departure->detached = true;
+                        cached.router->Departing(cached.id, cached.cleanup);
+                        agent_dock::DockPageTerminalOwnership::Erase(cached.id, _dockHostTabs, _dockHostInstances, _dockHostPurposes);
+                    },
+                    [&](PreparedDeparture& cached) {
+                        // 注册回调失败后仍使用拆离前捕获的自身连接；不再查询失效 control。
+                        agent_dock::DockPageTerminalOwnership::Erase(cached.id, _dockHostTabs, _dockHostInstances, _dockHostPurposes);
+                        if (cached.failed)
+                        {
+                            try { cached.failed(); }
+                            catch (...) { cached.cleanup([] {}); }
+                        }
+                        // 已 detached 的 control 不再保留在来源树，避免刷新读取失效身份。
+                        p->Close();
+                    });
             }
         });
     }
@@ -2715,7 +2787,6 @@ namespace winrt::TerminalApp::implementation
         // Detach the root pane, which will act like the whole tab got detached.
         if (const auto rootPane = tab->GetRootPane())
         {
-            _DockPrepareTransfer(*tab, rootPane);
             _DetachPaneFromWindow(rootPane);
         }
     }
@@ -2767,8 +2838,8 @@ namespace winrt::TerminalApp::implementation
             {
                 auto startupActions = tab->BuildStartupActions(BuildStartupKind::Content);
                 _DetachTabFromWindow(tab);
-                _MoveContent(std::move(startupActions), windowId, 0);
                 _RemoveTab(*tab);
+                _MoveContent(std::move(startupActions), windowId, 0);
                 if (auto autoPeer = Automation::Peers::FrameworkElementAutomationPeer::FromElement(*this))
                 {
                     const auto tabTitle = tab->Title();
@@ -2831,7 +2902,11 @@ namespace winrt::TerminalApp::implementation
             _UpdateBackground(profile);
         }
 
-        _DockSyncSelectedTab(sender, true);
+        // 后台标签也会更新活动窗格，只有当前标签可以上报窗口焦点。
+        if (sender == _GetFocusedTab())
+        {
+            _DockSyncSelectedTab(sender, true);
+        }
         _adjustProcessPriorityThrottled->Run();
     }
 
@@ -2852,10 +2927,31 @@ namespace winrt::TerminalApp::implementation
     //   doing something like `wt -w 0 nt`.
     void TerminalPage::AttachContent(IVector<Settings::Model::ActionAndArgs> args, uint32_t tabIndex)
     {
+        _DockEnsureWorkbench();
         if (args == nullptr ||
             args.Size() == 0)
         {
             return;
+        }
+
+        std::vector<uint64_t> receiving;
+        const auto finishReceiving = wil::scope_exit([&] {
+            if (const auto router = _dockTerminalRouter.lock())
+                for (const auto id : receiving) router->AttachFailed(id, WindowProperties().WindowId());
+        });
+        if (const auto router = _dockTerminalRouter.lock())
+        {
+            for (const auto& action : args)
+            {
+                Microsoft::Terminal::Settings::Model::INewContentArgs content{nullptr};
+                if (const auto tab = action.Args().try_as<NewTabArgs>()) content = tab.ContentArgs();
+                if (const auto split = action.Args().try_as<SplitPaneArgs>()) content = split.ContentArgs();
+                if (const auto terminal = content.try_as<NewTerminalArgs>(); terminal && terminal.ContentId() != 0)
+                {
+                    if (!router->BeginAttach(terminal.ContentId(), WindowProperties().WindowId())) return;
+                    receiving.push_back(terminal.ContentId());
+                }
+            }
         }
 
         const auto& firstAction = args.GetAt(0);
@@ -2896,6 +2992,8 @@ namespace winrt::TerminalApp::implementation
             }
             // else: This shouldn't really be possible, because the tab we _just_ opened should be active.
         }
+        _DockRebindTabs();
+        if (const auto selected = _GetFocusedTabImpl()) _DockSyncSelectedTab(*selected, true);
     }
 
     // Method Description:
@@ -3267,6 +3365,30 @@ namespace winrt::TerminalApp::implementation
 
             co_await winrt::resume_background();
         }
+
+        // 根据源终端的实际前缀状态决定是否消费粘贴，同时阻止执行和广播。
+        co_await wil::resume_foreground(dispatcher);
+        bool dockResumeIntercepted{};
+        bool sourceStillLocal{};
+        if (const auto strongThis = weakThis.get())
+        {
+            for (const auto& item : strongThis->_tabs)
+            {
+                if (const auto tab = strongThis->_GetTabImpl(item))
+                {
+                    tab->GetRootPane()->WalkTree([&](auto&& pane) {
+                        if (const auto control = pane->GetTerminalControl())
+                            if (control.ContentId() == sourceId)
+                            {
+                                sourceStillLocal = true;
+                                dockResumeIntercepted = control.HandleDockResumePaste(text);
+                            }
+                    });
+                }
+            }
+        }
+        if (!sourceStillLocal || dockResumeIntercepted) co_return;
+        co_await winrt::resume_background();
 
         // This will end up calling ConptyConnection::WriteInput which calls WriteFile which may block for
         // an indefinite amount of time. Avoid freezes and deadlocks by running this on a background thread.
@@ -3855,6 +3977,7 @@ namespace winrt::TerminalApp::implementation
         term.KeyBindings(*_bindings);
 
         _RegisterTerminalEvents(term);
+        _DockApplyTerminalAppearance(term, true);
         return term;
     }
 
@@ -3887,8 +4010,6 @@ namespace winrt::TerminalApp::implementation
             const auto& profile = _settings.GetProfileForArgs(newTerminalArgs);
             const auto control = _AttachControlToContent(newTerminalArgs.ContentId());
             auto paneContent{ winrt::make<TerminalPaneContent>(profile, _terminalSettingsCache, control) };
-            if(agent_dock::DockManagedContents::ContinueOnAttach(control.ContentId()))
-                _DockSchedulePendingLayout(paneContent.GetNewTerminalArgs(BuildStartupKind::Persist).as<NewTerminalArgs>(),control,profile);
             return std::make_shared<Pane>(paneContent);
         }
 
@@ -3962,8 +4083,8 @@ namespace winrt::TerminalApp::implementation
 
         if(managedRestore)
         {
-            agent_dock::DockManagedContents::SetPending(control.ContentId(),std::wstring{newTerminalArgs.DockRestoreDescriptor()},newTerminalArgs.SessionId());
-            _DockSchedulePendingLayout(newTerminalArgs,control,profile);
+            // 持久布局只保留缓冲占位；用户显式选择会话后才启动对应 Agent。
+            agent_dock::DockManagedContents::SetDeferred(control.ContentId(),std::wstring{newTerminalArgs.DockRestoreDescriptor()},newTerminalArgs.SessionId());
         }
 
         auto paneContent{ winrt::make<TerminalPaneContent>(profile, _terminalSettingsCache, control) };
@@ -4390,6 +4511,7 @@ namespace winrt::TerminalApp::implementation
     // - <none>
     void TerminalPage::WindowVisibilityChanged(const bool showOrHide)
     {
+        _dockSidebarPresenter.IconHost->SetVisible(showOrHide);
         _visible = showOrHide;
         for (const auto& tab : _tabs)
         {
@@ -5207,6 +5329,9 @@ namespace winrt::TerminalApp::implementation
                     if (const auto& rootPane{ tabImpl->GetRootPane() })
                     {
                         rootPane->UpdateResources(_paneResources);
+                        rootPane->WalkTree([&](auto&& pane) {
+                            if(const auto control=pane->GetTerminalControl())_DockApplyTerminalAppearance(control);
+                        });
                     }
                 }
             }
@@ -5232,16 +5357,7 @@ namespace winrt::TerminalApp::implementation
             }
         }
 
-        til::color sidebarColor{ backgroundSolidBrush.Color() };
-        if (const auto control{ _GetActiveControl() })
-        {
-            sidebarColor = control.BackgroundColor();
-        }
-        else if (terminalBrush)
-        {
-            sidebarColor = ThemeColor::ColorFromBrush(terminalBrush);
-        }
-        DockNavigation().Background(Media::SolidColorBrush{ sidebarColor.with_alpha(255) });
+        // 侧栏使用自身主题中的成对前景／背景；终端配色仅应用于终端和既有标签区域。
 
         // GH#19604: Get the theme's tabRow color to use as the acrylic tint.
         const auto tabRowBg{ theme.TabRow() ? (_activated ? theme.TabRow().Background() :
@@ -5490,6 +5606,7 @@ namespace winrt::TerminalApp::implementation
         // Stash if we're activated. Use that when we reload
         // the settings, change active panes, etc.
         _activated = activated;
+        if (activated && _dockWorkbench) _dockWorkbench->SetCurrentWindow(WindowProperties().WindowId());
         _updateThemeColors();
 
         _adjustProcessPriorityThrottled->Run();
@@ -5620,13 +5737,9 @@ namespace winrt::TerminalApp::implementation
                                         auto& targetMenu) {
             AppBarButton button{};
 
-            if (!icon.empty())
-            {
-                auto iconElement = UI::IconPathConverter::IconWUX(icon);
-                Automation::AutomationProperties::SetAccessibilityView(iconElement, Automation::Peers::AccessibilityView::Raw);
-                button.Icon(iconElement);
-            }
-
+            auto iconElement = UI::IconPathConverter::IconWUX(icon.empty() ? hstring{ L"\xE756" } : icon);
+            Automation::AutomationProperties::SetAccessibilityView(iconElement, Automation::Peers::AccessibilityView::Raw);
+            button.Icon(iconElement);
             button.Label(label);
             button.Click(makeCallback(action));
             targetMenu.SecondaryCommands().Append(button);
@@ -5658,12 +5771,9 @@ namespace winrt::TerminalApp::implementation
                                                auto& targetMenu) {
             AppBarButton button{};
 
-            if (!icon.empty())
-            {
-                auto iconElement = UI::IconPathConverter::IconWUX(icon);
-                Automation::AutomationProperties::SetAccessibilityView(iconElement, Automation::Peers::AccessibilityView::Raw);
-                button.Icon(iconElement);
-            }
+            auto iconElement = UI::IconPathConverter::IconWUX(icon.empty() ? hstring{ L"\xE756" } : icon);
+            Automation::AutomationProperties::SetAccessibilityView(iconElement, Automation::Peers::AccessibilityView::Raw);
+            button.Icon(iconElement);
 
             button.Label(label);
             button.Click(makeCallback(action));
@@ -5673,7 +5783,6 @@ namespace winrt::TerminalApp::implementation
         };
 
         const auto focusedProfile = _GetFocusedTabImpl()->GetFocusedProfile();
-        auto separatorItem = AppBarSeparator{};
         auto activeProfiles = _settings.ActiveProfiles();
         auto activeProfileCount = gsl::narrow_cast<int>(activeProfiles.Size());
         MUX::Controls::CommandBarFlyout splitPaneMenu{};
@@ -5729,7 +5838,8 @@ namespace winrt::TerminalApp::implementation
         makeMenuItem(RS_(L"SplitPaneText"), L"\xF246", splitPaneMenu, menu);
 
         // Only wire up "Close Pane" if there's multiple panes.
-        if (_GetFocusedTabImpl()->GetLeafPaneCount() > 1)
+        const auto hasMultiplePanes = _GetFocusedTabImpl()->GetLeafPaneCount() > 1;
+        if (hasMultiplePanes)
         {
             MUX::Controls::CommandBarFlyout swapPaneMenu{};
             const auto rootPane = _GetFocusedTabImpl()->GetRootPane();
@@ -5768,8 +5878,6 @@ namespace winrt::TerminalApp::implementation
             makeMenuItem(RS_(L"SwapPaneText"), L"\xF1CB", swapPaneMenu, menu);
 
             makeItem(RS_(L"TogglePaneZoomText"), L"\xE8A3", ActionAndArgs{ ShortcutAction::TogglePaneZoom, nullptr }, menu);
-            makeItem(RS_(L"CloseOtherPanesText"), L"\xE89F", ActionAndArgs{ ShortcutAction::CloseOtherPanes, nullptr }, menu);
-            makeItem(RS_(L"PaneClose"), L"\xE89F", ActionAndArgs{ ShortcutAction::ClosePane, nullptr }, menu);
         }
 
         if (control.ConnectionState() >= ConnectionState::Closed)
@@ -5782,6 +5890,12 @@ namespace winrt::TerminalApp::implementation
             makeItem(RS_(L"SearchWebText"), L"\xF6FA", ActionAndArgs{ ShortcutAction::SearchForText, nullptr }, menu);
         }
 
+        menu.SecondaryCommands().Append(AppBarSeparator{});
+        if (hasMultiplePanes)
+        {
+            makeItem(RS_(L"PaneClose"), L"\xE89F", ActionAndArgs{ ShortcutAction::ClosePane, nullptr }, menu);
+            makeItem(RS_(L"CloseOtherPanesText"), L"\xE89F", ActionAndArgs{ ShortcutAction::CloseOtherPanes, nullptr }, menu);
+        }
         makeItem(RS_(L"TabClose"), L"\xE711", ActionAndArgs{ ShortcutAction::CloseTab, CloseTabArgs{ _GetFocusedTabIndex().value() } }, menu);
     }
 
@@ -6271,9 +6385,9 @@ namespace winrt::TerminalApp::implementation
         auto startupActions = _stashed.draggedTab->BuildStartupActions(BuildStartupKind::Content);
         _DetachTabFromWindow(_stashed.draggedTab);
 
-        _MoveContent(std::move(startupActions), windowId, tabIndex, dragPoint);
         // _RemoveTab will make sure to null out the _stashed.draggedTab
         _RemoveTab(*_stashed.draggedTab);
+        _MoveContent(std::move(startupActions), windowId, tabIndex, dragPoint);
     }
 
     /// <summary>

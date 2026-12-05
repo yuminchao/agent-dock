@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "DockLegacyTestLaunch.h"
 #include <tuple>
 #include "../TerminalApp/DockAgentBroker.h"
 #include "../TerminalApp/DockAgentLaunch.h"
@@ -24,15 +25,21 @@ class DockCodexMemoryToolsTests
         using namespace agent_dock;
         auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/memory-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
         wchar_t roaming[32768]{},node[32768]{};VERIFY_IS_TRUE(GetEnvironmentVariableW(L"APPDATA",roaming,ARRAYSIZE(roaming))>0);VERIFY_IS_TRUE(SearchPathW(nullptr,L"node.exe",nullptr,ARRAYSIZE(node),node,nullptr)>0);
-        const auto installedCli=std::filesystem::path{roaming}/L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
+        wchar_t fixtureCli[32768]{};
+        const auto fixtureLength = GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_FIXTURE_EXE", fixtureCli, ARRAYSIZE(fixtureCli));
+        const auto installedCli = fixtureLength && fixtureLength < ARRAYSIZE(fixtureCli) ?
+            std::filesystem::path{ fixtureCli } :
+            std::filesystem::path{ roaming } / L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
         VERIFY_IS_TRUE(std::filesystem::is_regular_file(installedCli));
         const auto directory=std::filesystem::temp_directory_path()/(L"codex-native-conpty-"+std::to_wstring(GetTickCount64()));
         for(const auto* part:{L"app/adapters",L"memory",L"history",L"workspace"})std::filesystem::create_directories(directory/part);
         const auto cli=directory/L"app/codex.exe";std::filesystem::copy_file(installedCli,cli);
         std::filesystem::copy(source/L"src/agent-dock/adapters/codex",directory/L"app/adapters/codex",std::filesystem::copy_options::recursive);
+        std::filesystem::copy(source/L"src/agent-dock/adapters/common",directory/L"app/adapters/common",std::filesystem::copy_options::recursive);
         const auto tracedHook=directory/L"app/adapters/codex/hook-mcp.mjs";std::string hookCode;{std::ifstream file{tracedHook};hookCode.assign(std::istreambuf_iterator<char>{file},{});}
-        const std::string forwardNeedle="async function forward(event){";const auto forwardAt=hookCode.find(forwardNeedle);VERIFY_IS_TRUE(forwardAt!=std::string::npos);
-        hookCode.insert(forwardAt+forwardNeedle.size(),"await import('node:fs/promises').then(fs=>fs.appendFile(new URL('./fixture-native-hooks.jsonl',import.meta.url),JSON.stringify(event)+'\\n')); ");DockAgentLaunch::Write(tracedHook,hookCode);
+        std::filesystem::copy(source/L"src/agent-dock/cli-runtime", directory/L"app/cli-runtime", std::filesystem::copy_options::recursive);
+        const std::string forwardNeedle="async function forward(event,requestId){";const auto forwardAt=hookCode.find(forwardNeedle);VERIFY_IS_TRUE(forwardAt!=std::string::npos);
+        hookCode.insert(forwardAt+forwardNeedle.size(),"await import('node:fs/promises').then(fs=>fs.appendFile(new URL('./fixture-native-hooks.jsonl',import.meta.url),JSON.stringify(event)+'\\n')); ");DockLegacyTestLaunch::Write(tracedHook,hookCode);
 
         std::filesystem::copy_file(source/L"src/agent-dock/mcp-bridge/target/release/agent-dock-mcp.exe",directory/L"app/agent-dock-mcp.exe");
         const auto relay=directory/L"app/DockCodexMemoryStdioRelay.mjs";
@@ -55,11 +62,11 @@ class DockCodexMemoryToolsTests
         if(busyRetries)WEX::Logging::Log::Comment((L"Memory toggle waited for original cleanup: "+std::to_wstring(busyRetries)).c_str());
         if(!toggled.response.isMember("result"))WEX::Logging::Log::Comment(winrt::to_hstring(Json::writeString(Json::StreamWriterBuilder{},toggled.response)).c_str());
         VERIFY_IS_TRUE(toggled.response.isMember("result"));
-        auto runtime=DockAgentLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
+        auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
         const auto endpoint=directory/(phase+L"-endpoint.txt"),output=directory/(phase+L"-result.json"),nativeReady=directory/(phase+L"-native.txt"),capturedReady=directory/(phase+L"-captured.txt");
         runtime->ConfigureCapture(client,workspace,session,pane,
-            [capturedReady](const CapturedEvent& event){if(event.historyEvent["role"]=="assistant")DockAgentLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());},
-            [nativeReady](const std::string& id){DockAgentLaunch::Write(nativeReady,id);},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockAgentLaunch::Write(statusPath,status);},exchange);
+            [capturedReady](const CapturedEvent& event){if(event.historyEvent["role"]=="assistant")DockLegacyTestLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());},
+            [nativeReady](const std::string& id){DockLegacyTestLaunch::Write(nativeReady,id);},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockLegacyTestLaunch::Write(statusPath,status);},exchange);
         Json::Value config;config["executable"]=winrt::to_string(cli.wstring());config["installedSource"]=winrt::to_string(installedCli.wstring());config["cwd"]=winrt::to_string(workspace.path);config["home"]=winrt::to_string((directory/L"home").wstring());config["endpointFile"]=winrt::to_string(endpoint.wstring());config["nativeReadyFile"]=winrt::to_string(nativeReady.wstring());config["capturedReadyFile"]=winrt::to_string(capturedReady.wstring());config["resultFile"]=winrt::to_string(output.wstring());config["provisionTrust"]=provision;config["prompt"]="SYNTHETIC_CONPTY_"+winrt::to_string(phase);config["args"]=Json::Value{Json::arrayValue};for(const auto& arg:runtime->launch.args)config["args"].append(winrt::to_string(arg));
         // 仅本夹具替换 stdio 启动器；原 bridge 参数、EXE 与 Broker peer 身份保持。
         // Args: text: 固定 fixture 路径。Returns: TOML literal。Raises: 非法路径断言。
@@ -78,9 +85,9 @@ class DockCodexMemoryToolsTests
         for(const auto* key:{"HOME","USERPROFILE","CODEX_HOME","APPDATA","LOCALAPPDATA","TEMP","TMP"})
         {if(relayEnvironment.back()!='{')relayEnvironment+=",";relayEnvironment+=std::string{key}+"="+literal(directory/L"home");}
         relayEnvironment+="}";config["args"].append("-c");config["args"].append(relayEnvironment);
-        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockAgentLaunch::Write(configPath,Json::writeString(writer,config));
-        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockAgentLaunch::Ps;
-        DockAgentLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|NODE_OPTIONS' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockCodexMemoryToolsWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
+        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockLegacyTestLaunch::Write(configPath,Json::writeString(writer,config));
+        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockLegacyTestLaunch::Ps;
+        DockLegacyTestLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|NODE_OPTIONS' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockCodexMemoryToolsWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
         auto root=Launch(script,endpoint,output,false);VERIFY_IS_TRUE(static_cast<bool>(root));runtime->StartBroker(memory,"conpty-workspace",root.get());{std::ofstream file{endpoint};file<<winrt::to_string(runtime->_capturePipe);}
         const auto until=GetTickCount64()+120000;
         while(WaitForSingleObject(root.get(),20)==WAIT_TIMEOUT&&GetTickCount64()<until)runtime->_capture->Poll();

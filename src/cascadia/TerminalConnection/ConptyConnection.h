@@ -41,6 +41,8 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         winrt::hstring Commandline() const;
         winrt::hstring StartingTitle() const;
         WORD ShowWindow() const noexcept;
+        // 查询是否抑制默认颜色回包。Args: 无。Returns: 当前连接的兼容设置。Raises: 无。
+        bool SuppressDefaultColorReplies() const noexcept { return _suppressDefaultColorReplies; }
 
         static void StartInboundListener();
 
@@ -92,6 +94,9 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         wil::unique_hfile _pipe;
         wil::unique_handle _hOutputThread;
         wil::unique_process_information _piClient;
+        bool _maintenanceOwnedProcessTree{};
+        bool _suppressDefaultColorReplies{};
+        wil::unique_handle _maintenanceJob;
         wil::unique_any<HPCON, decltype(closePseudoConsoleAsync), closePseudoConsoleAsync> _hPC;
 
         til::ticket_lock _writeLock;

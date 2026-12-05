@@ -1,3 +1,4 @@
+mod diagnostics;
 pub mod policy;
 pub mod protocol;
 mod reconcile;
@@ -19,4 +20,7 @@ pub mod model_settings;
 
 mod runtime;
 
+pub mod instructions;
 mod migration;
+
+pub mod contract;

@@ -6,6 +6,29 @@ using namespace WEX::TestExecution;
 class DockClientProbeTests
 {
     TEST_CLASS(DockClientProbeTests);
+    // 官方 npm 包的批处理入口应解析为原生程序，保留配置参数中的引号。
+    // Args: 无。Returns: 验证显式路径和 PATH 路径。Raises: 文件或断言错误。
+    TEST_METHOD(CodexNpmShimResolvesNativeExecutable)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        const auto package = root / L"node_modules/@openai/codex";
+        const auto native = package / L"node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
+        std::filesystem::create_directories(native.parent_path());
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        { std::ofstream file{native}; file << "fixture"; }
+        const auto shim = root / L"codex.cmd";
+        { std::ofstream file{shim}; file << "@echo off\r\nnode \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n"; }
+        const DockClientProbe probe;
+        const auto explicitResult = probe.Resolve({AgentKind::Codex, shim.wstring(), {}}, {});
+        VERIFY_IS_TRUE(explicitResult.found);
+        VERIFY_IS_TRUE(std::filesystem::path{explicitResult.executable} == std::filesystem::canonical(native));
+        const auto pathResult = probe.Resolve({AgentKind::Codex, {}, {}}, root.wstring());
+        VERIFY_IS_TRUE(std::filesystem::path{pathResult.executable} == std::filesystem::canonical(native));
+        const auto other = probe.Resolve({AgentKind::ClaudeCode, shim.wstring(), {}}, {});
+        VERIFY_IS_TRUE(std::filesystem::path{other.executable} == std::filesystem::canonical(shim));
+    }
     // 验证只接受已支持的终端入口，拒绝 Web、缺恢复参数及失败的帮助命令。
     // Returns: TAEF 断言结果。Raises: 临时文件或 Windows API 错误。
     TEST_METHOD(DshRequiresInteractiveClient)

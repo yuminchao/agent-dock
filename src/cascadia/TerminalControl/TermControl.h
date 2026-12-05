@@ -1,8 +1,9 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
 #pragma once
 #include "InitialConnectionState.h"
+#include "DockResumeCommand.h"
 
 #include "SearchBoxControl.h"
 #include "TermControl.g.h"
@@ -188,6 +189,14 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         bool RawWriteKeyEvent(const WORD vkey, const WORD scanCode, const winrt::Microsoft::Terminal::Core::ControlKeyStates modifiers, const bool keyDown);
         bool RawWriteChar(const wchar_t character, const WORD scanCode, const winrt::Microsoft::Terminal::Core::ControlKeyStates modifiers);
         void RawWriteString(const winrt::hstring& text);
+        // 仅 Agent Dock 的终端启用命令拦截。Args: 无。 Returns: 是否启用。 Raises: 无。
+        bool DockResumeEnabled() const noexcept;
+        // 改变启用状态并清除所有输入推断。Args: enabled: 开关。 Returns: 无。 Raises: 无。
+        void DockResumeEnabled(bool enabled) noexcept;
+        // 在 UI 线程先判断剪贴板命令，未拦截时只更新一次前缀状态。
+        // Args: text: 粘贴内容。 Returns: 是否已消费且应跳过原生写入及广播。 Raises: 事件处理错误。
+        bool HandleDockResumePaste(const winrt::hstring& text);
+        til::typed_event<> DockResumeRequested;
 
         void ShowContextMenu();
         bool OpenQuickFixMenu();
@@ -206,6 +215,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void ApplyPreviewColorScheme(const Core::ICoreScheme& scheme);
         void ResetPreviewColorScheme();
         void SetOverrideColorScheme(const Core::ICoreScheme& scheme);
+        // 同时覆盖聚焦和失焦的皮肤配色；空值恢复原配置。
+        // Args: scheme 为内存配色或空。Returns: 无。Raises: 终端错误。
+        void SetAppearanceColorScheme(const Core::ICoreScheme& scheme);
 
         // -------------------------------- WinRT Events ---------------------------------
         // clang-format off
@@ -250,6 +262,15 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         WINRT_OBSERVABLE_PROPERTY(winrt::Windows::UI::Xaml::Media::Brush, BackgroundBrush, PropertyChanged.raise, nullptr);
 
     private:
+        bool _dockResumeEnabled{};
+        bool _dockResumeSwallowEnter{};
+        agent_dock::DockResumeCommand _dockResumeCommand;
+        // 清除已回显的命令并通知宿主，不向其他终端广播。
+        // Args: 无。 Returns: 无。 Raises: 事件处理错误。
+        void _RequestDockResume();
+        // 在文本广播前拦截精确命令；未命中不改变状态。
+        // Args: text: 原始输入。 Returns: 是否拦截。 Raises: 事件处理错误。
+        bool _InterceptDockResumeText(std::wstring_view text);
         friend struct TermControlT<TermControl>; // friend our parent so it can bind private event handlers
         friend struct TermControlAutomationPeer;
         friend struct TsfDataProvider;

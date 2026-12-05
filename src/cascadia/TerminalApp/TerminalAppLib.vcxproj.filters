@@ -159,6 +159,8 @@
     <ClInclude Include="DockHistoryHost.h" />
     <ClInclude Include="DockMemoryHost.h" />
     <ClInclude Include="DockAgentBroker.h" />
+    <ClInclude Include="DockCodexChatMemory.h" />
+    <ClInclude Include="DockCodexChatHost.h" />
     <ClCompile Include="DockAgentBroker.cpp" />
     <ClInclude Include="DockMemoryRecovery.h" />
     <ClInclude Include="DockMemoryDrafts.h" />
@@ -168,6 +170,8 @@
     <ClInclude Include="DockHistoryPages.h" />
     <ClInclude Include="DockHistoryFilters.h" />
     <ClInclude Include="DockHistoryView.h" />
+    <ClInclude Include="DockSsh.h" />
+    <ClInclude Include="DockSshCredentials.h" />
     <ClCompile Include="DockHistoryHost.cpp" />
     <ClCompile Include="DockProcessRunner.cpp" />
     <ClInclude Include="DockTypes.h" />
@@ -177,8 +181,26 @@
     <ClCompile Include="DockStorePersistence.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="DockSidebarLayout.h" />
     <ClInclude Include="DockSidebar.h" />
     <ClCompile Include="DockSidebar.cpp" />
     <Midl Include="DockSidebar.idl" />
   </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DockSessionContracts.h" />
+    <ClInclude Include="DockSessionCatalogCache.h" />
+    <ClCompile Include="DockSessionCatalogCache.cpp" />
+    <ClInclude Include="DockSessionController.h" />
+    <ClInclude Include="DockSessionState.h" />
+    <ClInclude Include="DockSessionIcon.h" />
+    <ClCompile Include="DockSessionController.cpp" />
+    <ClInclude Include="DockWorkbenchServices.h" />
+    <ClCompile Include="DockWorkbenchServices.cpp" />
+    <ClCompile Include="DockSessionState.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="DockSidebarPresenter.h" />
+    <ClCompile Include="DockSidebarPresenter.cpp" />
+  </ItemGroup>
+  <ItemGroup><ClInclude Include="DockAgentBootstrap.h" /><ClCompile Include="DockAgentBootstrap.cpp" /></ItemGroup>
 </Project>

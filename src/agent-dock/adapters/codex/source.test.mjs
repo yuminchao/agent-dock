@@ -16,6 +16,13 @@ test('SessionStart preserves native identity and marks observer clock', () => {
  assert.equal(frame.event.request,'opening');
  assert.equal(frame.event.native_event.timestamp,undefined);
 });
+
+test('Stop forwards only metadata for a session whose transcript appeared after startup',()=>{
+ const frame=hookFrame({...start,hook_event_name:'Stop',transcript_path:'C:/fixture/rollout.jsonl',last_assistant_message:'PRIVATE'},123,'event');
+ assert.equal(frame.event.request,'discovery');
+ assert.equal(frame.event.native_event.transcript_path,'C:/fixture/rollout.jsonl');
+ assert.ok(!JSON.stringify(frame).includes('PRIVATE'));
+});
 test('unknown events, missing native IDs and subagents are rejected',()=>{
  assert.equal(hookFrame({...start,hook_event_name:'invented'},123,'e'),null);
  assert.equal(hookFrame({...start,session_id:''},123,'e'),null);
@@ -29,6 +36,15 @@ test('opening includes two summaries and note index but drops note bodies',()=>{
 });
 test('large memory context fails closed',()=>{
  assert.equal(openingOutput({opening:{personal_summary:'x'.repeat(1048576),project_summary:'',notes:[]}}),null);
+});
+
+test('opening injects editable instructions and format errors even before first memory',()=>{
+ const contract={version:'20261125.1',instructions:'记忆说明可由用户设置',limits:{line:150}};
+ const out=openingOutput({opening:{personal_summary:'',project_summary:'',notes:[],contract,problems:[{scope:'project',name:'broken.md',code:'MissingDescription',draft:'PRIVATE'}]}});
+ const context=JSON.parse(out.hookSpecificOutput.additionalContext);
+ assert.deepEqual(context.contract,contract);
+ assert.equal(context.problems[0].code,'MissingDescription');
+ assert.ok(!JSON.stringify(out).includes('PRIVATE'));
 });
 test('opening config uses official mcp_tool and only SessionStart',()=>{
  const args=openingConfig('C:/synthetic/node.exe','C:/synthetic/hook-mcp.mjs');

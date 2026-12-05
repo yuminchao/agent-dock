@@ -6,6 +6,7 @@
 #include "resource.h"
 #include "../types/inc/User32Utils.hpp"
 #include <WilErrorReporting.h>
+#include "../TerminalApp/DockSshCredentials.h"
 
 using namespace winrt;
 using namespace winrt::Windows::UI;
@@ -82,8 +83,68 @@ static void EnsureNativeArchitecture()
     }
 }
 
+namespace
+{
+    // 处理 OpenSSH 启动的凭据子进程。Args: prompt: OpenSSH 提示。Returns: 未启用时为空，否则为退出码。
+    std::optional<int> TrySshAskpass(std::wstring_view prompt)
+    {
+        using namespace agent_dock::ssh;
+        wchar_t target[1024]{};
+        const auto length = GetEnvironmentVariableW(CredentialVariable, target, ARRAYSIZE(target));
+        if (!length) return std::nullopt;
+        if (length >= ARRAYSIZE(target) || !std::wstring_view{ target }.starts_with(CredentialPrefix)) return 1;
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (GetFileType(output) != FILE_TYPE_PIPE) return 1;
+        const auto last = prompt.find_last_not_of(L" \t\r\n");
+        prompt = last == std::wstring_view::npos ? std::wstring_view{} : prompt.substr(0, last + 1);
+        wchar_t expected[768]{};
+        wchar_t hint[16]{};
+        DWORD written{};
+        if (GetEnvironmentVariableW(L"SSH_ASKPASS_PROMPT", hint, ARRAYSIZE(hint)) && std::wstring_view{ hint } == L"confirm")
+        {
+            if (MessageBoxW(nullptr, std::wstring{ prompt }.c_str(), L"SSH 主机指纹确认", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
+                return 1;
+            return WriteFile(output, "yes\n", 4, &written, nullptr) && written == 4 ? 0 : 1;
+        }
+        const auto expectedLength = GetEnvironmentVariableW(PromptVariable, expected, ARRAYSIZE(expected));
+        if (!expectedLength || expectedLength >= ARRAYSIZE(expected) || prompt != expected) return 1;
+        try
+        {
+            const auto credential = ReadPassword(target);
+            if (!credential) return 1;
+            const auto record = credential.get();
+            const auto clear = wil::scope_exit([&] { SecureZeroMemory(record->CredentialBlob, record->CredentialBlobSize); });
+            if (!WriteFile(output, record->CredentialBlob, record->CredentialBlobSize, &written, nullptr) ||
+                written != record->CredentialBlobSize)
+                return 1;
+            return WriteFile(output, "\n", 1, &written, nullptr) && written == 1 ? 0 : 1;
+        }
+        catch (...) { return 1; }
+    }
+
+    LPTOP_LEVEL_EXCEPTION_FILTER previousExceptionFilter{};
+    // 未处理异常尽力保存代码后交回系统和原异常处理器。
+    // Args: exception 为系统异常上下文。Returns: 原处理器结果或继续系统处理。Raises: 无。
+    LONG WINAPI LogUnhandledException(EXCEPTION_POINTERS* exception) noexcept
+    {
+        wchar_t details[80]{};
+        swprintf_s(details, L"code=0x%08X", exception && exception->ExceptionRecord ? exception->ExceptionRecord->ExceptionCode : 0);
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "application", "unhandled-exception", details);
+        return previousExceptionFilter ? previousExceptionFilter(exception) : EXCEPTION_CONTINUE_SEARCH;
+    }
+}
+
 int __stdcall wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int nCmdShow)
 {
+    if (GetEnvironmentVariableW(agent_dock::ssh::CredentialVariable, nullptr, 0))
+    {
+        int argc{};
+        wil::unique_any<LPWSTR*, decltype(&::LocalFree), ::LocalFree> argv{ CommandLineToArgvW(GetCommandLineW(), &argc) };
+        return argv && argc == 2 ? TrySshAskpass(argv.get()[1]).value_or(1) : 1;
+    }
+    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "application", "startup");
+    previousExceptionFilter = SetUnhandledExceptionFilter(LogUnhandledException);
+    const auto logExit = wil::scope_exit([] { agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "application", "shutdown"); });
     TraceLoggingRegister(g_hWindowsTerminalProvider);
     ::Microsoft::Console::ErrorReporting::EnableFallbackFailureReporting(g_hWindowsTerminalProvider);
 
@@ -122,4 +183,5 @@ int __stdcall wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int nCmdShow)
 
     const auto emperor = std::make_shared<::WindowEmperor>();
     emperor->HandleCommandlineArgs(nCmdShow);
+    return 0;
 }

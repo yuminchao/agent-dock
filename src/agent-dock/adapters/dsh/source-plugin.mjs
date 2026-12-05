@@ -1,4 +1,6 @@
 import net from 'node:net';
+import memory from '../common/memory-context.cjs';
+const {memoryContext}=memory;
 
 export const name = 'agent-dock-dsh-source';
 export const inject = ['sessions','systemPrompt'];
@@ -86,10 +88,10 @@ export function apply(ctx, config={}) {
   // 摘要由接收器按认证连接的项目身份决定，插件不能指定 root/workspace。
   const queued=chain.then(()=>disposed||controller.signal.aborted||Date.now()>=deadline?null:request(endpoint,frame,true,controller.signal));
   openingReady=Promise.race([queued,expired]).then(reply=>{
+   memoryText='';
    if(!disposed&&!controller.signal.aborted&&Date.now()<deadline&&config.opening===true&&ctx.systemPrompt&&reply?.opening){
-    const opening=reply.opening;
-    const text=[opening.personal_summary,opening.project_summary,JSON.stringify(opening.notes)].filter(x=>typeof x==='string').join('\n\n');
-    if(Buffer.byteLength(text)<LIMIT)memoryText=text;
+    const text=memoryContext(reply.opening);
+    if(text!==null)memoryText=text;
    }
   }).catch(()=>{}).finally(()=>{clearTimeout(timer);controller.abort();pendingOpenings.delete(controller);bytes-=size;});
   chain=openingReady;

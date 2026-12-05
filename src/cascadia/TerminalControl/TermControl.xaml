@@ -34,11 +34,11 @@
     <UserControl.Resources>
 
         <mux:CommandBarFlyout x:Name="ContextMenu">
-            <AppBarButton x:Name="PasteCommandButton"
-                          x:Uid="PasteCommandButton"
-                          Click="_PasteCommandHandler"
-                          Icon="Paste" />
             <mux:CommandBarFlyout.SecondaryCommands>
+                <AppBarButton x:Name="PasteCommandButton"
+                              x:Uid="PasteCommandButton"
+                              Click="_PasteCommandHandler"
+                              Icon="Paste" />
                 <AppBarButton x:Name="SelectCommandButton"
                               x:Uid="SelectCommandButton"
                               Click="_SelectCommandHandler">
@@ -60,15 +60,15 @@
         </mux:CommandBarFlyout>
 
         <mux:CommandBarFlyout x:Name="SelectionContextMenu">
-            <AppBarButton x:Name="CopyCommandButton"
-                          x:Uid="CopyCommandButton"
-                          Click="_CopyCommandHandler"
-                          Icon="Copy" />
-            <AppBarButton x:Name="PasteWithSelectionCommandButton"
-                          x:Uid="PasteWithSelectionCommandButton"
-                          Click="_PasteCommandHandler"
-                          Icon="Paste" />
             <mux:CommandBarFlyout.SecondaryCommands>
+                <AppBarButton x:Name="CopyCommandButton"
+                              x:Uid="CopyCommandButton"
+                              Click="_CopyCommandHandler"
+                              Icon="Copy" />
+                <AppBarButton x:Name="PasteWithSelectionCommandButton"
+                              x:Uid="PasteWithSelectionCommandButton"
+                              Click="_PasteCommandHandler"
+                              Icon="Paste" />
                 <AppBarButton x:Name="SelectCommandWithSelectionButton"
                               x:Uid="SelectCommandWithSelectionButton"
                               Click="_SelectCommandHandler">

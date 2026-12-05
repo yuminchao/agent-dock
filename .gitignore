@@ -286,3 +286,12 @@ profiles.json
 
 # MSBuildCache
 /MSBuildCacheLogs/
+
+# 本地运行诊断；默认配置模板位于 tools/agent-dock/config.default.ini。
+/config.ini
+/src/agent-dock/config.ini
+**/logs/
+
+# 本地工具索引与 Agent 配置
+/.codegraph/
+/.agents/

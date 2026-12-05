@@ -20,6 +20,7 @@ type Result<T> = std::result::Result<T, MemoryError>;
 pub struct Document {
     pub content: String,
     pub version: u64,
+    pub exists: bool,
 }
 #[derive(Serialize)]
 pub struct InventoryDocument {
@@ -327,6 +328,7 @@ impl Store {
             .map(|v| v.version as u64)
             .unwrap_or(0);
         Ok(Document {
+            exists: content.is_some(),
             content: content.unwrap_or_default(),
             version,
         })
@@ -561,7 +563,20 @@ impl Store {
             .iter()
             .find(|v| v.author.is_users())
             .and_then(|v| v.content.as_deref());
-        policy::check(ctx.actor, protected, content)?;
+        // 仅允许格式损坏人工文件的保正文修复，不开放事实删除或权限提升。
+        let format_repair = ctx.actor == Actor::Agent
+            && protected.is_some_and(|old| {
+                crate::contract::problem(&scope, name, old, before.version).is_some()
+            })
+            && content.is_some_and(|new| {
+                crate::contract::problem(&scope, name, new, before.version).is_none()
+                    && preserves_body(protected.unwrap(), new)
+            });
+        policy::check(
+            ctx.actor,
+            if format_repair { None } else { protected },
+            content,
+        )?;
         if ctx.actor == Actor::Organizer
             && name == "MEMORY.md"
             && !relocated.is_some_and(|text| {
@@ -579,6 +594,7 @@ impl Store {
                 .unwrap_or_default()
                 .lines()
                 .chain(std::iter::once(content.unwrap_or_default()))
+                .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
             {
                 let blocked:bool=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))",params![bot.as_deref().unwrap_or(""),fingerprint(fact),source.unwrap_or("")],|r|r.get(0)).map_err(err)?;
                 if blocked {
@@ -704,8 +720,8 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
             for s in sources {
                 for fact in old
                     .lines()
-                    .filter(|s| !s.trim().is_empty())
                     .chain(std::iter::once(old.as_str()))
+                    .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
                 {
                     tx.execute("INSERT INTO dock_forgetting(bot,name,fingerprint,source,isvalid,ctime,mtime) VALUES(?1,?2,?3,?4,1,?5,?5) ON CONFLICT(bot,name,fingerprint,source) DO UPDATE SET isvalid=1,mtime=excluded.mtime",params![j.bot.as_deref().unwrap_or(""),j.name,fingerprint(fact),s,t]).map_err(err)?;
                 }
@@ -915,6 +931,7 @@ impl Store {
             personal_summary: String::new(),
             project_summary: String::new(),
             notes: Vec::new(),
+            problems: Vec::new(),
         };
         for scope in [Scope::Personal, Scope::Project(ctx.workspace_id.clone())] {
             let (_, dir) = scope.resolve(ctx)?;
@@ -923,12 +940,34 @@ impl Store {
             inventory(&self.root.join(&dir), "", &mut names)?;
             names.sort();
             for name in names {
-                let (bot, _, path, _g) = self.target(ctx, &scope, &name)?;
-                let doc = self.observe(bot.as_deref(), &name, &path)?;
-                if let Some(mut failure) = crate::opening::measure(&scope, &name, &doc.content) {
-                    failure.draft = None;
-                    self.budget_failure = Some(failure);
-                    return Err(MemoryError::OverBudget);
+                let doc = match self
+                    .target(ctx, &scope, &name)
+                    .and_then(|(bot, _, path, _guards)| self.observe(bot.as_deref(), &name, &path))
+                {
+                    Ok(doc) => doc,
+                    Err(_) => {
+                        result.problems.push(serde_json::json!({"scope":if scope==Scope::Personal{"personal"}else{"project"},"name":name,"version":0,"code":"UnreadableFile","issues":[{"rule":"PhysicalFile","message":"文件超出物理限制、非UTF-8或不可安全读取，请用户手动修复。","suggestion":"请检查文件编码、大小和权限。"}],"retryable":false}));
+                        continue;
+                    }
+                };
+                if let Some(mut problem) =
+                    crate::contract::problem(&scope, &name, &doc.content, doc.version)
+                {
+                    if problem["code"] == "OverBudget" {
+                        let (bot, _) = scope.resolve(ctx)?;
+                        let protected =
+                            files::versions(&self.conn, bot.as_deref(), &name, usize::MAX)
+                                .map_err(err)?
+                                .into_iter()
+                                .any(|v| v.author.is_users());
+                        if protected {
+                            problem["retryable"] = serde_json::json!(false);
+                            problem["issues"][0]["suggestion"] =
+                                serde_json::json!("人工正文受保护，请用户手动精简后重试。");
+                        }
+                    }
+                    result.problems.push(problem);
+                    continue;
                 }
                 if name == "MEMORY.md" {
                     if scope == Scope::Personal {
@@ -1346,7 +1385,11 @@ impl Store {
             Some(content),
         )?;
         // 对拆分前的原始行也检查遗忘，避免切段改变指纹。
-        for fact in content.lines().chain(std::iter::once(content)) {
+        for fact in content
+            .lines()
+            .chain(std::iter::once(content))
+            .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
+        {
             let blocked: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))", params![bot.as_deref().unwrap_or(""),fingerprint(fact),source], |r| r.get(0)).map_err(err)?;
             if blocked {
                 return Err(MemoryError::Forbidden);
@@ -1435,6 +1478,30 @@ impl Store {
         fs::remove_file(intent).map_err(err)?;
         Ok(())
     }
+}
+
+/// 比较人工正文的有序非空行，格式修复不得删除或改变任何正文行。
+/// Args: before/after: 修改前后全文。Returns: 原正文是否有序保留。Raises: 无。
+fn preserves_body(before: &str, after: &str) -> bool {
+    fn body(text: &str) -> &str {
+        if !text.starts_with("---\n") && !text.starts_with("---\r\n") {
+            return text;
+        }
+        let mut offset = text.find('\n').unwrap() + 1;
+        for line in text[offset..].split_inclusive('\n') {
+            if line.trim_end_matches(['\n', '\r']) == "---" {
+                return &text[offset + line.len()..];
+            }
+            offset += line.len();
+        }
+        // 未闭合 frontmatter 无法确定正文边界，保守保留全部原文。
+        text
+    }
+    let mut next = body(after).lines().filter(|l| !l.trim().is_empty());
+    body(before)
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .all(|line| next.by_ref().any(|candidate| candidate == line))
 }
 
 #[cfg(test)]

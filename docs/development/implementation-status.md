@@ -1,5 +1,7 @@
 # Agent Dock 开发与验证状态
 
+> 2026-11-21 过程索引：r7 本地实现与隔离验证已完成，最终审查问题已关闭。当前目录 `E:/java/agent-dock-builds/sidebar-terminal-20261121-release-r7`；下文旧阶段证据保留。正式记录仅归档在 Trilium“知识库 / agent-dock”，测试节点 `HWLehMkU2Niz`、验收节点 `SR9IwMjfg7wM`。真实四 CLI 全链、SSH 实机连接、完整物理键鼠验收未执行；本文件不是正式交付文档。
+
 本文件记录当前已验证范围，不替代设计规格和逐项验收。最终目标仍为原生侧栏工作台、四种本地 CLI 接入、双层文件记忆、独立 SQLite 聊天历史及可运行 EXE 分发。
 
 ## 2026-11-13 Codex 与 Claude Code 优先验收
@@ -86,3 +88,35 @@ Pi 经用户确认暂缓支持；dsh 的终端交互 profile、全部 CLI 的完
 输入来源的独立凭据模块已包含首轮原生身份单次绑定、发送暂定／确认／撤销和会话寿命防重放账本，独立合成 runner 通过。它尚未接入真实输入和最终自动提炼，不以纯模块测试宣称用户事实来源闭环已完成。原生布局、托管重启和缓冲恢复正在补齐跨窗口移动时序；已运行的完整测试快照为 135 项中 134 通过、1 项既有符号链接权限跳过，后续共享阶段修复还须重新验证。
 
 OpenCode 与 dsh 来源插件的独立 Node 测试为 19/19；分发校验新增 OpenCode `capture-transport.mjs` 必需项，已实际复现旧校验漏检后修复。分发契约通过，创建真实文件符号链接因权限不足跳过，未冒充实测通过。
+
+## 2026-11-19 侧栏解耦收口（Task16A）
+
+工作台业务状态由进程级 Services、Controller 与 TerminalHost 持有。页面只投影快照并提交固定项目／Agent／会话身份；树、搜索和 resume picker 共用激活入口，每会话复用一个后台终端。项目内同种 Agent 唯一，Agent 是虚拟节点，普通原生终端仍保留独立菜单、分屏及缓冲恢复。
+
+启动加载登记成功后，服务主动只读扫描所有项目和 Agent 的原生会话目录；切换项目由同一服务刷新该项目，扫描不 prepare、不打开终端、不选中会话。无需先点击项目，也不依赖渲染副作用。未知版本或目录不可读不会回退执行旧 C++ CLI 启动器；现有登记仍保留。
+
+随包 Node 固定 24.10.0，校验官方二进制与完整许可 SHA256。明确支持的 CLI 版本为 Codex 0.157.1、Claude Code 2.1.283、OpenCode 1.17.11／1.19.5、dsh 0.0.1；Pi 暂缓。首次添加先检测与展示维护策略，用户确认后才安装，安装后再次检测；返回码零不代表可用。关闭维护窗口只结束其自有进程树。此轮没有真实全局安装、登录或模型请求。
+
+已移除 Page 旧业务 Store／Lifecycle／内容映射和停用的布局自动 Prepare／Bind／Capture 路径。生产 CLI 配置及执行只经脚本计划。旧 PowerShell／配置生成逻辑移到 ut_app/DockLegacyTestLaunch.h，仅用于保留权限、历史与缓冲回归，不进入产品启动路径。通用授权、正文票据、历史、记忆及普通 native/buffer 机制保留。
+
+Test-SessionDecoupling.ps1 的 Contracts／Runtime／Host／Controller／Sidebar／Bootstrap／All 均有真实检查。TAEF 按单类运行并动态核验计数；Runtime 发现全部 runtime 与 adapter Node 测试并串行执行文件，同时核验全部脚本资源哈希。任一失败、零项或关键跳过令阶段返回非零，All 保留各项结果继续收集矩阵。需要 PowerShell 7.4+；CLI 布局参数为 -RuntimeDirectory，专用原生目录为 -NativeRuntimeDirectory，日志为 -LogDirectory。
+
+Task16A 不等于完整发行验收。最终 Release 独立目录、逐资源 manifest、完整实际 UI／截图和当前桌面下安全键盘路径仍属于 Task16B。物理键测试遇到 foreground=0 时保留安全拒绝和非零结果，不向外部窗口发送输入，不将未执行算通过。详细红绿、实际计数与剩余项见计划工作台 task-16a-report.md。
+
+当前还存在待 Task16B 修复的首次 view／固定来源边界：零点击首项目 AddAgent 的 Controller 初始选择未显式建立；维护期间切到 B 会错误地让仍存在的来源 A 失效。最终应允许完成操作只写捕获的 A，删除 A 才拒绝，三条实际 Page 流程均需验证。现有 SourceSwitchAndDeleteRejectAdd 通过不能替代这一语义。
+
+## 2026-11-19：Task16 完整 Release 与本地验收
+
+应用服务在模型就绪时只读枚举全部已登记项目/Agent的原生历史，切项目只刷新该项目，不创建或激活终端。窗口订阅建立已有首项目视图，所以首次零点击添加Agent可用。维护操作固定捕获来源：切到B仍只向原来源A完成；真实删除尚无Agent的A后拒绝添加，运行中项目仍受删除保护。
+
+侧栏保留原生标题/重命名控件、普通终端和底部搜索/settings；Agent与plus不参与业务选择，业务会话通过固定key复用后台terminal。六状态与动画、独立上下split偏好均有原生回归。侧栏浅/深色/系统高对比使用成对颜色，活动终端的背景不再覆盖侧栏；终端本身配色保持原逻辑。History和Memory已通过实际按钮打开原生对话框的私有服务验证。
+
+最终本地交付候选为 `E:/java/agent-dock-builds/sidebar-terminal-20261119-release-r6`，运行其中 `WindowsTerminal.exe`。旧无后缀/r2–r5目录只作诊断，不作为交付。完整清单429项；固定Node24.10.0及完整LICENSE、四adapter/plugin/vendor、runner/bootstrap、history/memory/MCP服务和WinUI资源均随包。新编译资源守卫核对43项PRI内XBF与当前编译源，拒绝旧SearchBoxControl/TermControl资源；Control DLL打包目标会同步当前静态库完整PRI/XAML树。
+
+构建可使用 `Build-Portable.ps1 -Configuration Release -Portable -IncludeTests`，在同一构建图完成App+UT之后才准备layout。`Test-SessionDecoupling.ps1`新增Configuration，All使用包内Node/runner/tests，并包含NativeLayoutResources、同配置NativePage/Bootstrap/Views。原生验证以完整包副本运行，UseRuntimeComponents不覆盖为Debug组件。重新构建后须制作新的完整包并核对来源，不以旧冻结包代替当前产物。
+
+当前桌面的输入证明明确为自有HWND/线程上的Native2真实消息；点击等价为UIAutomation，不冒称物理键鼠。真实四CLI只读版本为Codex0.157.1、ClaudeCode2.1.283、OpenCode1.19.5、dsh0.1.5-rc.3；未执行真实安装、登录或模型请求。维护安装使用隔离fakeCLI；两实际STA Page共享Services并独立取消，最后验证自有根/窗口/dispatcher关闭。已知Win10 XAML卸载边界沿用生产WindowEmperor自进程退出方式，保留实际失败码。
+
+证据与原始需求映射：`.superpowers/sdd/2026-11-16-sidebar-terminal-decoupling/task-16-report.md`、`task-16b-report.md`。最终截图在 `obj/task16b-final-visuals`，都是自有夹具实际XAML渲染，无用户桌面或后期补字。最终全计划独立审查由主控完成；本地测试不替代该审查。分发合同中唯一文件symlink权限项单列未执行，不计成通过。
+
+最终验收结果：All 24/24、12类TAEF191/191、包内Node164/164、ConPTY2/2，exit0，关键项零跳过。日志：obj/task16b-release-r6-final2-all；资源43/43、包及测试副本各429项SHA一致。一次未复现Node入口超时及其重跑证据保留在16B报告。等待主控全计划最终独立审查。

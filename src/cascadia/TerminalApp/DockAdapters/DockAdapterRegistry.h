@@ -18,6 +18,7 @@ namespace agent_dock
             case AgentKind::ClaudeCode: return _claude;
             case AgentKind::OpenCode: return _opencode;
             case AgentKind::Dsh: return _dsh;
+            case AgentKind::Antigravity: return _antigravity;
             default: throw std::invalid_argument{"Unsupported agent kind"};
             }
         }
@@ -26,5 +27,6 @@ namespace agent_dock
         ClaudeCodeAdapter _claude;
         OpenCodeAdapter _opencode;
         DshAdapter _dsh;
+        NativeDockAdapter _antigravity{AgentKind::Antigravity};
     };
 }

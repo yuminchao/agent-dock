@@ -117,17 +117,19 @@ fn verified_ingest_and_runtime_status_are_host_only() {
         .unwrap()
         .to_owned();
     let reply = captured_ingest(&mut host, &organizer, &ticket, time);
-    assert_eq!(reply["accepted"], true);
+    assert_eq!(reply["accepted"], false);
+    assert_eq!(reply["reason"], "agent_managed");
     let user = call(&mut host,json!({"method":"host.bind","connection_id":"runtime-user","workspace_id":"w","actor":"User"}))["channel"].as_str().unwrap().to_owned();
     let status = call(
         &mut host,
         json!({"method":"host.organizer.status","channel":user}),
     );
-    assert_eq!(status["paused_reason"], "model_not_configured");
+    assert_eq!(status["paused_reason"], "agent_managed");
+    assert_eq!(status["independent_model"], false);
 }
 
 #[test]
-fn model_configuration_requires_user_and_explicit_cloud_ack() {
+fn removed_model_configuration_remains_user_only_and_never_enables_clients() {
     let root = tempfile::tempdir().unwrap();
     let mut host = Host::new(Service::new(root.path().into()).unwrap());
     let organizer = bind(&mut host, "organizer");
@@ -149,22 +151,22 @@ fn model_configuration_requires_user_and_explicit_cloud_ack() {
         call(
             &mut host,
             json!({"method":"host.model.settings.get","channel":user})
-        )["has_key"],
-        false
+        )["error"]["code"],
+        "IndependentModelRemoved"
     );
     assert_eq!(
         call(
             &mut host,
             json!({"method":"host.model.settings.configure","channel":user,"endpoint":"https://example.com/v1","model":"test","key":null,"explicit_ack":false})
         )["error"]["code"],
-        "ConsentRequired"
+        "IndependentModelRemoved"
     );
     assert_eq!(
         call(
             &mut host,
             json!({"method":"host.model.settings.configure","channel":user,"endpoint":"http://127.0.0.1:1/v1","model":"test","key":null,"explicit_ack":false})
-        )["has_key"],
-        false
+        )["error"]["code"],
+        "IndependentModelRemoved"
     );
     assert_eq!(
         call(
@@ -231,7 +233,7 @@ fn captured_ingest_is_channel_bound_single_use_and_cross_switch_fenced() {
     );
     assert_eq!(
         captured_ingest(&mut host, &a, &ticket, time)["accepted"],
-        true
+        false
     );
     assert_eq!(
         captured_ingest(&mut host, &a, &ticket, time)["error"]["code"],
@@ -252,16 +254,16 @@ fn captured_ingest_is_channel_bound_single_use_and_cross_switch_fenced() {
         assert!(call(&mut host,json!({"method":"host.dispatch","channel":user,"request":{"id":1,"method":"memory.set_enabled","params":{"enabled":enabled}}}))["result"].is_object());
     }
     assert_eq!(
-        captured_ingest(&mut host, &a, &old, time)["error"]["code"],
-        "Disabled"
+        captured_ingest(&mut host, &a, &old, time)["accepted"],
+        false
     );
     let fresh = call(&mut host, json!({"method":"host.capture","channel":a}))["ticket"]
         .as_str()
         .unwrap()
         .to_owned();
     assert_eq!(
-        captured_ingest(&mut host, &a, &fresh, time)["error"]["code"],
-        "Disabled"
+        captured_ingest(&mut host, &a, &fresh, time)["accepted"],
+        false
     );
 }
 #[test]
@@ -291,8 +293,9 @@ fn captured_batch_consumes_one_ticket_for_multiple_verified_events() {
     let events:Vec<Value>=(0..2).map(|i|json!({"source_time_ms":time,"event":{"message_id":format!("batch-{i}"),"role":"User","text":"fact","quoted_or_pasted":false,"verified_personal_preference":false}})).collect();
     let request = json!({"method":"host.ingest_verified_batch_captured","channel":a,"ticket":ticket,"events":events});
     let result = call(&mut host, request.clone());
-    assert_eq!(result["results"][0]["accepted"], true);
-    assert_eq!(result["results"][1]["accepted"], true);
+    assert_eq!(result["results"][0]["accepted"], false);
+    assert_eq!(result["results"][0]["reason"], "agent_managed");
+    assert_eq!(result["results"][1]["accepted"], false);
     assert_eq!(call(&mut host, request)["error"]["code"], "Forbidden");
 }
 #[test]
@@ -319,7 +322,7 @@ fn capture_tokens_do_not_alias_after_host_restart() {
 }
 
 #[test]
-fn delayed_off_sources_and_cutoff_survive_restart_but_new_sources_pass() {
+fn delayed_off_sources_and_cutoff_survive_restart_and_no_sources_are_ingested() {
     let root = tempfile::tempdir().unwrap();
     let mut host = Host::new(Service::new(root.path().into()).unwrap());
     let user = call(
@@ -350,8 +353,8 @@ fn delayed_off_sources_and_cutoff_survive_restart_but_new_sources_pass() {
             .unwrap()
             .to_owned();
         assert_eq!(
-            captured_ingest(&mut host, &a, &ticket, time)["error"]["code"],
-            "Disabled"
+            captured_ingest(&mut host, &a, &ticket, time)["accepted"],
+            false
         );
     }
     std::thread::sleep(std::time::Duration::from_millis(2));
@@ -363,7 +366,7 @@ fn delayed_off_sources_and_cutoff_survive_restart_but_new_sources_pass() {
         .to_owned();
     assert_eq!(
         captured_ingest(&mut host, &a, &ticket, time)["accepted"],
-        true
+        false
     );
 }
 

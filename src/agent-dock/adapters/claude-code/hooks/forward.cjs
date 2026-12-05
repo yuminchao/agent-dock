@@ -2,6 +2,7 @@
 const net = require('node:net');
 const { randomUUID } = require('node:crypto');
 const { TextDecoder } = require('node:util');
+const { memoryContext } = require('../../common/memory-context.cjs');
 const pipe = process.env.AGENT_DOCK_EVENT_PIPE;
 if (!pipe || !/^\\\\\.\\pipe\\agent-dock-[a-zA-Z0-9-]+$/.test(pipe)) process.exit(0);
 const chunks = [];
@@ -104,9 +105,9 @@ process.stdin.on('end', () => {
       if (opening) {
         try {
           const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(response.subarray(0, newline))).opening;
-          if (value && typeof value.personal_summary === 'string' && typeof value.project_summary === 'string' && Array.isArray(value.notes) &&
-              (value.personal_summary || value.project_summary || value.notes.length)) {
-            process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName:'SessionStart', additionalContext:JSON.stringify(value)}}));
+          const context=memoryContext(value);
+          if (context!==null) {
+            process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName:'SessionStart', additionalContext:context}}));
           }
         } catch {}
       }

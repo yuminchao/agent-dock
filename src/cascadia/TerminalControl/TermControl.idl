@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
 import "IKeyBindings.idl";
@@ -60,6 +60,7 @@ namespace Microsoft.Terminal.Control
         void ResetPreviewColorScheme();
 
         void SetOverrideColorScheme(Microsoft.Terminal.Core.ICoreScheme scheme);
+        void SetAppearanceColorScheme(Microsoft.Terminal.Core.ICoreScheme scheme);
 
         Microsoft.Terminal.TerminalConnection.ITerminalConnection Connection;
         void HardResetWithoutErase();
@@ -145,6 +146,9 @@ namespace Microsoft.Terminal.Control
         Boolean RawWriteKeyEvent(UInt16 vkey, UInt16 scanCode, Microsoft.Terminal.Core.ControlKeyStates modifiers, Boolean keyDown);
         Boolean RawWriteChar(Char character, UInt16 scanCode, Microsoft.Terminal.Core.ControlKeyStates modifiers);
         void RawWriteString(String text);
+        Boolean DockResumeEnabled;
+        Boolean HandleDockResumePaste(String text);
+        event Windows.Foundation.TypedEventHandler<Object, Object> DockResumeRequested;
 
         void BellLightOn();
 

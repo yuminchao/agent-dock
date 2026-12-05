@@ -7,7 +7,9 @@ Args:
     OutputDirectory: 新目录或空目录，拒绝覆盖已有内容。
     Configuration: 原生构建配置。
     VcpkgRoot: 传给完整构建脚本的可选工具目录。
-    SkipBuild: 只验证和打包已有布局，不证明源码与二进制一致。
+    SkipBuild: 不重复执行构建；有可校验build-origin时沿用真实来源，否则明确标记未证明。
+    IncludeTests: 执行构建时在同一构建图包含原生测试。
+    RequireBuildEvidence: 缺少真实已完成构建证据时拒绝打包。
     RuntimeDirectory: SkipBuild 时使用的布局路径。
     IncludeSymbols: 包含 PDB 调试符号。
 Returns:
@@ -21,11 +23,14 @@ param(
     [ValidateSet('Debug','Release')][string]$Configuration = 'Debug',
     [string]$VcpkgRoot,
     [switch]$SkipBuild,
+    [switch]$IncludeTests,
+    [switch]$RequireBuildEvidence,
     [string]$RuntimeDirectory,
     [switch]$IncludeSymbols
 )
 $ErrorActionPreference = 'Stop'
 $repository = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+. (Join-Path $PSScriptRoot 'Build-Evidence.ps1')
 $destination = [IO.Path]::GetFullPath($OutputDirectory)
 if (Test-Path -LiteralPath $destination) {
     $target = Get-Item -LiteralPath $destination -Force
@@ -36,7 +41,7 @@ $buildStarted = $null
 $buildCompleted = $null
 if (!$SkipBuild) {
     $buildStarted = [DateTime]::UtcNow.ToString('o')
-    $buildArgs = @{Configuration=$Configuration}
+    $buildArgs = @{Configuration=$Configuration;IncludeTests=[bool]$IncludeTests}
     if ($VcpkgRoot) { $buildArgs.VcpkgRoot = $VcpkgRoot }
     & (Join-Path $PSScriptRoot 'Build-Portable.ps1') @buildArgs | Out-Host
     $buildCompleted = [DateTime]::UtcNow.ToString('o')
@@ -49,9 +54,10 @@ $required = @('WindowsTerminal.exe','TerminalApp.dll','TerminalConnection.dll','
 $required += @('TerminalApp/App.xaml','TerminalApp/TerminalPage.xaml','TerminalApp/DockSidebar.xaml','Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml','_xaml/resources.pri','_xaml/Microsoft.UI.Xaml.dll','licenses/Windows-Terminal-LICENSE','licenses/codync-mem-LICENSE','adapters/opencode/vendor/jsonc-parser/LICENSE.md','adapters/opencode/vendor/jsonc-parser/lib/umd/main.js','adapters/codex/source.mjs','adapters/codex/hook-mcp.mjs','adapters/codex/opening-config.mjs','adapters/opencode/plugin.mjs','adapters/opencode/prepare-config.mjs','adapters/dsh/source-plugin.mjs','adapters/dsh/runtime-merge.mjs','adapters/codex/capabilities.json','adapters/claude-code/capabilities.json','adapters/opencode/capabilities.json','adapters/dsh/capabilities.json')
 # 四种正式适配入口的本地运行依赖闭包（外部客户端自带模块除外）。
 $required += @('adapters/claude-code/hooks/forward.cjs','adapters/claude-code/hooks/hooks.json','adapters/claude-code/.claude-plugin/plugin.json','adapters/codex/strict-json.mjs','adapters/codex/forward.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/package.json','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/parser.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/format.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/edit.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/scanner.js','adapters/opencode/vendor/jsonc-parser/lib/umd/impl/string-intern.js')
-$resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses')
-$required += @('adapters/opencode/capture-transport.mjs')
+$resourceDirectories = @('_xaml','TerminalApp','Microsoft.Terminal.Control','Microsoft.Terminal.Settings.Editor','Microsoft.Terminal.UI.Markdown','adapters','licenses','runtime','cli-runtime')
+$required += @('adapters/opencode/capture-transport.mjs','adapters/common/memory-context.cjs')
 $required += @('licenses/third-party/manifest.json','licenses/third-party/upstream/Windows-Terminal-NOTICE.md')
+$required += @('CascadiaCode.ttf','CascadiaCodeItalic.ttf','CascadiaMono.ttf','CascadiaMonoItalic.ttf','NotoSansSC.ttf','licenses/Cascadia-OFL.txt','licenses/NotoSansSC-OFL.txt')
 foreach ($name in $required) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "布局缺少 $name" } }
 foreach ($name in $resourceDirectories + @('adapters/codex','adapters/claude-code','adapters/opencode','adapters/dsh')) { if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Container)) { throw "布局缺少 $name" } }
 function Resolve-NoticePath([string]$Root,[string]$Relative) {
@@ -147,7 +153,8 @@ function Test-Notices([string]$Root) {
     }
 }
 Test-Notices (Join-Path $runtime 'licenses/third-party')
-$excludedDirectories = @('settings','memory','history','chat','chats','cache','caches','.cache','.git')
+& (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $runtime -VerifyOnly | Out-Host
+$excludedDirectories = @('settings','logs','memory','history','chat','chats','cache','caches','.cache','.git')
 # vendor 可以包含插件的运行依赖，不按扩展名裁剪资源目录。
 function Get-DistributionFiles {
     <#
@@ -168,10 +175,14 @@ function Get-DistributionFiles {
         } elseif ($entry.Name -ne '.portable' -and $entry.Name -notmatch '(?i)\.(db|sqlite|sqlite3)(-wal|-shm)?$|\.(log|journal)$' -and ($IncludeSymbols -or $entry.Extension -ne '.pdb')) { $entry }
     }
 }
-$files = @(Get-ChildItem -LiteralPath $runtime -File -Force | Where-Object { $_.Extension -in @('.exe','.dll','.pri','.winmd','.xml') -or ($IncludeSymbols -and $_.Extension -eq '.pdb') })
+$files = @(Get-ChildItem -LiteralPath $runtime -File -Force | Where-Object { $_.Extension -in @('.exe','.dll','.pri','.winmd','.xml','.ttf') -or ($IncludeSymbols -and $_.Extension -eq '.pdb') })
 foreach ($directory in $resourceDirectories) { $files += @(Get-DistributionFiles (Get-Item -LiteralPath (Join-Path $runtime $directory))) }
+$buildEvidence=Get-VerifiedBuildEvidence $repository $runtime $Configuration $files ([bool]$IncludeSymbols)
+if($RequireBuildEvidence -and !$buildEvidence){throw '需要真实已完成构建来源记录，不能从现有布局推断构建事实'}
+if($buildEvidence){$buildStarted=$buildEvidence.startedUtc;$buildCompleted=$buildEvidence.completedUtc}
 # 先验证整个树，再创建输出；文件复制失败时保留可检查的未完成目录。
 New-Item -ItemType Directory -Path $destination -Force | Out-Null
+if($buildEvidence){Copy-Item -LiteralPath (Join-Path $runtime 'build-origin.json') -Destination (Join-Path $destination 'build-origin.json')}
 $records = foreach ($file in $files) {
     $relative = [IO.Path]::GetRelativePath($runtime, $file.FullName)
     $output = Join-Path $destination $relative
@@ -189,6 +200,9 @@ $records = foreach ($file in $files) {
     [ordered]@{path=$relative.Replace('\','/'); bytes=(Get-Item -LiteralPath $output).Length; sha256=(Get-FileHash -LiteralPath $output -Algorithm SHA256).Hash; version=$version; sourceLastWriteUtc=$file.LastWriteTimeUtc.ToString('o')}
 }
 [IO.File]::WriteAllText((Join-Path $destination '.portable'), '')
+& (Join-Path $PSScriptRoot 'Initialize-LoggingLayout.ps1') -Root $destination
+$defaultConfig = Join-Path $destination 'config.ini'
+$records = @($records) + @([ordered]@{path='config.ini';bytes=(Get-Item -LiteralPath $defaultConfig).Length;sha256=(Get-FileHash -LiteralPath $defaultConfig).Hash;version=$null;sourceLastWriteUtc=$null})
 $records = @($records) + @([ordered]@{path='.portable';bytes=0;sha256=(Get-FileHash -LiteralPath (Join-Path $destination '.portable')).Hash;version=$null;sourceLastWriteUtc=$null})
 $sourceSha = & git -C $repository rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '无法核实源码提交身份' }
@@ -198,11 +212,12 @@ $manifest = [ordered]@{
     schemaVersion=1
     source=@{sha=$sourceSha;dirty=($sourceStatus.Count -gt 0)}
     configuration=$Configuration
-    provenance=$(if ($SkipBuild) {'not-final-existing-layout-source-match-unproven'} else {'built-from-current-source-working-tree'})
+    provenance=$(if($buildEvidence){'verified-completed-build-output'}elseif ($SkipBuild) {'not-final-existing-layout-source-match-unproven'} else {'built-from-current-source-working-tree'})
     buildStartedUtc=$buildStarted
     buildCompletedUtc=$buildCompleted
     packagedUtc=[DateTime]::UtcNow.ToString('o')
-    acceptance='未执行分发目录启动及完整功能验收'
+    acceptance='打包时尚未验收；正式验收文档由Trilium归档，后续机器引用见validation-reference.json（若已生成）'
+    buildEvidence=$(if($buildEvidence){@{path='build-origin.json';sha256=(Get-FileHash -LiteralPath (Join-Path $destination 'build-origin.json')).Hash;includeTests=$buildEvidence.includeTests;verifiedXbf=$buildEvidence.verifiedXbf}}else{$null})
     files=@($records | Sort-Object path)
 }
 $manifestPath = Join-Path $destination 'build-manifest.json'

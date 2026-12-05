@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "DockLegacyTestLaunch.h"
 #include "../TerminalApp/DockLayoutRestore.h"
 #include "../TerminalApp/DockAgentLaunch.h"
 #include "../TerminalControl/InitialConnectionState.h"
@@ -6,6 +7,30 @@ using namespace agent_dock;
 class DockLayoutRestoreTests
 {
     TEST_CLASS(DockLayoutRestoreTests);
+    // 启动恢复及跨窗口移动保持懒加载；只有显式重启解除占位。
+    // Args: 无。Returns: 验证延迟标记与运行时代次。Raises: 测试断言失败。
+    TEST_METHOD(DeferredLayoutRequiresExplicitActivation)
+    {
+        using namespace agent_dock;
+        constexpr uint64_t id = 987654323;
+        const auto cleanup = wil::scope_exit([&] { DockManagedContents::Erase(id); });
+        const auto buffer = winrt::guid{L"12345678-1234-1234-1234-123456789abc"};
+        DockManagedContents::SetDeferred(id, L"persisted descriptor", buffer);
+        const auto initial = DockManagedContents::Get(id);
+        VERIFY_IS_TRUE(initial && initial->deferred && initial->pending);
+        VERIFY_IS_TRUE(DockManagedContents::BufferSessionId(id, {}) == buffer);
+        DockManagedContents::SuspendPendingOnDetach(id);
+        VERIFY_IS_FALSE(DockManagedContents::ContinueOnAttach(id).has_value());
+        const auto moved = DockManagedContents::Get(id);
+        VERIFY_IS_TRUE(moved && moved->deferred && moved->descriptor == initial->descriptor);
+        VERIFY_IS_TRUE(moved->generation > initial->generation);
+        DockManagedContents::BeginRestart(id, buffer);
+        const auto activated = DockManagedContents::Get(id);
+        VERIFY_IS_TRUE(activated && !activated->deferred && activated->restarting);
+        VERIFY_IS_TRUE(DockManagedContents::MayReplace(id, activated->generation));
+        VERIFY_IS_FALSE(DockManagedContents::Current(id, initial->generation));
+        VERIFY_IS_TRUE(DockManagedContents::ContinueOnAttach(id).has_value());
+    }
     // 稳定身份不依赖缓冲 GUID、原生身份出现时间或临时端点。
     // Args: 无。Returns: 序列化往返断言。Raises: 测试失败。
     TEST_METHOD(DescriptorRoundtripPreservesSemanticIdentity)
@@ -199,7 +224,7 @@ class DockLayoutRestoreTests
         Client client{L"c", L"w", fixture.wstring(), L"", AgentKind::Codex};
         const DockLayoutRestore descriptor{workspace.id,client.id,L"app-session",workspace.path};
         const auto serialized = descriptor.Encode();
-        auto original = DockAgentLaunch::Prepare(client,workspace,directory,directory/L"old");
+        auto original = DockLegacyTestLaunch::Prepare(client,workspace,directory,directory/L"old");
         const auto oldCommandline = original->commandline;
         std::ifstream oldConfig{directory/L"old/mcp.json"}; std::string oldJson{std::istreambuf_iterator<char>{oldConfig},{}}; oldConfig.close();
         VERIFY_IS_TRUE(std::filesystem::exists(directory/L"old/launch.ps1"));
@@ -215,7 +240,7 @@ class DockLayoutRestoreTests
         WEX::Logging::Log::Comment(L"Legacy persisted private script replay failed after cleanup, as expected");
         const auto restored = DockLayoutRestore::Decode(serialized);
         VERIFY_IS_TRUE(restored.appSessionId == L"app-session");
-        auto fresh = DockAgentLaunch::Prepare(client,workspace,directory,directory/L"fresh");
+        auto fresh = DockLegacyTestLaunch::Prepare(client,workspace,directory,directory/L"fresh");
         VERIFY_IS_TRUE(std::filesystem::exists(directory/L"fresh/launch.ps1"));
         VERIFY_IS_TRUE(fresh->commandline != oldCommandline);
         std::ifstream freshConfig{directory/L"fresh/mcp.json"}; const std::string freshJson{std::istreambuf_iterator<char>{freshConfig},{}};

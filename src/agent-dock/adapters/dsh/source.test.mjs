@@ -44,6 +44,21 @@ test('official event identity and typed blocks remain lossless',()=>{
  assert.equal(frame.event.session.parentSession,'parent');
  assert.equal(eventFrame(session,{...event,seq:-1}),null);
 });
+
+test('opening carries editable instructions and clears previous memory when disabled',async()=>{
+ let enabled=true;
+ const pipe=await pipeServer(socket=>socket.once('data',()=>socket.end(JSON.stringify({opening:enabled?{personal_summary:'',project_summary:'',notes:[],contract:{version:'20261125.1',instructions:'自定义说明',limits:{}},problems:[{scope:'project',name:'bad.md',code:'MissingDescription'}]}:null})+'\n')));
+ const hooks=new Map();const ctx={on(name,fn){hooks.set(name,fn);return()=>{};},systemPrompt:{}};
+ try{
+  apply(ctx,{endpoint:pipe.endpoint,opening:true});
+  hooks.get('session/created')({id:'one',header:{id:'one'}});
+  const first={sections:[]};await hooks.get('system-prompt/assemble')(first,{},()=>first);
+  assert.equal(JSON.parse(first.sections[0].text).contract.instructions,'自定义说明');
+  enabled=false;hooks.get('session/created')({id:'two',header:{id:'two'}});
+  const second={sections:[]};await hooks.get('system-prompt/assemble')(second,{},()=>second);
+  assert.deepEqual(second.sections,[]);
+ }finally{await hooks.get('dispose')();await pipe.close();}
+});
 test('registration never enumerates seed history and dispose removes listeners',()=>{
  const hooks=new Map();let removed=0;
  const ctx={on(name,fn){hooks.set(name,fn);return()=>{removed++;};},systemPrompt:{section(){throw Error('off must not inject');}}};

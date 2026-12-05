@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 #include "pch.h"
+#include <AgentDockLog.h>
 #include "ConptyConnection.h"
 
 #include <conpty-static.h>
@@ -163,19 +164,36 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         auto [newCommandLine, newStartingDirectory] = Utils::MangleStartingDirectoryForWSL(cmdline, _startingDirectory);
         const auto startingDirectory = newStartingDirectory.size() > 0 ? newStartingDirectory.c_str() : nullptr;
 
+        // 维护进程在恢复执行前加入独占 Job，后代自动继承且不能逃逸。
+        if (_maintenanceOwnedProcessTree)
+        {
+            _maintenanceJob.reset(CreateJobObjectW(nullptr, nullptr));
+            THROW_LAST_ERROR_IF(!_maintenanceJob);
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            THROW_IF_WIN32_BOOL_FALSE(SetInformationJobObject(_maintenanceJob.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)));
+        }
         THROW_IF_WIN32_BOOL_FALSE(CreateProcessW(
             nullptr,
             newCommandLine.data(),
             nullptr, // lpProcessAttributes
             nullptr, // lpThreadAttributes
             false, // bInheritHandles
-            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT, // dwCreationFlags
+            EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | (_maintenanceOwnedProcessTree ? CREATE_SUSPENDED : 0), // dwCreationFlags
             lpEnvironment, // lpEnvironment
             startingDirectory,
             &siEx.StartupInfo, // lpStartupInfo
             &_piClient // lpProcessInformation
             ));
 
+        if (_maintenanceOwnedProcessTree)
+        {
+            // 失败时终止尚未运行的自有根进程，避免留下悬挂进程。
+            auto terminate = wil::scope_exit([&] { TerminateProcess(_piClient.hProcess, ERROR_CANCELLED); });
+            THROW_IF_WIN32_BOOL_FALSE(AssignProcessToJobObject(_maintenanceJob.get(), _piClient.hProcess));
+            THROW_LAST_ERROR_IF(ResumeThread(_piClient.hThread) == static_cast<DWORD>(-1));
+            terminate.release();
+        }
         DeleteProcThreadAttributeList(siEx.lpAttributeList);
 
         const std::filesystem::path processName = wil::GetModuleFileNameExW<std::wstring>(_piClient.hProcess, nullptr);
@@ -259,6 +277,8 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
             _environment = settings.TryLookup(L"environment").try_as<Windows::Foundation::Collections::ValueSet>();
             _profileGuid = unbox_prop_or<winrt::guid>(settings, L"profileGuid", _profileGuid);
 
+            _maintenanceOwnedProcessTree = unbox_prop_or<bool>(settings, L"maintenanceOwnedProcessTree", false);
+            _suppressDefaultColorReplies = unbox_prop_or<bool>(settings, L"suppressDefaultColorReplies", false);
             _flags = 0;
 
             // If we're using an existing buffer, we want the new connection
@@ -400,6 +420,7 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
     void ConptyConnection::Start()
     try
     {
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "conpty", "connection-start");
         _transitionToState(ConnectionState::Connecting);
 
         const til::size dimensions{ gsl::narrow<til::CoordType>(_cols), gsl::narrow<til::CoordType>(_rows) };
@@ -539,6 +560,8 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
     {
         DWORD exitCode{ 0 };
         GetExitCodeProcess(_piClient.hProcess, &exitCode);
+        agent_dock::diagnostics::Log(exitCode == 0 || exitCode == STILL_ACTIVE ? agent_dock::diagnostics::Level::Debug : agent_dock::diagnostics::Level::Warn,
+            "conpty", "process-exited", L"child_pid=" + std::to_wstring(_piClient.dwProcessId) + L" exit=" + std::to_wstring(exitCode));
 
         _piClient.reset();
 
@@ -728,8 +751,10 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
     void ConptyConnection::Close() noexcept
     try
     {
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "conpty", "connection-close", L"child_pid=" + std::to_wstring(_piClient.dwProcessId));
         _transitionToState(ConnectionState::Closing);
         _CloseWriteTracking();
+        _maintenanceJob.reset();
 
         // This will signal ConPTY to send out a CTRL_CLOSE_EVENT to all attached clients.
         // Once they're all disconnected it'll close its half of the pipes.

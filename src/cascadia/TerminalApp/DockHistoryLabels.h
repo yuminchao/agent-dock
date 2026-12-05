@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "DockStore.h"
 #include <json/json.h>
 #include <winrt/base.h>
@@ -6,7 +6,8 @@ namespace agent_dock::history_ui
 {
     // 仅以宿主模型投影当前显示名，不改变服务行身份或来源引用。
     // Args: row: 已验证服务行；model: 当前宿主快照。Returns: 无。Raises: 模型或字符串错误。
-    inline void ApplyModelLabels(Json::Value& row,const DockStore& model)
+    template<typename ReadModel>
+    inline void ApplyModelLabels(Json::Value& row,const ReadModel& model)
     {
         if(!row["workspace_id"].isString()||!row["client_id"].isString())return;
         const auto sessionId=row["session_id"].isString()?row["session_id"].asString():row["id"].isString()?row["id"].asString():std::string{};

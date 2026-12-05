@@ -110,7 +110,7 @@ fn valid_name(v: &Value) -> bool {
             && s.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
     })
 }
-/// 将四项工具参数映射为受限内层调用，丢弃可选 MCP 元数据。
+/// 将记忆工具参数映射为受限内层调用，丢弃可选 MCP 元数据。
 /// Args: p: tools/call 参数。Returns: 方法及参数。Raises: 不允许的工具或字段。
 pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
     let obj = p.as_object().ok_or(-32602)?;
@@ -122,6 +122,19 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
         return Err(-32602);
     }
     let (method, keys) = match p["name"].as_str() {
+        Some("memory_contract") => ("memory.contract", vec![]),
+        Some("memory_read_raw") => ("memory.read_raw", vec!["scope", "name"]),
+        Some("edit_memory") => match p["arguments"]["action"].as_str() {
+            Some("write") => (
+                "memory.edit",
+                vec!["scope", "name", "action", "expected_version", "content"],
+            ),
+            Some("delete") => (
+                "memory.edit",
+                vec!["scope", "name", "action", "expected_version"],
+            ),
+            _ => return Err(-32602),
+        },
         Some("memory_list") => ("memory.list", vec![]),
         Some("memory_read") => ("memory.read", vec!["scope", "name"]),
         Some("memory_write") => ("memory.write", vec!["scope", "name", "expected", "content"]),
@@ -142,16 +155,45 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
     if keys.contains(&"expected") && a["expected"].as_u64().is_none() {
         return Err(-32602);
     }
+    if keys.contains(&"expected_version") && a["expected_version"].as_u64().is_none() {
+        return Err(-32602);
+    }
     if keys.contains(&"content") && !a["content"].is_string() {
         return Err(-32602);
     }
     Ok((method, a.clone()))
 }
+/// 返回兼容旧客户端的工具列表和版本化维护入口。
+/// Args: 无。Returns: MCP 工具定义。Raises: 无。
 pub fn tools() -> Value {
-    let items=[("memory_list",vec![]),("memory_read",vec!["scope","name"]),("memory_write",vec!["scope","name","expected","content"]),("memory_delete",vec!["scope","name","expected"])].into_iter().map(|(name,keys)|{
+    let mut items=[("memory_list",vec![]),("memory_read",vec!["scope","name"]),("memory_write",vec!["scope","name","expected","content"]),("memory_delete",vec!["scope","name","expected"]),("memory_contract",vec![]),("memory_read_raw",vec!["scope","name"])].into_iter().map(|(name,keys)|{
         let mut props=serde_json::Map::new();for k in &keys{props.insert((*k).into(),match *k{"scope"=>json!({"type":"string","enum":["personal","project"]}),"expected"=>json!({"type":"integer","minimum":0}),_=>json!({"type":"string"})});}
-        json!({"name":name,"description":"Access memory in the host-bound session","inputSchema":{"type":"object","properties":props,"required":keys,"additionalProperties":false}})
+        let description = match name {
+            "memory_contract" => "Read the current memory specification version, budgets and maintenance instructions before editing. No independent model is required.",
+            "memory_read_raw" => "Read a format-invalid memory file and its version for repair only; path, encoding and physical size restrictions still apply.",
+            _ => "Access memory in the host-bound session",
+        };
+        json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":keys,"additionalProperties":false}})
     }).collect::<Vec<_>>();
+    let variants = ["write", "delete"].map(|action| {
+        let mut required = vec!["scope", "name", "action", "expected_version"];
+        let mut properties = json!({
+            "scope":{"type":"string","enum":["personal","project"]},
+            "name":{"type":"string","description":"Relative Markdown path inside the bound memory scope"},
+            "action":{"type":"string","enum":[action]},
+            "expected_version":{"type":"integer","minimum":0,"description":"Version returned by a read; use 0 only when the file does not exist"}
+        });
+        if action == "write" {
+            required.push("content");
+            properties["content"] = json!({"type":"string","description":"Complete candidate Markdown content"});
+        }
+        json!({"type":"object","properties":properties,"required":required,"additionalProperties":false})
+    });
+    items.push(json!({
+        "name":"edit_memory",
+        "description":"Maintain memory using the current specification version from memory_contract. Read content and version first; write replaces one complete file, delete removes one file. Failed validation does not save changes: repair and retry at most 3 consecutive times. On a version conflict, reread before retrying. Report saved only after success. Move details into a topic file successfully before shortening MEMORY.md. The host binds project and actor; never supply identity fields.",
+        "inputSchema":{"type":"object","oneOf":variants}
+    }));
     json!({"tools":items})
 }
 impl Bridge {
@@ -235,12 +277,21 @@ impl Bridge {
 }
 /// 有界读取 JSONL，EOF 退出，超限立即断开，stdout 只写协议。
 /// Args: input/output: stdio；backend: 绑定连接。Returns: 退出结果。Raises: I/O 失败。
-pub fn run(
+pub fn run(input: impl BufRead, output: impl Write, backend: &mut impl Backend) -> io::Result<()> {
+    run_with_observer(input, output, backend, |_, _| {})
+}
+
+/// 交付工具响应后通知本地记录器。
+/// Args: input/output 为协议流，backend 为绑定连接，observe 接收完整请求和响应。
+/// Returns: 流处理结果。Raises: 协议或 I/O 错误。
+pub fn run_with_observer(
     mut input: impl BufRead,
     mut output: impl Write,
     backend: &mut impl Backend,
+    mut observe: impl FnMut(&Value, &Value),
 ) -> io::Result<()> {
     let mut bridge = Bridge::default();
+    let advertised = tools();
     loop {
         let mut frame = Vec::new();
         loop {
@@ -264,6 +315,17 @@ pub fn run(
             output.write_all(&bytes)?;
             output.write_all(b"\n")?;
             output.flush()?;
+            if let Ok(request) = parse(&frame)
+                && request["method"] == "tools/call"
+                && request["params"]["name"].is_string()
+                && advertised["tools"]
+                    .as_array()
+                    .iter()
+                    .flat_map(|tools| tools.iter())
+                    .any(|tool| tool["name"] == request["params"]["name"])
+            {
+                observe(&request, &v);
+            }
         }
     }
 }

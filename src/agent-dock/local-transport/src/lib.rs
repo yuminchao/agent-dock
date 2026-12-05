@@ -1,5 +1,7 @@
 #![cfg(windows)]
 //! Windows 本机可信宿主传输。所有 I/O 均有截止时间，单连接顺序执行。
+#[path = "../../shared/logging.rs"]
+pub mod logging;
 pub trait Handler {
     /// 声明是否显式接受已认证的查询取消信封，旧处理器默认关闭。
     /// Returns: 是否支持请求级只读取消。
@@ -88,10 +90,55 @@ pub fn dispatch_authenticated_request(
 ) -> serde_json::Value {
     use std::sync::Arc;
     let parsed: serde_json::Value = serde_json::from_slice(request).unwrap_or_default();
+    let request_meta = if parsed.get("body").is_some() {
+        &parsed["body"]
+    } else {
+        &parsed
+    };
+    let method = match request_meta["method"].as_str() {
+        Some("search") => "search",
+        Some("list_sessions") => "list_sessions",
+        Some("context") => "context",
+        Some("append") => "append",
+        Some("initialize") => "initialize",
+        Some(
+            method @ ("host.bind"
+            | "host.dispatch"
+            | "host.capture"
+            | "host.dispatch_captured"
+            | "host.ingest_verified"
+            | "host.ingest_verified_captured"
+            | "host.ingest_verified_batch_captured"
+            | "host.organizer.status"
+            | "host.source_receipts"
+            | "host.model.settings.get"
+            | "host.model.settings.configure"
+            | "host.release_capture"
+            | "host.release"),
+        ) => method,
+        _ => "other",
+    };
+    let id = request_meta
+        .get("request_id")
+        .or_else(|| request_meta.get("id"))
+        .unwrap_or(&serde_json::Value::Null);
+    let id_kind = match id {
+        serde_json::Value::String(_) => "string_id",
+        serde_json::Value::Number(_) => "number_id",
+        _ => "no_id",
+    };
+    logging::event(
+        logging::Level::Debug,
+        "request_received",
+        &format!("method={method} id={id_kind}"),
+    );
     let envelope = parsed.get("transport_version").is_some()
         || parsed.get("cancel_event").is_some()
         || parsed.get("body").is_some();
-    let error = |code: &str| serde_json::json!({"request_id":bounded_id(&parsed["body"]["request_id"]),"error":{"code":code,"message":"查询取消请求无效"}});
+    let error = |code: &str| {
+        logging::event(logging::Level::Warn, "request_rejected", code);
+        serde_json::json!({"request_id":bounded_id(&parsed["body"]["request_id"]),"error":{"code":code,"message":"查询取消请求无效"}})
+    };
     let mut body = Vec::new();
     let mut event = None;
     if envelope {
@@ -155,6 +202,11 @@ pub fn dispatch_authenticated_request(
                     callback();
                 }
                 if done_rx.recv_timeout(Duration::from_secs(2)).is_err() {
+                    logging::event(
+                        logging::Level::Error,
+                        "request_timeout",
+                        "deadline_exceeded",
+                    );
                     eprintln!("历史请求执行超时");
                     std::process::exit(1);
                 }
@@ -167,6 +219,19 @@ pub fn dispatch_authenticated_request(
     } else {
         handler.dispatch_bytes(request)
     };
+    logging::event(
+        if response.get("error").is_some() {
+            logging::Level::Warn
+        } else {
+            logging::Level::Debug
+        },
+        "request_completed",
+        if response.get("error").is_some() {
+            "service_error"
+        } else {
+            "ok"
+        },
+    );
     state.complete();
     let _ = done_tx.send(());
     let _ = timer.join();

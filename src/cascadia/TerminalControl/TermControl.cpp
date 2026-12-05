@@ -1,7 +1,8 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
 #include "pch.h"
+#include <AgentDockLog.h>
 #include "TermControl.h"
 
 #include <DefaultSettings.h>
@@ -908,7 +909,8 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         _SetBackgroundImage(newAppearance);
 
         // Update our control settings
-        const auto bg = newAppearance.DefaultBackground();
+        const auto skin = _core->AppearanceColorScheme();
+        const auto bg = skin ? skin.DefaultBackground() : newAppearance.DefaultBackground();
 
         // In the future, this might need to be changed to a
         // _InitializeBackgroundBrush call instead, because we may need to
@@ -916,7 +918,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         _changeBackgroundColor(bg);
 
         // Update selection markers
-        Windows::UI::Xaml::Media::SolidColorBrush cursorColorBrush{ til::color{ newAppearance.CursorColor() } };
+        Windows::UI::Xaml::Media::SolidColorBrush cursorColorBrush{ til::color{ skin ? skin.CursorColor() : newAppearance.CursorColor() } };
         SelectionStartMarker().Fill(cursorColorBrush);
         SelectionEndMarker().Fill(cursorColorBrush);
 
@@ -931,6 +933,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     // - <none>
     void TermControl::SendInput(const winrt::hstring& wstr)
     {
+        if (_InterceptDockResumeText(wstr)) return;
         // Dismiss any previewed input.
         PreviewInput(hstring{});
 
@@ -1308,6 +1311,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     // - <none>
     safe_void_coroutine TermControl::_RendererWarning(IInspectable /*sender*/, Control::RendererWarningArgs args)
     {
+        wchar_t logCode[40]{};
+        swprintf_s(logCode, L"hresult=0x%08X", static_cast<unsigned int>(args.Result()));
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "renderer", "renderer-warning", logCode);
         auto weakThis{ get_weak() };
         co_await wil::resume_foreground(Dispatcher());
 
@@ -1465,6 +1471,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             modifiers |= ControlKeyStates::EnhancedKey;
         }
 
+        if (_dockResumeEnabled && (ch == L'\r' || ch == L'\n') && _dockResumeCommand.Submit())
+        {
+            _RequestDockResume();
+            e.Handled(true);
+            return;
+        }
         // Broadcast the character to all listeners
         // only broadcast if there's an actual listener. Saves the overhead of some object creation.
         if (CharSent)
@@ -1482,12 +1494,54 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                                    const WORD scanCode,
                                    const winrt::Microsoft::Terminal::Core::ControlKeyStates modifiers)
     {
+        if (_dockResumeEnabled)
+        {
+            if (character != L'\r' && character != L'\n') _dockResumeSwallowEnter = false;
+            if ((character == L'\r' || character == L'\n') && _dockResumeCommand.Submit())
+            {
+                _RequestDockResume();
+                return true;
+            }
+            const auto bits = ::Microsoft::Terminal::Core::ControlKeyStates{modifiers}.Value();
+            if (character == 3 || character == 21) _dockResumeCommand.Reset();
+            else if (bits & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) _dockResumeCommand.Uncertain();
+            else _dockResumeCommand.Character(character);
+        }
         return _core->SendCharEvent(character, scanCode, modifiers);
     }
 
     void TermControl::RawWriteString(const winrt::hstring& text)
     {
+        if (_InterceptDockResumeText(text)) return;
+        if (_dockResumeEnabled) _dockResumeCommand.Text(text);
         _core->SendInput(text);
+    }
+
+    bool TermControl::DockResumeEnabled() const noexcept { return _dockResumeEnabled; }
+    void TermControl::DockResumeEnabled(bool enabled) noexcept
+    {
+        _dockResumeEnabled = enabled;
+        _dockResumeSwallowEnter = false;
+        _dockResumeCommand.Reset();
+    }
+    void TermControl::_RequestDockResume()
+    {
+        _core->SendInput(L"\x15");
+        DockResumeRequested.raise(*this, nullptr);
+    }
+    bool TermControl::_InterceptDockResumeText(std::wstring_view text)
+    {
+        if (!_dockResumeEnabled || !_dockResumeCommand.InterceptText(text)) return false;
+        _RequestDockResume();
+        return true;
+    }
+
+    bool TermControl::HandleDockResumePaste(const winrt::hstring& text)
+    {
+        if (!_dockResumeEnabled) return false;
+        if (_InterceptDockResumeText(text)) return true;
+        _dockResumeCommand.Text(text);
+        return false;
     }
 
     // Method Description:
@@ -1867,6 +1921,26 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                                        const ControlKeyStates modifiers,
                                        const bool keyDown)
     {
+        if (_dockResumeEnabled && keyDown && vkey != VK_RETURN) _dockResumeSwallowEnter = false;
+        if (_dockResumeEnabled && vkey == VK_RETURN)
+        {
+            if (_dockResumeSwallowEnter)
+            {
+                if (!keyDown) _dockResumeSwallowEnter = false;
+                return true;
+            }
+            if (keyDown)
+            {
+                const auto bits = ::Microsoft::Terminal::Core::ControlKeyStates{modifiers}.Value();
+                if (bits & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED | LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED | SHIFT_PRESSED)) _dockResumeCommand.Uncertain();
+                if (_dockResumeCommand.Submit())
+                {
+                    _dockResumeSwallowEnter = true;
+                    _RequestDockResume();
+                    return true;
+                }
+            }
+        }
         // Broadcast the key  to all listeners
         // only broadcast if there's an actual listener. Saves the overhead of some object creation.
         if (KeySent)
@@ -1892,6 +1966,17 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                                                         modifiers,
                                                         keyDown) :
                                  true;
+
+        if (_dockResumeEnabled && keyDown)
+        {
+            const auto bits = ::Microsoft::Terminal::Core::ControlKeyStates{modifiers}.Value();
+            const bool ctrl = (bits & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) != 0;
+            const bool alt = (bits & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) != 0;
+            if ((ctrl && (vkey == 'U' || vkey == 'C')) || vkey == VK_RETURN) _dockResumeCommand.Reset();
+            else if (vkey == VK_LEFT || vkey == VK_RIGHT || vkey == VK_UP || vkey == VK_DOWN || vkey == VK_HOME || vkey == VK_END || vkey == VK_PRIOR || vkey == VK_NEXT || vkey == VK_DELETE || vkey == VK_INSERT || vkey == VK_TAB || vkey == VK_ESCAPE || (vkey >= VK_F1 && vkey <= VK_F24)) _dockResumeCommand.Uncertain();
+            else if ((ctrl || alt) && vkey != VK_CONTROL && vkey != VK_LCONTROL && vkey != VK_RCONTROL && vkey != VK_MENU && vkey != VK_LMENU && vkey != VK_RMENU && vkey != VK_SHIFT && vkey != VK_LSHIFT && vkey != VK_RSHIFT) _dockResumeCommand.Uncertain();
+            else if (handled && vkey == VK_BACK) _dockResumeCommand.Character(8);
+        }
 
         if (vkey && keyDown && _automationPeer)
         {
@@ -3118,6 +3203,8 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     //   broadcast as well.
     void TermControl::_pasteTextWithBroadcast(const winrt::hstring& text)
     {
+        if (_InterceptDockResumeText(text)) return;
+        if (_dockResumeEnabled) _dockResumeCommand.Text(text);
         // only broadcast if there's an actual listener. Saves the overhead of some object creation.
         if (StringSent)
         {
@@ -4040,6 +4127,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     void TermControl::ResetPreviewColorScheme()
     {
         _core->ResetPreviewColorScheme();
+    }
+
+    void TermControl::SetAppearanceColorScheme(const Core::ICoreScheme& scheme)
+    {
+        if(_core->SetAppearanceColorScheme(scheme))
+            UpdateAppearance(_focused ? _core->FocusedAppearance() : _core->UnfocusedAppearance());
     }
 
     void TermControl::SetOverrideColorScheme(const Core::ICoreScheme& scheme)

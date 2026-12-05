@@ -1,8 +1,22 @@
 #include "pch.h"
 #include "DockStore.h"
+#include <AgentDockLog.h>
 #include <stdexcept>
 #include <filesystem>
 #include <json/json.h>
+
+namespace
+{
+    // 判断是否为尚未保存到 Codex 原生目录的临时会话。
+    // Args: session: 会话记录。clients: 对应的 Agent 登记。Returns: 是否只应保留在内存。
+    bool IsUnboundCodexSession(const agent_dock::Session& session, const std::vector<agent_dock::Client>& clients)
+    {
+        return session.nativeId.empty() && std::any_of(clients.begin(), clients.end(), [&](const auto& client) {
+            return client.kind == agent_dock::AgentKind::Codex && client.id == session.clientId &&
+                   client.workspaceId == session.workspaceId;
+        });
+    }
+}
 
 // 序列化当前登记并在同一目录原子替换状态文件。
 // Returns:
@@ -12,6 +26,7 @@
 //     wil::ResultException: 创建、写入、同步或替换失败。
 void agent_dock::DockStore::Save() const
 {
+    diagnostics::Log(diagnostics::Level::Debug, "store", "save-start", L"workspaces=" + std::to_wstring(_workspaces.size()) + L" agents=" + std::to_wstring(_clients.size()) + L" sessions=" + std::to_wstring(_sessions.size()));
     if (_statePath.empty())
     {
         throw std::invalid_argument("State path must not be empty");
@@ -39,6 +54,7 @@ void agent_dock::DockStore::Save() const
             fileId.push_back(digits[byte & 15]);
         }
         item["fileId"] = std::move(fileId);
+        if (workspace.pinned) item["pinned"] = true;
         snapshot["workspaces"].append(std::move(item));
     }
     for (const auto& client : _clients)
@@ -53,6 +69,7 @@ void agent_dock::DockStore::Save() const
     }
     for (const auto& session : _sessions)
     {
+        if (IsUnboundCodexSession(session, _clients)) continue;
         Json::Value item{ Json::objectValue };
         item["id"] = winrt::to_string(session.id);
         item["workspaceId"] = winrt::to_string(session.workspaceId);
@@ -61,6 +78,11 @@ void agent_dock::DockStore::Save() const
         item["nativeId"] = winrt::to_string(session.nativeId);
         item["state"] = static_cast<int>(session.state);
         item["archived"] = session.archived;
+        if (session.catalogHidden) item["catalogHidden"] = true;
+        if (session.createdAt) item["createdAt"] = Json::UInt64{session.createdAt};
+        if (session.updatedAt) item["updatedAt"] = Json::UInt64{session.updatedAt};
+        if (session.surface == SessionSurface::CodexChat) item["surface"] = "codexChat";
+        if (!session.memoryReceipt.empty()) item["memoryReceipt"] = session.memoryReceipt;
         snapshot["sessions"].append(std::move(item));
     }
     Json::StreamWriterBuilder writer;
@@ -112,6 +134,7 @@ void agent_dock::DockStore::Save() const
 // Raises: std::invalid_argument: 格式或关系无效；std::length_error: 文件过大；Windows API 错误。
 void agent_dock::DockStore::Load()
 {
+    diagnostics::Log(diagnostics::Level::Debug, "store", "load-start");
     if (_statePath.empty()) return;
     wil::unique_handle input{ CreateFileW(_statePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr) };
     if (!input)
@@ -161,6 +184,8 @@ void agent_dock::DockStore::Load()
     for (const auto& item : root["workspaces"])
     {
         Workspace workspace{ string(item, "id"), string(item, "name"), string(item, "path") };
+        require(!item.isMember("pinned") || item["pinned"].isBool());
+        workspace.pinned = item.get("pinned", false).asBool();
         unique(workspace.id);
         require(integer(item["volume"]) && item["volume"].isUInt64());
         const auto hex = string(item, "fileId");
@@ -177,7 +202,7 @@ void agent_dock::DockStore::Load()
     for (const auto& item : root["clients"])
     {
         require(item.isObject());
-        require(integer(item["kind"]) && item["kind"].isInt() && item["kind"].asInt() >= 0 && item["kind"].asInt() <= 4);
+        require(integer(item["kind"]) && item["kind"].isInt() && item["kind"].asInt() >= 0 && item["kind"].asInt() <= static_cast<int>(AgentKind::Antigravity));
         Client client{ string(item, "id"), string(item, "workspaceId"), string(item, "executable"), string(item, "distribution", false), static_cast<AgentKind>(item["kind"].asInt()) };
         unique(client.id);
         require(workspaceExists(client.workspaceId));
@@ -190,11 +215,35 @@ void agent_dock::DockStore::Load()
         require(item.isObject());
         require(integer(item["state"]) && item["state"].isInt() && item["state"].asInt() >= 0 && item["state"].asInt() <= 3 && item["archived"].isBool());
         Session session{ string(item, "id"), string(item, "workspaceId"), string(item, "clientId", false), string(item, "name"), string(item, "nativeId", false), static_cast<SessionState>(item["state"].asInt()), item["archived"].asBool() };
+        const auto created = item.get("createdAt", Json::UInt64{0});
+        require(created.isUInt64());
+        session.createdAt = created.asUInt64();
+        const auto updated = item.get("updatedAt", Json::UInt64{0});
+        require(updated.isUInt64());
+        session.updatedAt = updated.asUInt64();
+        const auto hidden = item.get("catalogHidden", false);
+        require(hidden.isBool() && (!hidden.asBool() || session.archived));
+        session.catalogHidden = hidden.asBool();
+        if (item.isMember("surface"))
+        {
+            require(item["surface"].isString() && item["surface"].asString() == "codexChat");
+            require(std::any_of(clients.begin(), clients.end(), [&](const auto& client) {
+                return client.id == session.clientId && client.workspaceId == session.workspaceId && client.kind == AgentKind::Codex;
+            }));
+            session.surface = SessionSurface::CodexChat;
+        }
+        if (item.isMember("memoryReceipt"))
+        {
+            require(session.surface == SessionSurface::CodexChat && !session.nativeId.empty() && item["memoryReceipt"].isString());
+            session.memoryReceipt = item["memoryReceipt"].asString();
+            require(IsChatMemoryReceipt(session.memoryReceipt));
+        }
         unique(session.id);
         require(workspaceExists(session.workspaceId));
         require(session.clientId.empty() || std::any_of(clients.begin(), clients.end(), [&](const auto& client) { return client.id == session.clientId && client.workspaceId == session.workspaceId; }));
         const auto active = session.state == SessionState::Starting || session.state == SessionState::Running;
         require(!session.archived || !active);
+        if (IsUnboundCodexSession(session, clients)) continue;
         if (active) session.state = SessionState::Exited;
         sessions.push_back(std::move(session));
     }

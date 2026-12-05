@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cwctype>
 #include <regex>
+#include <fstream>
 namespace agent_dock
 {
     // 解析客户端并以固定参数验证版本及已支持的终端入口，仅供后台调用。
@@ -126,7 +127,30 @@ namespace agent_dock
         default: return {false, {}, L"未知客户端类型"};
         }
         if (!request.distribution.empty()) return {false, {}, L"本地路径解析不支持 WSL 发行版"};
-        if (!request.explicitPath.empty()) return Check(Unquote(request.explicitPath));
+        // 官方 npm shim 只用于定位安装目录，带配置引号的启动参数直接交给原生程序。
+        // Args: resolved: 已验证入口。Returns: 原生目标或原入口。Raises: 文件系统或内存错误。
+        const auto nativeCodex = [&](ResolveResult resolved) {
+            if (!resolved.found || request.kind != AgentKind::Codex) return resolved;
+            const std::filesystem::path shim{resolved.executable};
+            auto extension = shim.extension().wstring();
+            std::transform(extension.begin(), extension.end(), extension.begin(), [](wchar_t c) { return static_cast<wchar_t>(std::towlower(c)); });
+            if (extension != L".cmd" && extension != L".bat") return resolved;
+            std::ifstream input{shim, std::ios::binary};
+            std::string content(65536, '\0');
+            input.read(content.data(), static_cast<std::streamsize>(content.size()));
+            content.resize(static_cast<size_t>(input.gcount()));
+            if (content.find("@openai\\codex\\bin\\codex.js") == std::string::npos &&
+                content.find("@openai/codex/bin/codex.js") == std::string::npos) return resolved;
+            const auto package = shim.parent_path() / L"node_modules/@openai/codex";
+            for (const auto& vendor : {package / L"node_modules/@openai/codex-win32-x64/vendor", shim.parent_path() / L"node_modules/@openai/codex-win32-x64/vendor", package / L"vendor"})
+                for (const auto* binary : {L"x86_64-pc-windows-msvc/bin/codex.exe", L"x86_64-pc-windows-msvc/codex/codex.exe"})
+                {
+                    auto native = Check(vendor / binary);
+                    if (native.found) return native;
+                }
+            return resolved;
+        };
+        if (!request.explicitPath.empty()) return nativeCodex(Check(Unquote(request.explicitPath)));
         size_t start = 0;
         while (start < pathEnvironment.size())
         {
@@ -137,7 +161,7 @@ namespace agent_dock
                 for (const auto extension : {L".exe", L".cmd", L".bat"})
                 {
                     auto result = Check(directory / (std::wstring{command} + extension));
-                    if (result.found) return result;
+                    if (result.found) return nativeCodex(std::move(result));
                 }
             }
             if (end == std::wstring::npos) break;

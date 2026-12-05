@@ -1,13 +1,287 @@
 #include "precomp.h"
+#include "DockLegacyTestLaunch.h"
 #include <tuple>
 #include "../TerminalApp/DockAgentBroker.h"
+#include "../TerminalApp/DockCodexChatMemory.h"
 #include "../TerminalApp/DockAgentLaunch.h"
+#include "../TerminalApp/DockClientProbe.h"
+#include "../TerminalApp/DockCliRuntime.h"
 #include <filesystem>
 #include <fstream>
+#include <future>
 using namespace WEX::TestExecution;
 class DockAgentBrokerTests
 {
     TEST_CLASS(DockAgentBrokerTests);
+    TEST_METHOD(ChatMemoryReadsOnlyItsBoundProject)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto data = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(data);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(data); });
+        const auto service = std::filesystem::current_path() / L"src/agent-dock/memory-service/target/release";
+        auto host = std::make_shared<DockMemoryHost>();
+        VERIFY_IS_TRUE(host->Start(service.wstring(), data.wstring()).ok());
+        const auto write = [&](const std::string& project, const char* content) {
+            auto binding = host->Bind(project, MemoryActor::User);
+            VERIFY_IS_TRUE(binding.result.ok());
+            const auto release = wil::scope_exit([&] { host->Release(binding.channel); });
+            Json::Value request;
+            request["id"] = project;
+            request["method"] = "memory.write";
+            request["params"]["scope"] = "project";
+            request["params"]["name"] = "MEMORY.md";
+            request["params"]["expected"] = 0;
+            request["params"]["content"] = content;
+            VERIFY_IS_TRUE(host->Call(binding.channel, request).response.isMember("result"));
+        };
+        write("chat-project-a", "CHAT_ISOLATION_A");
+        write("chat-project-b", "CHAT_ISOLATION_B");
+        DockCodexChatMemory first{ host, "chat-project-a", {}, [] { return true; }, {} };
+        DockCodexChatMemory second{ host, "chat-project-b", {}, [] { return true; }, {} };
+        Json::Value request;
+        request["id"] = 1;
+        request["method"] = "readMemory";
+        auto readFirst = std::async(std::launch::async, [&] { return first.Reply(nullptr, request); });
+        auto readSecond = std::async(std::launch::async, [&] { return second.Reply(nullptr, request); });
+        const auto firstReply = readFirst.get();
+        const auto secondReply = readSecond.get();
+        VERIFY_IS_FALSE(firstReply.isMember("error"));
+        VERIFY_IS_FALSE(secondReply.isMember("error"));
+        VERIFY_IS_TRUE(firstReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_A") != std::string::npos);
+        VERIFY_IS_TRUE(firstReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_B") == std::string::npos);
+        VERIFY_IS_TRUE(secondReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_B") != std::string::npos);
+        VERIFY_IS_TRUE(secondReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_A") == std::string::npos);
+
+        wchar_t runtimeValue[32768]{};
+        const auto runtimeLength = GetEnvironmentVariableW(L"AGENT_DOCK_CLI_TEST_RUNTIME", runtimeValue, ARRAYSIZE(runtimeValue));
+        if (!runtimeLength || runtimeLength >= ARRAYSIZE(runtimeValue)) return;
+        const std::filesystem::path runtime{ runtimeValue };
+        const auto fixture = std::filesystem::current_path() / L"src/agent-dock/cli-runtime/tests/fixtures/chat-memory-app-server.mjs";
+        const auto readThroughCodex = [&](const char* project) {
+            const auto working = data / winrt::to_hstring(project).c_str();
+            std::filesystem::create_directories(working);
+            DockCodexChatMemory memory{ host, project, runtime / L"agent-dock-mcp.exe", [] { return true; }, {} };
+            CliProcessRequest process{ (runtime / L"runtime/node/node.exe").wstring(), fixture.wstring(), working.wstring(), {}, 30000 };
+            std::promise<std::string> reply;
+            auto queued = reply.get_future();
+            process.nextInput = [&]() -> std::optional<std::string> {
+                if (!queued.valid()) return std::nullopt;
+                if (queued.wait_for(std::chrono::milliseconds{ 0 }) != std::future_status::ready) return std::string{};
+                return queued.get();
+            };
+            Json::Value toolResult;
+            process.onOutput = [&](HANDLE driver, std::string_view frame) {
+                Json::Reader reader;
+                Json::Value message;
+                if (!reader.parse(std::string{ frame }, message)) throw std::runtime_error("Invalid Chat fixture frame");
+                if (message["event"] == "hostRequest")
+                {
+                    Json::Value response;
+                    response["params"] = memory.Reply(driver, message["payload"]);
+                    Json::StreamWriterBuilder writer;
+                    writer["indentation"] = "";
+                    reply.set_value(Json::writeString(writer, response) + '\n');
+                }
+                else
+                {
+                    toolResult = std::move(message);
+                }
+            };
+            const auto result = RunCliProcess(process, {});
+            if (!result.started || result.timedOut || result.error || result.exitCode || !toolResult["result"].isObject())
+                throw std::runtime_error("Codex memory tool failed: " + toolResult["error"].asString());
+            return toolResult.toStyledString();
+        };
+        auto toolFirst = std::async(std::launch::async, [&] { return readThroughCodex("chat-project-a"); });
+        auto toolSecond = std::async(std::launch::async, [&] { return readThroughCodex("chat-project-b"); });
+        const auto firstToolResult = toolFirst.get();
+        const auto secondToolResult = toolSecond.get();
+        VERIFY_IS_TRUE(firstToolResult.find("CHAT_ISOLATION_A") != std::string::npos);
+        VERIFY_IS_TRUE(firstToolResult.find("CHAT_ISOLATION_B") == std::string::npos);
+        VERIFY_IS_TRUE(secondToolResult.find("CHAT_ISOLATION_B") != std::string::npos);
+        VERIFY_IS_TRUE(secondToolResult.find("CHAT_ISOLATION_A") == std::string::npos);
+    }
+    TEST_METHOD(ChatMemoryDisabledAvoidsOpeningAndRejectsInvalidReceipt)
+    {
+        using namespace agent_dock;
+        std::wstring thread;
+        DockCodexChatMemory memory{ {}, "workspace", {}, [] { return false; },
+                                    [&](const auto& id, const auto&) { thread = id; } };
+        Json::Value request;
+        request["id"] = 2;
+        request["method"] = "readMemory";
+        const auto read = memory.Reply(nullptr, request);
+        VERIFY_IS_FALSE(read["result"]["enabled"].asBool());
+        VERIFY_IS_FALSE(read.isMember("error"));
+        request["method"] = "saveMemory";
+        request["params"]["threadId"] = "thread";
+        request["params"]["fingerprint"] = "invalid";
+        VERIFY_IS_TRUE(memory.Reply(nullptr, request).isMember("error"));
+        VERIFY_IS_TRUE(thread.empty());
+        request["params"]["fingerprint"] = "disabled";
+        VERIFY_IS_FALSE(memory.Reply(nullptr, request).isMember("error"));
+        VERIFY_IS_TRUE(thread == L"thread");
+    }
+    TEST_METHOD(ChatBindingRejectsUnrelatedProcessBeforeOpeningMemory)
+    {
+        using namespace agent_dock;
+        DockAgentBroker broker;
+        const auto rejected = broker.StartForChild({}, "workspace", GetCurrentProcess(), GetCurrentProcessId());
+        VERIFY_IS_FALSE(rejected.ok());
+        VERIFY_IS_TRUE(rejected.error == HistoryHostError::Unauthorized);
+        VERIFY_IS_TRUE(broker.PipeName().empty());
+    }
+    TEST_METHOD(ScriptUnpreparedCancellationReclaimsOnlyEmptyOwnedDirectory)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directory(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const OperationContext operation{L"op", {L"w", L"a", L"s"}, 42};
+        auto launch = DockAgentLaunch::AllocateForScript(root / L"private", root / L"cursor.json", operation, {L"i", 3});
+        launch->Stop(); launch->Stop(); launch.reset();
+        VERIFY_IS_FALSE(std::filesystem::exists(root / L"private"));
+        auto abandoned = DockAgentLaunch::AllocateForScript(root / L"private", root / L"cursor.json", operation, {L"i", 4});
+        abandoned.reset();
+        VERIFY_IS_FALSE(std::filesystem::exists(root / L"private"));
+    }
+    TEST_METHOD(ScriptAllocationOwnsEndpointsNotManifestResources)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directory(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const OperationContext operation{L"op", {L"w", L"a", L"s"}, 42};
+        auto launch = DockAgentLaunch::AllocateForScript(root / L"private", root / L"cache/cursor.json", operation, {L"i", 3});
+        VERIFY_IS_TRUE(std::filesystem::is_empty(root / L"private"));
+        VERIFY_IS_TRUE(launch->commandline.empty());
+        const auto host = launch->ScriptHostIntegration();
+        VERIFY_ARE_EQUAL(GetCurrentProcessId(), host.hostPid);
+        VERIFY_IS_TRUE(host.eventPipe.starts_with(LR"(\\.\pipe\agent-dock-)"));
+        VERIFY_IS_TRUE(host.memoryPipe != host.eventPipe);
+        DWORD needed{}; GetFileSecurityW((root / L"private").c_str(), DACL_SECURITY_INFORMATION, nullptr, 0, &needed);
+        std::vector<BYTE> descriptor(needed);
+        VERIFY_IS_TRUE(GetFileSecurityW((root / L"private").c_str(), DACL_SECURITY_INFORMATION, descriptor.data(), needed, &needed));
+        SECURITY_DESCRIPTOR_CONTROL control{}; DWORD revision{};
+        VERIFY_IS_TRUE(GetSecurityDescriptorControl(descriptor.data(), &control, &revision));
+        VERIFY_IS_TRUE((control & SE_DACL_PROTECTED) != 0);
+        { std::ofstream sentinel{root / L"private/sentinel"}; sentinel << "keep"; }
+        launch->Stop(); launch->Stop(); launch.reset();
+        VERIFY_IS_TRUE(std::filesystem::exists(root / L"private/sentinel"));
+        bool rejected{};
+        try { DockAgentLaunch::AllocateForScript(root / L"private", root / L"cache/cursor.json", operation, {L"i", 3}); }
+        catch (...) { rejected = true; }
+        VERIFY_IS_TRUE(rejected && std::filesystem::exists(root / L"private/sentinel"));
+    }
+    TEST_METHOD(ScriptPlanRejectsForeignGenerationAndPreservesExpectedIdentity)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directory(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const OperationContext operation{L"op", {L"w", L"a", L"s"}, 42};
+        auto launch = DockAgentLaunch::AllocateForScript(root / L"private", root / L"cursor.json", operation, {L"i", 3});
+        ConsumedPlan plan; plan.ok = true; plan.operation = operation; plan.instance = {L"i", 4};
+        plan.launchPlanId = L"plan"; plan.planPath = (root / L"private/launch-plan.json").wstring();
+        plan.version = L"verified-version"; plan.expectedNativeSessionId = L"expected"; plan.nativeIdentityOrigin = L"generated";
+        bool rejected{}; try { launch->ApplyScriptPlan(plan); } catch (...) { rejected = true; }
+        VERIFY_IS_TRUE(rejected);
+        plan.instance.generation = 3; launch->ApplyScriptPlan(plan);
+        VERIFY_IS_TRUE(launch->nativeSessionId == L"expected" && launch->clientVersion == L"verified-version");
+        VERIFY_IS_TRUE(launch->_cursorFile == root / L"cursor.json");
+        Client client; client.id = L"a"; client.kind = AgentKind::ClaudeCode;
+        launch->ConfigureCapture(client, {L"w", L"workspace", root.wstring()}, L"s", L"pane");
+        VERIFY_IS_TRUE(launch->_capture != nullptr);
+        launch->Stop();
+    }
+    // 验证生产进程适配器与真实 Codex 只读探测、计划准备和所有权清理的契约。
+    // Args: 显式 SMOKE_SHIM/RUNTIME 环境变量。Returns: 跨层断言。Raises: 文件或测试错误。
+    TEST_METHOD(LocalCodexScriptRuntimeContract)
+    {
+        using namespace agent_dock;
+        wchar_t shim[32768]{}, application[32768]{};
+        if (!GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_SMOKE_SHIM", shim, ARRAYSIZE(shim)) ||
+            !GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_SMOKE_RUNTIME", application, ARRAYSIZE(application)))
+        { WEX::Logging::Log::Result(WEX::Logging::TestResults::Skipped, L"需要显式启用本机 Codex 脚本契约验证"); return; }
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root / L"project");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        { std::ofstream sentinel{root / L"project/sentinel"}; sentinel << "preserved"; }
+        const auto inlineScheduler = [](std::function<void()> work) { work(); };
+        DockCliRuntime runtime{application, inlineScheduler, inlineScheduler};
+        ProbeReply probe; bool probed{};
+        runtime.Probe({AgentKind::Codex, shim}, {}, [&](ProbeReply value) { probe = std::move(value); probed = true; });
+        VERIFY_IS_TRUE(probed && probe.ok);
+        VERIFY_IS_TRUE(probe.version == L"0.157.1");
+        VERIFY_IS_TRUE(probe.configuredPath == shim);
+        VERIFY_IS_TRUE(std::filesystem::path{probe.resolvedExecutable}.extension() == L".exe");
+        VERIFY_IS_TRUE(probe.capabilities.newSession && probe.capabilities.resumeExact && probe.capabilities.listSessions);
+        PrepareRequest request;
+        request.client = {AgentKind::Codex, shim};
+        request.operation = {L"contract-operation", {L"contract-workspace", L"contract-agent", L"contract-session"}};
+        request.instance = {L"contract-instance", 1};
+        request.projectPath = (root / L"project").wstring();
+        request.privateResourceDirectory = (root / L"owned").wstring();
+        request.mode = PrepareMode::New;
+        request.hostIntegration = CliHostIntegration{GetCurrentProcessId(), LR"(\\.\pipe\agent-dock-event-fixture)", {}};
+        PrepareReply reply; bool prepared{};
+        runtime.Prepare(request, {}, [&](PrepareReply value) { reply = std::move(value); prepared = true; });
+        if (reply.error) WEX::Logging::Log::Comment((reply.error->code + L": " + reply.error->message).c_str());
+        VERIFY_IS_TRUE(prepared && reply.ok && reply.launchPlanId.has_value());
+        VERIFY_IS_TRUE(reply.operationId == request.operation.operationId);
+        VERIFY_IS_TRUE(reply.session.appSessionId == request.operation.target.appSessionId);
+        VERIFY_IS_TRUE(reply.instance.id == request.instance.id && reply.instance.generation == 1);
+        Json::Value plan, manifest;
+        { std::ifstream input{root / L"owned/launch-plan.json"}; VERIFY_IS_TRUE(input.good()); input >> plan; }
+        { std::ifstream input{root / L"owned/owned-resources.json"}; VERIFY_IS_TRUE(input.good()); input >> manifest; }
+        VERIFY_IS_TRUE(plan["launchPlanId"] == winrt::to_string(*reply.launchPlanId));
+        VERIFY_IS_TRUE(plan["mode"] == "new");
+        VERIFY_IS_TRUE(plan["scope"]["workspaceId"] == "contract-workspace");
+        VERIFY_IS_TRUE(manifest["owner"]["client"]["configuredPath"] == winrt::to_string(shim));
+        VERIFY_IS_TRUE(plan["resolvedExecutable"] == winrt::to_string(probe.resolvedExecutable));
+        VERIFY_ARE_EQUAL(Json::ArrayIndex{1}, plan["allowedEnvironmentChanges"].size());
+        VERIFY_IS_TRUE(plan["allowedEnvironmentChanges"]["AGENT_DOCK_EVENT_PIPE"] == winrt::to_string(request.hostIntegration->eventPipe));
+        runtime.DiscardPlan(*reply.launchPlanId);
+        VERIFY_IS_FALSE(std::filesystem::exists(root / L"owned"));
+        VERIFY_IS_TRUE(std::filesystem::exists(root / L"project/sentinel"));
+    }
+    // 显式启用的本机启动准备验证，不连接模型、不运行交互会话、不修改用户配置。
+    // Args: AGENT_DOCK_CODEX_SMOKE_SHIM/RUNTIME: 本机 npm 入口与完整运行目录。
+    // Returns: 验证原始批处理失败及原生目标启动准备成功。Raises: 测试或文件错误。
+    TEST_METHOD(LocalCodexNpmLaunchPreparation)
+    {
+        using namespace agent_dock;
+        wchar_t shim[32768]{}, application[32768]{};
+        if (!GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_SMOKE_SHIM", shim, ARRAYSIZE(shim)) ||
+            !GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_SMOKE_RUNTIME", application, ARRAYSIZE(application)))
+        { WEX::Logging::Log::Result(WEX::Logging::TestResults::Skipped, L"需要显式启用本机 Codex 启动准备验证"); return; }
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        Workspace workspace{L"project", L"项目", root.wstring()};
+        Client client{L"codex", workspace.id, shim, {}, AgentKind::Codex};
+        bool batchRejected = false;
+        try { auto original = DockLegacyTestLaunch::Prepare(client, workspace, application, root / L"batch"); }
+        catch (const std::invalid_argument& error) { batchRejected = std::string{error.what()} == "Batch arguments require native executable"; }
+        VERIFY_IS_TRUE(batchRejected);
+        const auto probe = DockClientProbe{}.Probe({AgentKind::Codex, shim, {}}, {});
+        VERIFY_IS_TRUE(probe.available);
+        VERIFY_IS_TRUE(std::filesystem::path{probe.executable}.extension() == L".exe");
+        client.executable = probe.executable;
+        const auto launch = DockLegacyTestLaunch::Prepare(client, workspace, application, root / L"native");
+        VERIFY_IS_TRUE(launch != nullptr);
+        VERIFY_IS_TRUE(launch->launch.executable == probe.executable);
+        VERIFY_IS_FALSE(launch->commandline.empty());
+        VERIFY_IS_TRUE(std::filesystem::exists(root / L"native/launch.ps1"));
+    }
     // 使用真实 HistoryHost 注入一次提交前 Busy，验证来源 cursor 与 UI 名称。
     // Args: transient: 是否制造第一次提交 Busy。Returns: 断言结果。Raises: 测试断言或文件系统错误。
     static void CaptureDeliveryFixture(bool transient,bool deleteMidBatch=false,bool releaseBusy=false,bool stopAfterCapture=false)
@@ -97,7 +371,7 @@ class DockAgentBrokerTests
         const auto directory=std::filesystem::temp_directory_path()/(L"source-labels-"+std::to_wstring(GetTickCount64()));std::filesystem::create_directories(directory/L"history");auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(directory);});
         auto history=std::make_shared<DockHistoryHost>();VERIFY_IS_TRUE(history->Start((source/L"src/agent-dock/history-service/target/release/history-service.exe").wstring(),(directory/L"history").wstring()).ok());auto seq=std::make_shared<std::atomic<uint64_t>>(0);
         auto exchange=[history,seq](const std::string& method,Json::Value params){Json::Value request;request["request_id"]=std::to_string(++*seq);request["method"]=method;request["params"]=std::move(params);return history->Request(request);};
-        Workspace workspace{L"w",L"Friendly project",directory.wstring()};Client client{L"c",workspace.id,(directory/L"claude.exe").wstring(),L"fixture",AgentKind::ClaudeCode};auto runtime=DockAgentLaunch::Prepare(client,workspace,directory,directory/L"launch");runtime->ConfigureCapture(client,workspace,L"s",L"p",{},{},{},exchange,L"Friendly session");
+        Workspace workspace{L"w",L"Friendly project",directory.wstring()};Client client{L"c",workspace.id,(directory/L"claude.exe").wstring(),L"fixture",AgentKind::ClaudeCode};auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory,directory/L"launch");runtime->ConfigureCapture(client,workspace,L"s",L"p",{},{},{},exchange,L"Friendly session");
         const auto native=winrt::to_string(runtime->nativeSessionId);const auto path=directory/(runtime->nativeSessionId+L".jsonl");{std::ofstream file{path};}
         Json::Value frame;frame["protocol"]="agent-dock-claude-hook-v2";frame["event_id"]="opening";frame["event"]["hook_event_name"]="SessionStart";frame["event"]["session_id"]=native;frame["event"]["cwd"]=winrt::to_string(workspace.path);frame["event"]["transcript_path"]=winrt::to_string(path.wstring());runtime->_capture->Receive(frame,GetCurrentProcessId());
         Json::Value rows;{std::ifstream file{source/L"src/agent-dock/adapters/claude-code/fixtures/transcript-messages.json"};file>>rows;}rows[0]["sessionId"]=native;rows[0]["cwd"]=winrt::to_string(workspace.path);Json::StreamWriterBuilder writer;writer["indentation"]="";{std::ofstream file{path,std::ios::app};file<<Json::writeString(writer,rows[0])<<'\n';}
@@ -115,10 +389,10 @@ class DockAgentBrokerTests
         using namespace agent_dock;
         auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/history-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
         const auto directory=std::filesystem::temp_directory_path()/(L"source-root-fence-"+std::to_wstring(GetTickCount64()));std::filesystem::create_directory(directory);auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(directory);});
-        const auto quit=directory/L"quit.txt",script=directory/L"root.ps1";DockAgentLaunch::Write(script,"param([string]$EndpointFile,[string]$OutputFile)\r\nwhile(!(Test-Path -LiteralPath $EndpointFile)){Start-Sleep -Milliseconds 25}\r\nexit 0\r\n");
+        const auto quit=directory/L"quit.txt",script=directory/L"root.ps1";DockLegacyTestLaunch::Write(script,"param([string]$EndpointFile,[string]$OutputFile)\r\nwhile(!(Test-Path -LiteralPath $EndpointFile)){Start-Sleep -Milliseconds 25}\r\nexit 0\r\n");
         auto root=Launch(script,quit,directory/L"unused",false);VERIFY_IS_TRUE(static_cast<bool>(root));
         unsigned writes{},releases{};auto history=[&](const std::string& method,Json::Value params){Json::Value result;
-            if(method=="capture_session"){DockAgentLaunch::Write(quit,"quit");VERIFY_ARE_EQUAL(DWORD{WAIT_OBJECT_0},WaitForSingleObject(root.get(),5000));result["result"]["ticket"]="original";}
+            if(method=="capture_session"){DockLegacyTestLaunch::Write(quit,"quit");VERIFY_ARE_EQUAL(DWORD{WAIT_OBJECT_0},WaitForSingleObject(root.get(),5000));result["result"]["ticket"]="original";}
             if(method=="ingest_captured"){++writes;result["result"]["outcome"]="Saved";result["result"]["source_ref"]["message_row_id"]=Json::Int64{1};}
             if(method=="release_capture"){VERIFY_IS_TRUE(params["ticket"]=="original");if(++releases==1)return HistoryHostResult{HistoryHostError::Busy,{},L"busy"};result["result"]["released"]=true;}
             return HistoryHostResult{HistoryHostError::None,result,{}};};
@@ -192,6 +466,7 @@ class DockAgentBrokerTests
         std::filesystem::create_directory(directory / L"memory");
         WEX::Logging::Log::Comment((L"Claude isolated raw logs: "+directory.wstring()).c_str());
         std::filesystem::copy(source / L"src/agent-dock/adapters/claude-code", directory / L"app/adapters/claude-code", std::filesystem::copy_options::recursive);
+        std::filesystem::copy(source / L"src/agent-dock/adapters/common", directory / L"app/adapters/common", std::filesystem::copy_options::recursive);
         const auto cli=directory/L"app/claude.exe";std::filesystem::copy_file(installedCli,cli);
         auto host = std::make_shared<agent_dock::DockMemoryHost>();
         VERIFY_IS_TRUE(host->Start((source / L"src/agent-dock/memory-service/target/release").wstring(), (directory / L"memory").wstring()).ok());
@@ -217,8 +492,8 @@ class DockAgentBrokerTests
         VERIFY_IS_TRUE(SearchPathW(nullptr,L"node.exe",nullptr,ARRAYSIZE(node),node,nullptr) > 0);
         const auto portFile = directory / L"port.txt", seenFile = directory / L"seen.json";
         const auto mockScript = directory / L"mock.ps1";
-        agent_dock::DockAgentLaunch::Write(mockScript, winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\n& " + agent_dock::DockAgentLaunch::Ps(node) + L" " +
-            agent_dock::DockAgentLaunch::Ps((source / L"src/cascadia/ut_app/DockClaudeMockProvider.cjs").wstring()) + L" " + agent_dock::DockAgentLaunch::Ps(portFile.wstring()) + L" " + agent_dock::DockAgentLaunch::Ps(seenFile.wstring())));
+        agent_dock::DockLegacyTestLaunch::Write(mockScript, winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\n& " + agent_dock::DockLegacyTestLaunch::Ps(node) + L" " +
+            agent_dock::DockLegacyTestLaunch::Ps((source / L"src/cascadia/ut_app/DockClaudeMockProvider.cjs").wstring()) + L" " + agent_dock::DockLegacyTestLaunch::Ps(portFile.wstring()) + L" " + agent_dock::DockLegacyTestLaunch::Ps(seenFile.wstring())));
         auto provider = Launch(mockScript, portFile, seenFile, false);
         VERIFY_IS_TRUE(static_cast<bool>(provider));
         for (unsigned retry=0; retry<200 && !std::filesystem::exists(portFile); ++retry) Sleep(25);
@@ -230,12 +505,12 @@ class DockAgentBrokerTests
             VERIFY_IS_TRUE(host->Call(user,toggle).response.isMember("result"));
             agent_dock::Workspace workspace{L"native-opening-project",L"fixture",directory.wstring()};
             agent_dock::Client client{L"c",workspace.id,cli.wstring(),L"",agent_dock::AgentKind::ClaudeCode};
-            auto runtime = agent_dock::DockAgentLaunch::Prepare(client,workspace,directory/L"app",directory/(enabled?L"on":L"off"));
+            auto runtime = agent_dock::DockLegacyTestLaunch::Prepare(client,workspace,directory/L"app",directory/(enabled?L"on":L"off"));
             runtime->ConfigureCapture(client,workspace,enabled?L"on-session":L"off-session",L"pane",{},{},[](const std::string& status){WEX::Logging::Log::Comment(winrt::to_hstring(status).c_str());},exchange);
             const auto privatePlugin = std::filesystem::path{runtime->launch.args[3]};
             const auto endpoint=directory/(enabled?L"on.pipe":L"off.pipe"), output=directory/(enabled?L"on.txt":L"off.txt");
             const auto script=directory/(enabled?L"on.ps1":L"off.ps1");
-            const auto ps=agent_dock::DockAgentLaunch::Ps;
+            const auto ps=agent_dock::DockLegacyTestLaunch::Ps;
             std::wstring body=L"param([string]$EndpointFile,[string]$OutputFile)\r\n$ErrorActionPreference='Stop'\r\ntrap { [IO.File]::WriteAllText($OutputFile+'.root-error',($_ | Out-String)); exit 1 }\r\n";
             body+=L"while (!(Test-Path -LiteralPath $EndpointFile)) { Start-Sleep -Milliseconds 25 }\r\n";
             body+=L"Get-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n";
@@ -253,7 +528,7 @@ class DockAgentBrokerTests
             body+=L"$p=New-Object System.Diagnostics.ProcessStartInfo\r\n$p.UseShellExecute=$false\r\n$p.RedirectStandardOutput=$true\r\n$p.RedirectStandardError=$true\r\n$p.CreateNoWindow=$true\r\n";
             body+=L"$p.FileName="+ps(cli.wstring())+L"\r\n$p.Arguments="+ps(arguments)+L"\r\n$p.WorkingDirectory="+ps(directory.wstring())+L"\r\n";
             body+=L"$child=[Diagnostics.Process]::Start($p)\r\n[IO.File]::WriteAllText($OutputFile,$child.StandardOutput.ReadToEnd())\r\n[IO.File]::WriteAllText($OutputFile+'.err',$child.StandardError.ReadToEnd())\r\n$child.WaitForExit()\r\nif($fixtureSourceHash -ne (Get-FixtureHash "+ps(installedCli.wstring())+L")){throw 'Installed CLI source changed'}\r\nexit $child.ExitCode\r\n";
-            agent_dock::DockAgentLaunch::Write(script,winrt::to_string(body));
+            agent_dock::DockLegacyTestLaunch::Write(script,winrt::to_string(body));
             auto root=Launch(script,endpoint,output,false); VERIFY_IS_TRUE(static_cast<bool>(root));
             runtime->StartBroker(host,"native-opening-project",root.get());
             {std::ofstream file{endpoint};file<<winrt::to_string(runtime->_capturePipe);}
@@ -283,15 +558,21 @@ class DockAgentBrokerTests
         using namespace agent_dock;
         auto source=std::filesystem::current_path();while(!std::filesystem::exists(source/L"src/agent-dock/memory-service/Cargo.toml")&&source!=source.parent_path())source=source.parent_path();
         wchar_t roaming[32768]{},node[32768]{};VERIFY_IS_TRUE(GetEnvironmentVariableW(L"APPDATA",roaming,ARRAYSIZE(roaming))>0);VERIFY_IS_TRUE(SearchPathW(nullptr,L"node.exe",nullptr,ARRAYSIZE(node),node,nullptr)>0);
-        const auto installedCli=std::filesystem::path{roaming}/L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
+        wchar_t fixtureCli[32768]{};
+        const auto fixtureLength = GetEnvironmentVariableW(L"AGENT_DOCK_CODEX_FIXTURE_EXE", fixtureCli, ARRAYSIZE(fixtureCli));
+        const auto installedCli = fixtureLength && fixtureLength < ARRAYSIZE(fixtureCli) ?
+            std::filesystem::path{ fixtureCli } :
+            std::filesystem::path{ roaming } / L"npm/node_modules/@openai/codex/node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe";
         VERIFY_IS_TRUE(std::filesystem::is_regular_file(installedCli));
         const auto directory=std::filesystem::temp_directory_path()/(L"codex-native-conpty-"+std::to_wstring(GetTickCount64()));
         for(const auto* part:{L"app/adapters",L"memory",L"history",L"workspace"})std::filesystem::create_directories(directory/part);
         const auto cli=directory/L"app/codex.exe";std::filesystem::copy_file(installedCli,cli);
         std::filesystem::copy(source/L"src/agent-dock/adapters/codex",directory/L"app/adapters/codex",std::filesystem::copy_options::recursive);
+        std::filesystem::copy(source/L"src/agent-dock/adapters/common",directory/L"app/adapters/common",std::filesystem::copy_options::recursive);
         const auto tracedHook=directory/L"app/adapters/codex/hook-mcp.mjs";std::string hookCode;{std::ifstream file{tracedHook};hookCode.assign(std::istreambuf_iterator<char>{file},{});}
-        const std::string forwardNeedle="async function forward(event){";const auto forwardAt=hookCode.find(forwardNeedle);VERIFY_IS_TRUE(forwardAt!=std::string::npos);
-        hookCode.insert(forwardAt+forwardNeedle.size(),"await import('node:fs/promises').then(fs=>fs.appendFile(new URL('./fixture-native-hooks.jsonl',import.meta.url),JSON.stringify(event)+'\\n')); ");DockAgentLaunch::Write(tracedHook,hookCode);
+        std::filesystem::copy(source/L"src/agent-dock/cli-runtime", directory/L"app/cli-runtime", std::filesystem::copy_options::recursive);
+        const std::string forwardNeedle="async function forward(event,requestId){";const auto forwardAt=hookCode.find(forwardNeedle);VERIFY_IS_TRUE(forwardAt!=std::string::npos);
+        hookCode.insert(forwardAt+forwardNeedle.size(),"await import('node:fs/promises').then(fs=>fs.appendFile(new URL('./fixture-native-hooks.jsonl',import.meta.url),JSON.stringify(event)+'\\n')); ");DockLegacyTestLaunch::Write(tracedHook,hookCode);
 
         std::filesystem::copy_file(source/L"src/agent-dock/mcp-bridge/target/release/agent-dock-mcp.exe",directory/L"app/agent-dock-mcp.exe");
         auto memory=std::make_shared<DockMemoryHost>();auto history=std::make_shared<DockHistoryHost>();
@@ -312,15 +593,15 @@ class DockAgentBrokerTests
         if(busyRetries)WEX::Logging::Log::Comment((L"Memory toggle waited for original cleanup: "+std::to_wstring(busyRetries)).c_str());
         if(!toggled.response.isMember("result"))WEX::Logging::Log::Comment(winrt::to_hstring(Json::writeString(Json::StreamWriterBuilder{},toggled.response)).c_str());
         VERIFY_IS_TRUE(toggled.response.isMember("result"));
-        auto runtime=DockAgentLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
+        auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
         const auto endpoint=directory/(phase+L"-endpoint.txt"),output=directory/(phase+L"-result.json"),nativeReady=directory/(phase+L"-native.txt"),capturedReady=directory/(phase+L"-captured.txt");
         runtime->ConfigureCapture(client,workspace,session,pane,
-            [capturedReady](const CapturedEvent& event){if(event.historyEvent["role"]=="assistant")DockAgentLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());},
-            [nativeReady](const std::string& id){DockAgentLaunch::Write(nativeReady,id);},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockAgentLaunch::Write(statusPath,status);},exchange);
+            [capturedReady](const CapturedEvent& event){if(event.historyEvent["role"]=="assistant")DockLegacyTestLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());},
+            [nativeReady](const std::string& id){DockLegacyTestLaunch::Write(nativeReady,id);},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockLegacyTestLaunch::Write(statusPath,status);},exchange);
         Json::Value config;config["executable"]=winrt::to_string(cli.wstring());config["installedSource"]=winrt::to_string(installedCli.wstring());config["cwd"]=winrt::to_string(workspace.path);config["home"]=winrt::to_string((directory/L"home").wstring());config["endpointFile"]=winrt::to_string(endpoint.wstring());config["nativeReadyFile"]=winrt::to_string(nativeReady.wstring());config["capturedReadyFile"]=winrt::to_string(capturedReady.wstring());config["resultFile"]=winrt::to_string(output.wstring());config["provisionTrust"]=provision;config["prompt"]="SYNTHETIC_CONPTY_"+winrt::to_string(phase);config["args"]=Json::Value{Json::arrayValue};for(const auto& arg:runtime->launch.args)config["args"].append(winrt::to_string(arg));
-        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockAgentLaunch::Write(configPath,Json::writeString(writer,config));
-        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockAgentLaunch::Ps;
-        DockAgentLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockCodexConptyWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
+        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockLegacyTestLaunch::Write(configPath,Json::writeString(writer,config));
+        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockLegacyTestLaunch::Ps;
+        DockLegacyTestLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockCodexConptyWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
         auto root=Launch(script,endpoint,output,false);VERIFY_IS_TRUE(static_cast<bool>(root));runtime->StartBroker(memory,"conpty-workspace",root.get());{std::ofstream file{endpoint};file<<winrt::to_string(runtime->_capturePipe);}
         const auto until=GetTickCount64()+120000;
         while(WaitForSingleObject(root.get(),20)==WAIT_TIMEOUT&&GetTickCount64()<until)runtime->_capture->Poll();

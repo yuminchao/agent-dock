@@ -56,7 +56,7 @@ namespace agent_dock
         Capabilities GetCapabilities() const override
         {
             Capabilities result;
-            result.resume = _kind == AgentKind::Dsh;
+            result.resume = _kind == AgentKind::Dsh || _kind == AgentKind::Antigravity;
             return result;
         }
         // 构造正式交互入口，恢复只接受精确会话身份。
@@ -82,7 +82,7 @@ namespace agent_dock
                         if (expectedDash ? id[i] != L'-' : (_kind == AgentKind::OpenCode && i >= 16 ? !alphaNumeric(id[i]) : !hex(id[i]))) { valid = false; break; }
                     }
                 if (!valid) throw std::invalid_argument{"Invalid native session id"};
-                result.args = {_kind == AgentKind::Codex ? L"resume" : _kind == AgentKind::OpenCode ? L"--session" : L"--resume", resume->nativeId};
+                result.args = {_kind == AgentKind::Codex ? L"resume" : _kind == AgentKind::OpenCode ? L"--session" : _kind == AgentKind::Antigravity ? L"--conversation" : L"--resume", resume->nativeId};
                 result.nativeId = resume->nativeId;
             }
             return result;

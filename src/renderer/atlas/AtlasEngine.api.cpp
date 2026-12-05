@@ -628,6 +628,26 @@ void AtlasEngine::_resolveFontMetrics(const FontInfoDesired& fontInfoDesired, Fo
     // Doing it this way is a bit hacky, but it does have the benefit that we can cache a font collection
     // instance across font changes, like when zooming the font size rapidly using the scroll wheel.
     auto fontCollection = _api.s->font->fontCollection;
+    const wchar_t* bundledFallback = nullptr;
+    if constexpr (Feature_NearbyFontLoading::IsEnabled())
+    {
+        // 字体随便携版放在可执行文件旁，CJK 字形可在系统未安装中文字体时回退。
+        static const bool hasBundledChineseFont = []() noexcept {
+            try
+            {
+                std::error_code error;
+                const auto folder = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path();
+                return std::filesystem::is_regular_file(folder / L"NotoSansSC.ttf", error);
+            }
+            catch (...) { return false; }
+        }();
+        if (hasBundledChineseFont)
+        {
+            (void)_updateWithNearbyFontCollection();
+            fontCollection = _api.s->font->fontCollection;
+            bundledFallback = L"Noto Sans SC";
+        }
+    }
     if (!fontCollection)
     {
         THROW_IF_FAILED(_p.dwriteFactory->GetSystemFontCollection(fontCollection.addressof(), FALSE));
@@ -637,6 +657,14 @@ void AtlasEngine::_resolveFontMetrics(const FontInfoDesired& fontInfoDesired, Fo
     std::wstring missingFontNames;
     wil::com_ptr<IDWriteFontFamily> primaryFontFamily;
     wil::com_ptr<IDWriteFontFallbackBuilder> fontFallbackBuilder;
+    const auto addFallback = [&](const wchar_t* name) {
+        if (!fontFallbackBuilder)
+        {
+            THROW_IF_FAILED(_p.dwriteFactory->CreateFontFallbackBuilder(fontFallbackBuilder.addressof()));
+        }
+        static constexpr DWRITE_UNICODE_RANGE fullRange{ 0, 0x10FFFF };
+        THROW_IF_FAILED(fontFallbackBuilder->AddMapping(&fullRange, 1, &name, 1, fontCollection.get(), nullptr, nullptr, 1.0f));
+    };
 
     // Resolves a comma-separated font list similar to CSS' font-family property. The first font in the list
     // that can be resolved successfully will be the primary font which dictates the cell size among others.
@@ -673,22 +701,7 @@ void AtlasEngine::_resolveFontMetrics(const FontInfoDesired& fontInfoDesired, Fo
         }
         else
         {
-            if (!fontFallbackBuilder)
-            {
-                THROW_IF_FAILED(_p.dwriteFactory->CreateFontFallbackBuilder(fontFallbackBuilder.addressof()));
-            }
-
-            static constexpr DWRITE_UNICODE_RANGE fullRange{ 0, 0x10FFFF };
-            auto fontNamePtr = fontName.c_str();
-            THROW_IF_FAILED(fontFallbackBuilder->AddMapping(
-                /* ranges                 */ &fullRange,
-                /* rangesCount            */ 1,
-                /* targetFamilyNames      */ &fontNamePtr,
-                /* targetFamilyNamesCount */ 1,
-                /* fontCollection         */ fontCollection.get(),
-                /* localeName             */ nullptr,
-                /* baseFamilyName         */ nullptr,
-                /* scale                  */ 1.0f));
+            addFallback(fontName.c_str());
         }
     });
 
@@ -710,6 +723,13 @@ void AtlasEngine::_resolveFontMetrics(const FontInfoDesired& fontInfoDesired, Fo
         THROW_IF_FAILED(fontCollection->GetFontFamily(index, primaryFontFamily.addressof()));
     }
 
+    if (bundledFallback)
+    {
+        u32 index{};
+        BOOL exists{};
+        THROW_IF_FAILED(fontCollection->FindFamilyName(bundledFallback, &index, &exists));
+        if (exists) addFallback(bundledFallback);
+    }
     auto fontFallback = _api.systemFontFallback;
     if (fontFallbackBuilder)
     {

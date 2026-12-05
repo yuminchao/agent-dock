@@ -107,7 +107,8 @@ namespace agent_dock
             for(const auto& item:value["results"])
             {
                 const bool error=item.isObject()&&item.size()==1&&item["error"].isObject()&&item["error"].size()==2&&item["error"]["code"].isString()&&item["error"]["details"].isNull();
-                if(!error&&(!item.isObject()||item.size()!=1||!item["accepted"].isBool()))return false;
+                const bool agentManaged=item.isObject()&&item.size()==2&&item["accepted"]==false&&item["reason"]=="agent_managed";
+                if(!error&&!agentManaged&&(!item.isObject()||item.size()!=1||!item["accepted"].isBool()))return false;
             }
             return true;
         }));
@@ -210,7 +211,7 @@ namespace agent_dock
             if (ManagementError(v)) return true;
             if (v.size() == 1 && v["error"].isObject() && v["error"].size() == 2 && v["error"]["code"].isString() &&
                 (v["error"]["details"].isNull() || v["error"]["details"].isString())) return true;
-            if (status) return v.size() == 2 && v["paused_reason"].isString() && v["idle_ms"].isUInt64();
+            if (status) return v.size() == 2 && v["paused_reason"] == "agent_managed" && v["independent_model"].isBool() && !v["independent_model"].asBool();
             return v.size() == 5 && (v["endpoint"].isNull() || v["endpoint"].isString()) &&
                 (v["model"].isNull() || v["model"].isString()) && v["allow_cloud"].isBool() && v["has_key"].isBool() && v["cleanupPending"].isBool();
         }));

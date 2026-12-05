@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 #include "pch.h"
+#include <AgentDockLog.h>
 #include "WindowEmperor.h"
 
 #include <CoreWindow.h>
@@ -540,6 +541,7 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     {
         // The command line has been handed off. We can now exit.
         // We do it with TerminateProcess() primarily to avoid WinUI shutdown issues.
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "application", "shutdown", L"reason=existing-instance exit=0");
         TerminateProcess(GetCurrentProcess(), gsl::narrow_cast<UINT>(0));
         __assume(false);
     }
@@ -710,6 +712,18 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
             IslandWindow::ShowCursorMaybe(msg.message);
         }
 
+        // 文本编辑器先处理键盘和 IME 消息，再走原生分派。
+        if (((msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) ||
+             (msg.message >= WM_IME_STARTCOMPOSITION && msg.message <= WM_IME_COMPOSITION) ||
+             msg.message == WM_IME_CHAR) &&
+            std::ranges::any_of(_windows, [&](const auto& host) {
+                const auto window = host->GetWindow();
+                return window && window->PreTranslateTextInput(msg);
+            }))
+        {
+            continue;
+        }
+
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -748,6 +762,7 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     // We also need to ensure that all UI threads exit before WindowEmperor leaves the scope on the main thread (MSFT:46744208).
     // Both problems can be solved and the shutdown accelerated by using TerminateProcess.
     // std::exit(), etc., cannot be used here, because those use ExitProcess for unpackaged applications.
+    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "application", "shutdown", L"reason=message-loop-ended exit=0");
     TerminateProcess(GetCurrentProcess(), gsl::narrow_cast<UINT>(0));
     __assume(false);
 }

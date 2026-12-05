@@ -1,0 +1,1296 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://agent-dock.local/protocol-v1.schema.json",
+  "title": "Agent Dock CLI protocol v1",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/request"
+    },
+    {
+      "$ref": "#/$defs/response"
+    }
+  ],
+  "$defs": {
+    "client": {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "enum": [
+            "codex",
+            "claude-code",
+            "opencode",
+            "pi",
+            "dsh",
+            "antigravity"
+          ]
+        },
+        "configuredPath": {
+          "type": "string",
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "kind",
+        "configuredPath"
+      ],
+      "additionalProperties": false
+    },
+    "scope": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "agentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "projectPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "workspaceId",
+        "agentId",
+        "projectPath"
+      ],
+      "additionalProperties": false
+    },
+    "instance": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "id",
+        "generation"
+      ],
+      "additionalProperties": false
+    },
+    "newSession": {
+      "type": "object",
+      "properties": {
+        "appSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "appSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "resumeSession": {
+      "type": "object",
+      "properties": {
+        "appSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "nativeSessionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        }
+      },
+      "required": [
+        "appSessionId",
+        "nativeSessionId"
+      ],
+      "additionalProperties": false
+    },
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "stage": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "retryable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "code",
+        "stage",
+        "message",
+        "retryable"
+      ],
+      "additionalProperties": false
+    },
+    "entry": {
+      "type": "object",
+      "properties": {
+        "nativeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 32768
+        },
+        "projectPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32768
+        },
+        "isSubagent": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "updatedAt": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "nativeId",
+        "title",
+        "projectPath",
+        "isSubagent"
+      ],
+      "additionalProperties": false
+    },
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "listSessions": {
+          "type": "boolean"
+        },
+        "newSession": {
+          "type": "boolean"
+        },
+        "resumeExact": {
+          "type": "boolean"
+        },
+        "identityEvents": {
+          "type": "boolean"
+        },
+        "titleEvents": {
+          "type": "boolean"
+        },
+        "gracefulExit": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "listSessions",
+        "newSession",
+        "resumeExact",
+        "identityEvents",
+        "titleEvents",
+        "gracefulExit"
+      ],
+      "additionalProperties": false
+    },
+    "request": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "rename-session"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "nativeId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client",
+            "nativeId",
+            "title"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "probe"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "list-sessions"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "cursor": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "sourceRevision": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-new"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "session": {
+              "$ref": "#/$defs/newSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "privateResourceDirectory": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "hostIntegration": {
+              "$ref": "#/$defs/hostIntegration"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client",
+            "session",
+            "instance",
+            "privateResourceDirectory"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-resume"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "session": {
+              "$ref": "#/$defs/resumeSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "privateResourceDirectory": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "hostIntegration": {
+              "$ref": "#/$defs/hostIntegration"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client",
+            "session",
+            "instance",
+            "privateResourceDirectory"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "installation-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "cleanup-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "client": {
+              "$ref": "#/$defs/client"
+            },
+            "launchPlanId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "session": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/newSession"
+                },
+                {
+                  "$ref": "#/$defs/resumeSession"
+                }
+              ]
+            },
+            "privateResourceDirectory": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768,
+              "pattern": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\[^\\\\/]+[\\\\/][^\\\\/]+[\\\\/])"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "client",
+            "launchPlanId",
+            "instance",
+            "session",
+            "privateResourceDirectory"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "rename-session"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "rename-session"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {},
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "probe"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "probe"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "configuredPath": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "resolvedExecutable": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "capabilities": {
+                  "$ref": "#/$defs/capabilities"
+                }
+              },
+              "required": [
+                "configuredPath",
+                "resolvedExecutable",
+                "version",
+                "capabilities"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "list-sessions"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "list-sessions"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "entries": {
+                  "type": "array",
+                  "maxItems": 4096,
+                  "items": {
+                    "$ref": "#/$defs/entry"
+                  }
+                },
+                "complete": {
+                  "type": "boolean"
+                },
+                "sourceRevision": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "errors": {
+                  "type": "array",
+                  "maxItems": 4096,
+                  "items": {
+                    "$ref": "#/$defs/error"
+                  }
+                },
+                "nextCursor": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                }
+              },
+              "required": [
+                "entries",
+                "complete",
+                "sourceRevision",
+                "errors"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-new"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "session": {
+              "$ref": "#/$defs/newSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "session",
+            "instance",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-new"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "session": {
+              "$ref": "#/$defs/newSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "launchPlanId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "configuredPath": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "resolvedExecutable": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 32768
+                }
+              },
+              "required": [
+                "launchPlanId",
+                "configuredPath",
+                "resolvedExecutable",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "session",
+            "instance",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-resume"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "session": {
+              "$ref": "#/$defs/resumeSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "session",
+            "instance",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "prepare-resume"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "session": {
+              "$ref": "#/$defs/resumeSession"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "launchPlanId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "configuredPath": {
+                  "type": "string",
+                  "maxLength": 32768
+                },
+                "resolvedExecutable": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "version": {
+                  "type": "string",
+                  "maxLength": 32768
+                }
+              },
+              "required": [
+                "launchPlanId",
+                "configuredPath",
+                "resolvedExecutable",
+                "version"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "session",
+            "instance",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "installation-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "error"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "installation-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {
+                "launchPlanId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32768
+                },
+                "strategy": {
+                  "$ref": "#/$defs/installationStrategy"
+                }
+              },
+              "required": [
+                "launchPlanId",
+                "strategy"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "result"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "cleanup-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": false
+            },
+            "error": {
+              "$ref": "#/$defs/error"
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "session": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/newSession"
+                },
+                {
+                  "$ref": "#/$defs/resumeSession"
+                }
+              ]
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "error",
+            "instance",
+            "session"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "protocolVersion": {
+              "const": 1
+            },
+            "requestId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32768
+            },
+            "operation": {
+              "const": "cleanup-plan"
+            },
+            "scope": {
+              "$ref": "#/$defs/scope"
+            },
+            "ok": {
+              "const": true
+            },
+            "result": {
+              "type": "object",
+              "properties": {},
+              "required": [],
+              "additionalProperties": false
+            },
+            "instance": {
+              "$ref": "#/$defs/instance"
+            },
+            "session": {
+              "oneOf": [
+                {
+                  "$ref": "#/$defs/newSession"
+                },
+                {
+                  "$ref": "#/$defs/resumeSession"
+                }
+              ]
+            }
+          },
+          "required": [
+            "protocolVersion",
+            "requestId",
+            "operation",
+            "scope",
+            "ok",
+            "result",
+            "instance",
+            "session"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "hostIntegration": {
+      "type": "object",
+      "properties": {
+        "hostPid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "eventPipe": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^\\\\\\\\\\.\\\\pipe\\\\agent-dock-[^\\\\\\r\\n\\x00]+$"
+        },
+        "memoryPipe": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^\\\\\\\\\\.\\\\pipe\\\\agent-dock-[^\\\\\\r\\n\\x00]+$"
+        }
+      },
+      "required": [
+        "hostPid",
+        "eventPipe"
+      ],
+      "additionalProperties": false
+    },
+    "installationStep": {
+      "type": "object",
+      "properties": {
+        "tool": {
+          "enum": [
+            "manual",
+            "npm"
+          ]
+        },
+        "argv": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        }
+      },
+      "required": [
+        "tool",
+        "argv",
+        "description"
+      ],
+      "additionalProperties": false
+    },
+    "installationStrategy": {
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "officialSource": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^https://[^\\s/?#]+(?:[/?#][^\\s]*)?$",
+          "format": "uri"
+        },
+        "scope": {
+          "const": "user"
+        },
+        "prerequisites": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "steps": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "$ref": "#/$defs/installationStep"
+          }
+        }
+      },
+      "required": [
+        "title",
+        "officialSource",
+        "scope",
+        "prerequisites",
+        "steps"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

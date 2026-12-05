@@ -1,5 +1,8 @@
+// AgentDock-Owned-Resource: opencode-source/v1
 import {randomUUID} from 'node:crypto';
-import {captureEvent,captureOpening} from './capture-core.mjs';
+import memory from '../common/memory-context.cjs';
+const {memoryContext}=memory;
+import {captureEvent,captureOpening,captureMetadata,sourceVersion} from './capture-core.mjs';
 import {sendCaptureFrame,sendCaptureResponse} from './capture-transport.mjs';
 /** 有界、限时命名管道发送，无正文日志。Args: pipe 端点；frame 帧；signal 取消。Returns: 成功状态。Raises: 不向CLI传播。 */
 async function send(pipe,frame,signal) {
@@ -21,7 +24,7 @@ async function sendMetadata(pipe,frame,signal) {
 }
 /** 注册固定版本钩子及限时排空。Args: input 官方上下文。Returns: hooks。Raises: 无。 */
 export default async function AgentDockCapture(input) {
- const state={sessionID:process.env.AGENT_DOCK_NATIVE_SESSION_ID};
+ const state={sessionID:process.env.AGENT_DOCK_NATIVE_SESSION_ID,clientVersion:process.env.AGENT_DOCK_CLIENT_VERSION};
  const pipe=process.env.AGENT_DOCK_EVENT_PIPE;const controller=new AbortController();let pending=0,unsent=0,closing=false;let chain=Promise.resolve();
  if(pipe&&state.sessionID)chain=chain.then(async()=>{try{
   const opening=await captureOpening(state,input.client,input.directory,controller.signal);
@@ -39,23 +42,21 @@ export default async function AgentDockCapture(input) {
   const opening=await captureOpening(state,input.client,input.directory,controller.signal);if(!opening)return;
   const response=await sendCaptureResponse(pipe,Buffer.from(JSON.stringify({protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:opening})),controller.signal);
   if(closing||controller.signal.aborted)return;
-  const value=response?.source_opened===true&&!response.capture_error?response.opening:null;
-  if(!value||typeof value.personal_summary!=='string'||typeof value.project_summary!=='string'||!Array.isArray(value.notes)||value.notes.length>1000)return;
-  const notes=[];for(const note of value.notes){if(!note||!['scope','name','description'].every(key=>typeof note[key]==='string'))return;notes.push({scope:note.scope,name:note.name,description:note.description});}
-  const text=JSON.stringify({personal_summary:value.personal_summary,project_summary:value.project_summary,notes});
-  if(Buffer.byteLength(text)<=262144&&(value.personal_summary||value.project_summary||notes.length))output.system.push(text);
+  const text=memoryContext(response?.source_opened===true&&!response.capture_error?response.opening:null);
+  if(text!==null)output.system.push(text);
  }catch{}
  },event:async({event})=>{
- if(!pipe||!['session.created','message.updated','message.part.updated','message.part.delta'].includes(event?.type))return;if(closing||pending>=64){unsent++;return;}pending++;const queuedAt=Date.now();
+ if(!pipe||!['session.created','session.updated','session.status','message.updated','message.part.updated','message.part.delta'].includes(event?.type))return;if(closing||pending>=64){unsent++;return;}pending++;const queuedAt=Date.now();
  chain=chain.then(async()=>{
  try{
  if(controller.signal.aborted||Date.now()-queuedAt>4000){unsent++;return;}
  if(event.type==='session.created'){
  const info=event.properties?.info;
- if(state.sessionID||!info||info.version!=='1.17.11'||info.directory!==input.directory||typeof info.id!=='string')return;
- state.sessionID=info.id;
- if(!await sendMetadata(pipe,{protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:{source_version:'1.17.11',native_event:event}},controller.signal))unsent++;return;
+ if(state.sessionID||!info||(info.parentID!==undefined&&info.parentID!==null)||!sourceVersion(state.clientVersion)||info.version!==sourceVersion(state.clientVersion)||info.directory!==input.directory||typeof info.id!=='string')return;
+ if(await sendMetadata(pipe,{protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:{source_version:sourceVersion(state.clientVersion),native_event:event}},controller.signal)){if(!controller.signal.aborted)state.sessionID=info.id;}else unsent++;return;
  }
+ const metadata=captureMetadata(event,state,input.directory);
+ if(metadata){if(!await sendMetadata(pipe,{protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:metadata},controller.signal))unsent++;return;}
  const payload=await captureEvent(event,state,input.client,controller.signal);
  if(payload&&!await send(pipe,{protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:payload},controller.signal))unsent++;
  }catch{unsent++;}finally{pending--;}

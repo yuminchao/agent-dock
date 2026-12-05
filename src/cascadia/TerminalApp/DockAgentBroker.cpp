@@ -68,8 +68,9 @@ namespace agent_dock
             if (!request.isObject() || request.size() != 3 || !request.isMember("params") || !request["params"].isObject() || request["id"] != envelope["id"] || !(request["id"].isString() || request["id"].isIntegral()) || !request["method"].isString()) return false;
             const auto method = request["method"].asString();
             std::set<std::string> keys;
-            if (method == "memory.opening" || method == "memory.list") {}
-            else if (method == "memory.read") keys = {"scope", "name"};
+            if (method == "memory.opening" || method == "memory.list" || method == "memory.contract") {}
+            else if (method == "memory.read" || method == "memory.read_raw") keys = {"scope", "name"};
+            else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
             else if (method == "memory.write") keys = {"scope", "name", "expected", "content"};
             else if (method == "memory.delete") keys = {"scope", "name", "expected"};
             else return false;
@@ -154,6 +155,15 @@ namespace agent_dock
                     else
                     {
                         auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
+                        // 宿主锁忙时调用尚未发出，可在当前端点有效期间重试。
+                        const auto retryUntil = (std::min)(deadline, now + 500);
+                        while (result.error == HistoryHostError::Busy && Active() && GetTickCount64() < retryUntil)
+                        {
+                            Sleep(10);
+                            const auto next = GetTickCount64();
+                            if (!Active() || next >= retryUntil) break;
+                            result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - next));
+                        }
                         if (result.ok()) response = std::move(result.response);
                         else response = Failure(envelope["id"], result.error == HistoryHostError::Busy ? "Busy" : result.error == HistoryHostError::Timeout ? "Timeout" : "Unavailable");
                     }
@@ -273,6 +283,17 @@ namespace agent_dock
         _worker = std::thread([state] { state->Run(); });
         _state = std::move(state);
         return {};
+    }
+    HistoryHostResult DockAgentBroker::StartForChild(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE driver, DWORD childPid)
+    {
+        wil::unique_handle child{ OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, childPid) };
+        const auto created = child ? Created(child.get()) : 0;
+        if (!driver || !created || childPid == GetProcessId(driver) ||
+            !Descendant(childPid, driver) || Created(child.get()) != created)
+        {
+            return {HistoryHostError::Unauthorized, {}, L"App Server 进程不属于当前会话"};
+        }
+        return Start(std::move(host), workspace, child.get());
     }
     std::wstring DockAgentBroker::NewPipeName()
     {

@@ -1,3 +1,4 @@
+// AgentDock-Owned-Resource: dsh-runtime-merge/v1
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -32,4 +33,15 @@ async function prepare() {
     process.stderr.write('Agent Dock: memory extension unavailable; native personal configuration retained.\n');
   }
 }
-await prepare();
+if (process.argv[2] === '--agent-dock-prepare') {
+  try {
+    let input=''; for await (const chunk of process.stdin) {input+=chunk;if(Buffer.byteLength(input)>1048576)throw Error();}
+    const require=createRequire(pathToFileURL(process.argv[3]));
+    const boot=await import(pathToFileURL(require.resolve('@deepseek-ai/dsh-app-boot')).href);
+    const include=await import(pathToFileURL(require.resolve('@cordisjs/plugin-include')).href);
+    const yaml=require('js-yaml');
+    const output=yaml.dump([...(boot.loadPersonalPatches('dsh')??[]),...JSON.parse(input)],{schema:include.entryListSchema,noRefs:true});
+    if(Buffer.byteLength(output)>1048576)throw Error();
+    process.stdout.write(output);
+  } catch { process.stderr.write('Agent Dock: configuration preparation failed.\n');process.exitCode=1; }
+} else await prepare();

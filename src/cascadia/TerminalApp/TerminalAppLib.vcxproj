@@ -121,6 +121,7 @@
     <ClInclude Include="TabRowControl.h">
       <DependentUpon>TabRowControl.xaml</DependentUpon>
     </ClInclude>
+    <ClInclude Include="DockSidebarLayout.h" />
     <ClInclude Include="DockSidebar.h">
       <DependentUpon>DockSidebar.xaml</DependentUpon>
     </ClInclude>
@@ -237,6 +238,7 @@
     </ClCompile>
     <ClCompile Include="DockSidebar.cpp" />
     <ClCompile Include="TerminalPage.Dock.cpp" />
+    <ClCompile Include="TerminalPage.DockHost.cpp" />
     <ClCompile Include="TabHeaderControl.cpp">
       <DependentUpon>TabHeaderControl.xaml</DependentUpon>
     </ClCompile>
@@ -531,6 +533,8 @@
     <ClInclude Include="DockProcessRunner.h" />
     <ClInclude Include="DockMemoryHost.h" />
     <ClInclude Include="DockAgentBroker.h" />
+    <ClInclude Include="DockCodexChatMemory.h" />
+    <ClInclude Include="DockCodexChatHost.h" />
     <ClInclude Include="DockAgentLaunch.h" />
     <ClInclude Include="DockServiceHosts.h" />
     <ClCompile Include="DockAgentBroker.cpp" />
@@ -543,9 +547,29 @@
     <ClInclude Include="DockHistoryPages.h" />
     <ClInclude Include="DockHistoryFilters.h" />
     <ClInclude Include="DockHistoryView.h" />
+    <ClInclude Include="DockSsh.h" />
+    <ClInclude Include="DockSshCredentials.h" />
     <ClCompile Include="DockHistoryHost.cpp" />
     <ClCompile Include="DockProcessRunner.cpp" />
+      <ClCompile Include="DockCliRuntime.cpp" /><ClCompile Include="DockAgentBootstrap.cpp" />
+      <ClCompile Include="DockTerminalHost.cpp" />
+      <ClInclude Include="DockTerminalHost.h" />
+      <ClInclude Include="DockTerminalContext.h" />
+      <ClInclude Include="DockCliRuntime.h" /><ClInclude Include="DockAgentBootstrap.h" />
     <ClInclude Include="DockTypes.h" />
+    <ClInclude Include="DockSessionContracts.h" />
+    <ClInclude Include="DockSessionCatalogCache.h" />
+    <ClCompile Include="DockSessionCatalogCache.cpp" />
+    <ClInclude Include="DockSidebarPresenter.h" />
+    <ClCompile Include="DockSidebarPresenter.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClInclude Include="DockSessionController.h" />
+    <ClInclude Include="DockSessionState.h" />
+    <ClInclude Include="DockSessionIcon.h" />
+    <ClCompile Include="DockSessionController.cpp" />
+    <ClInclude Include="DockWorkbenchServices.h" />
+    <ClInclude Include="DockBootstrapView.h" />
+    <ClCompile Include="DockWorkbenchServices.cpp" />
+    <ClCompile Include="DockSessionState.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
     <ClInclude Include="DockStore.h" />
     <ClInclude Include="DockLayoutRestore.h" />
     <ClInclude Include="DockLifecycle.h" />

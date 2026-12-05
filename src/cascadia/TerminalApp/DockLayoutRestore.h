@@ -30,7 +30,7 @@ namespace agent_dock
     class DockManagedContents
     {
     public:
-        struct Entry { std::wstring descriptor; bool retired{}; winrt::guid bufferSessionId{}; uint64_t generation{}; bool restarting{}; bool pending{}; std::wstring reservedSession; };
+        struct Entry { std::wstring descriptor; bool retired{}; winrt::guid bufferSessionId{}; uint64_t generation{}; bool restarting{}; bool pending{}; std::wstring reservedSession; bool deferred{}; };
         inline static std::mutex gate;
         inline static std::map<uint64_t, Entry> entries;
         inline static uint64_t nextGeneration{};
@@ -48,7 +48,7 @@ namespace agent_dock
         // Args: id/generation: 真实内容及代次。Returns: 有效性。Raises: 无。
         static bool Current(uint64_t id,uint64_t generation) {const auto entry=Get(id);return entry&&!entry->retired&&entry->generation==generation;}
         // 仅宿主显式重启提升代次并标记待替换。Args: id/buffer: 本内容和缓冲。Returns: 无。Raises: 内容不存在。
-        static void BeginRestart(uint64_t id,winrt::guid buffer) {std::lock_guard lock{gate};auto& entry=entries.at(id);entry.generation=++nextGeneration;entry.bufferSessionId=buffer;entry.restarting=true;entry.pending=true;}
+        static void BeginRestart(uint64_t id,winrt::guid buffer) {std::lock_guard lock{gate};auto& entry=entries.at(id);entry.generation=++nextGeneration;entry.bufferSessionId=buffer;entry.restarting=true;entry.pending=true;entry.deferred=false;}
         // 校验精确代次的替换授权。Args: id/generation: 本内容和代次。Returns: 允许。Raises: 无。
         static bool MayReplace(uint64_t id,uint64_t generation) {const auto entry=Get(id);return entry&&!entry->retired&&entry->restarting&&entry->generation==generation;}
         // 状态回调把旧输出标为活动时，只豁免精确本内容，不豁免同会话别处。
@@ -56,8 +56,11 @@ namespace agent_dock
         static bool ActiveConflict(uint64_t owner,bool closed,uint64_t target,uint64_t generation) {return !closed&&!(owner==target&&MayReplace(target,generation));}
         // 登记尚未绑定runtime的真实layout内容。Args: id/descriptor/buffer: 内容绑定。Returns: 无。Raises: 分配错误。
         static void SetPending(uint64_t id,std::wstring descriptor,winrt::guid buffer) {std::lock_guard lock{gate};entries[id]={std::move(descriptor),false,buffer,++nextGeneration,false,true,{}};}
+        // 持久布局仅恢复缓冲占位，显式激活前不启动 Agent。
+        // Args: id/descriptor/buffer: 真实内容及持久身份。Returns: 无。Raises: 分配错误。
+        static void SetDeferred(uint64_t id,std::wstring descriptor,winrt::guid buffer) {std::lock_guard lock{gate};entries[id]={std::move(descriptor),false,buffer,++nextGeneration,false,true,{},true};}
         // 仅pending内容在attach接续；已有runtime不得重绑。Args: id: 真实内容。Returns: 新代次。Raises: 分配错误。
-        static std::optional<Entry> ContinueOnAttach(uint64_t id) {std::lock_guard lock{gate};auto found=entries.find(id);if(found==entries.end()||found->second.retired||!found->second.pending)return {};found->second.generation=++nextGeneration;return found->second;}
+        static std::optional<Entry> ContinueOnAttach(uint64_t id) {std::lock_guard lock{gate};auto found=entries.find(id);if(found==entries.end()||found->second.retired||!found->second.pending||found->second.deferred)return {};found->second.generation=++nextGeneration;return found->second;}
         // 源wrapper拆离时撤销旧准备，保留目标窗口接续所需的逻辑身份。
         // Args: id: 尚未拆离的真实内容。Returns: 无。Raises: 无。
         static void SuspendPendingOnDetach(uint64_t id)

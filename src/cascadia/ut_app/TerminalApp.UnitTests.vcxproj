@@ -8,6 +8,7 @@
     <TargetName>Terminal.App.Unit.Tests</TargetName>
     <ConfigurationType>DynamicLibrary</ConfigurationType>
     <OpenConsoleCppWinRTProject>true</OpenConsoleCppWinRTProject>
+    <TerminalThemeHelpers>true</TerminalThemeHelpers>
   </PropertyGroup>
 
   <Import Project="$(SolutionDir)\common.openconsole.props" Condition="'$(OpenConsoleDir)'==''" />
@@ -17,6 +18,7 @@
   <!-- ========================= Headers ======================== -->
   <ItemGroup>
     <ClInclude Include="precomp.h" />
+    <ClInclude Include="DockLegacyTestLaunch.h" />
   </ItemGroup>
 
   <!-- ========================= Cpp Files ======================== -->
@@ -47,7 +49,7 @@
       <DisableSpecificWarnings>4702;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>WindowsApp.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>WindowsApp.lib;winmm.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!--
       SettingsModelLib contains a DllMain that we need to force the use of.
       If you don't have this, then you'll see an error like
@@ -117,6 +119,17 @@
     <ClCompile Include="DockHistoryHostTests.cpp" />
     <ClCompile Include="DockHistoryQueryTests.cpp" />
     <ClCompile Include="DockStoreTests.cpp" />
+    <ClCompile Include="DockSessionCatalogCacheTests.cpp" />
+    <ClCompile Include="DockSessionControllerTests.cpp" />
+    <ClCompile Include="DockWorkbenchServicesTests.cpp" />
+    <ClInclude Include="DockSessionTestRig.h" />
+    <ClCompile Include="DockSidebarLayoutTests.cpp" />
+    <ClCompile Include="DockSessionStateTests.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader></ClCompile>
+    <ClCompile Include="DockCliRuntimeTests.cpp" /><ClCompile Include="NativeBootstrapTests.cpp" />
+    <ClCompile Include="DockTerminalHostTests.cpp" />
+    <ClCompile Include="DockNativeControlProbe.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalIncludeDirectories>../WinRTUtils/inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <ClCompile Include="DockNativePageProbe.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalIncludeDirectories>../WinRTUtils/inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
+    <ClCompile Include="DockTerminalContextTests.cpp" />
     <ClCompile Include="DockLayoutRestoreTests.cpp" />
     <ClCompile Include="ConptyWriteCompletionTests.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>

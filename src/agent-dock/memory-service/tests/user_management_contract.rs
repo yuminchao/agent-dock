@@ -103,10 +103,9 @@ fn inventory_keeps_invalid_disk_documents_and_reconciles_versions() {
     assert_eq!(documents[1]["invalid_reason"], "InvalidDocument");
     assert_eq!(documents[2]["invalid_reason"], "OverBudget");
     assert!(documents[1]["description"].is_null());
-    assert_eq!(
-        call(&u, "memory.list", json!({}))["error"]["code"],
-        "InvalidDocument"
-    );
+    let listing = call(&u, "memory.list", json!({}));
+    assert_eq!(listing["result"]["notes"], json!([]));
+    assert_eq!(listing["result"]["problems"].as_array().unwrap().len(), 3);
     let old = documents[1]["version"].as_u64().unwrap();
     std::fs::write(
         base.join("legacy.md"),

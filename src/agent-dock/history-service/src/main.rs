@@ -1,6 +1,14 @@
 #[cfg(windows)]
 mod windows_transport;
 fn main() {
+    #[cfg(windows)]
+    agent_dock_local_transport::logging::init("history-service");
+    #[cfg(windows)]
+    agent_dock_local_transport::logging::event(
+        agent_dock_local_transport::logging::Level::Debug,
+        "service_start",
+        "ok",
+    );
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args == ["--help"] {
         println!(
@@ -9,7 +17,21 @@ fn main() {
         return;
     }
     #[cfg(windows)]
-    if windows_transport::run(&args).is_ok() {
+    if windows_transport::run(&args)
+        .map_err(|error| {
+            agent_dock_local_transport::logging::event(
+                agent_dock_local_transport::logging::Level::Error,
+                "service_exit",
+                &format!("io_{:?}", error.kind()),
+            )
+        })
+        .is_ok()
+    {
+        agent_dock_local_transport::logging::event(
+            agent_dock_local_transport::logging::Level::Debug,
+            "service_exit",
+            "ok",
+        );
         return;
     }
     eprintln!("历史服务启动或连接失败");

@@ -1,4 +1,5 @@
 #include "precomp.h"
+#include "DockLegacyTestLaunch.h"
 #include <tuple>
 #include <filesystem>
 #include <fstream>
@@ -34,6 +35,7 @@ class DockClaudeConptyTests
         WEX::Logging::Log::Comment((L"Claude ConPTY raw logs: "+directory.wstring()).c_str());
         const auto cli=directory/L"app/claude.exe";std::filesystem::copy_file(installedCli,cli);
         std::filesystem::copy(source/L"src/agent-dock/adapters/claude-code",directory/L"app/adapters/claude-code",std::filesystem::copy_options::recursive);
+        std::filesystem::copy(source/L"src/agent-dock/adapters/common",directory/L"app/adapters/common",std::filesystem::copy_options::recursive);
         std::filesystem::copy_file(source/L"src/agent-dock/mcp-bridge/target/release/agent-dock-mcp.exe",directory/L"app/agent-dock-mcp.exe");
         auto memory=std::make_shared<DockMemoryHost>();auto history=std::make_shared<DockHistoryHost>();
         VERIFY_IS_TRUE(memory->Start((source/L"src/agent-dock/memory-service/target/release").wstring(),(directory/L"memory").wstring()).ok());
@@ -53,19 +55,19 @@ class DockClaudeConptyTests
         if(busyRetries)WEX::Logging::Log::Comment((L"Memory toggle waited for original cleanup: "+std::to_wstring(busyRetries)).c_str());
         if(!toggled.response.isMember("result"))WEX::Logging::Log::Comment(winrt::to_hstring(Json::writeString(Json::StreamWriterBuilder{},toggled.response)).c_str());
         VERIFY_IS_TRUE(toggled.response.isMember("result"));
-        auto runtime=DockAgentLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
+        auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
         const auto endpoint=directory/(phase+L"-endpoint.txt"),output=directory/(phase+L"-result.json"),nativeReady=directory/(phase+L"-native.txt"),capturedReady=directory/(phase+L"-captured.txt");
         runtime->ConfigureCapture(client,workspace,session,pane,
             [nativeReady,capturedReady](const CapturedEvent& event){
                 // 原生 ID 来自宿主已验证的结构化消息，不能以预期 UUID 生成就绪凭证。
-                DockAgentLaunch::Write(nativeReady,event.nativeSessionId);
-                if(event.historyEvent["role"]=="assistant")DockAgentLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());
+                DockLegacyTestLaunch::Write(nativeReady,event.nativeSessionId);
+                if(event.historyEvent["role"]=="assistant")DockLegacyTestLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());
             },
-            {},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockAgentLaunch::Write(statusPath,status);},exchange);
+            {},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockLegacyTestLaunch::Write(statusPath,status);},exchange);
         Json::Value config;config["executable"]=winrt::to_string(cli.wstring());config["installedSource"]=winrt::to_string(installedCli.wstring());config["cwd"]=winrt::to_string(workspace.path);config["home"]=winrt::to_string((directory/L"home").wstring());config["endpointFile"]=winrt::to_string(endpoint.wstring());config["nativeReadyFile"]=winrt::to_string(nativeReady.wstring());config["capturedReadyFile"]=winrt::to_string(capturedReady.wstring());config["resultFile"]=winrt::to_string(output.wstring());config["prompt"]="SYNTHETIC_CONPTY_"+winrt::to_string(phase);config["args"]=Json::Value{Json::arrayValue};for(const auto& arg:runtime->launch.args)config["args"].append(winrt::to_string(arg));
-        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockAgentLaunch::Write(configPath,Json::writeString(writer,config));
-        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockAgentLaunch::Ps;
-        DockAgentLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|^NODE_OPTIONS$' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockClaudeConptyWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
+        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockLegacyTestLaunch::Write(configPath,Json::writeString(writer,config));
+        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockLegacyTestLaunch::Ps;
+        DockLegacyTestLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|^NODE_OPTIONS$' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockClaudeConptyWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
         auto root=Launch(script,endpoint,output,false);VERIFY_IS_TRUE(static_cast<bool>(root));runtime->StartBroker(memory,"conpty-workspace",root.get());{std::ofstream file{endpoint};file<<winrt::to_string(runtime->_capturePipe);}
         const auto until=GetTickCount64()+120000;
         while(WaitForSingleObject(root.get(),20)==WAIT_TIMEOUT&&GetTickCount64()<until)runtime->_capture->Poll();
@@ -104,6 +106,7 @@ class DockClaudeConptyTests
         WEX::Logging::Log::Comment((L"Claude ConPTY raw logs: "+directory.wstring()).c_str());
         const auto cli=directory/L"app/claude.exe";std::filesystem::copy_file(installedCli,cli);
         std::filesystem::copy(source/L"src/agent-dock/adapters/claude-code",directory/L"app/adapters/claude-code",std::filesystem::copy_options::recursive);
+        std::filesystem::copy(source/L"src/agent-dock/adapters/common",directory/L"app/adapters/common",std::filesystem::copy_options::recursive);
         std::filesystem::copy_file(source/L"src/agent-dock/mcp-bridge/target/release/agent-dock-mcp.exe",directory/L"app/agent-dock-mcp.exe");
         auto memory=std::make_shared<DockMemoryHost>();auto history=std::make_shared<DockHistoryHost>();
         VERIFY_IS_TRUE(memory->Start((source/L"src/agent-dock/memory-service/target/release").wstring(),(directory/L"memory").wstring()).ok());
@@ -123,19 +126,19 @@ class DockClaudeConptyTests
         if(busyRetries)WEX::Logging::Log::Comment((L"Memory toggle waited for original cleanup: "+std::to_wstring(busyRetries)).c_str());
         if(!toggled.response.isMember("result"))WEX::Logging::Log::Comment(winrt::to_hstring(Json::writeString(Json::StreamWriterBuilder{},toggled.response)).c_str());
         VERIFY_IS_TRUE(toggled.response.isMember("result"));
-        auto runtime=DockAgentLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
+        auto runtime=DockLegacyTestLaunch::Prepare(client,workspace,directory/L"app",directory/(phase+L"-launch"),directory/(session+L"-cursor.json"),resume);
         const auto endpoint=directory/(phase+L"-endpoint.txt"),output=directory/(phase+L"-result.json"),nativeReady=directory/(phase+L"-native.txt"),capturedReady=directory/(phase+L"-captured.txt");
         runtime->ConfigureCapture(client,workspace,session,pane,
             [nativeReady,capturedReady](const CapturedEvent& event){
                 // 原生 ID 来自宿主已验证的结构化消息，不能以预期 UUID 生成就绪凭证。
-                DockAgentLaunch::Write(nativeReady,event.nativeSessionId);
-                if(event.historyEvent["role"]=="assistant")DockAgentLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());
+                DockLegacyTestLaunch::Write(nativeReady,event.nativeSessionId);
+                if(event.historyEvent["role"]=="assistant")DockLegacyTestLaunch::Write(capturedReady,event.historyEvent["message_id"].asString());
             },
-            {},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockAgentLaunch::Write(statusPath,status);},exchange);
+            {},[statusPath=directory/(phase+L"-status.txt")](const std::string& status){DockLegacyTestLaunch::Write(statusPath,status);},exchange);
         Json::Value config;config["executable"]=winrt::to_string(cli.wstring());config["installedSource"]=winrt::to_string(installedCli.wstring());config["cwd"]=winrt::to_string(workspace.path);config["home"]=winrt::to_string((directory/L"home").wstring());config["endpointFile"]=winrt::to_string(endpoint.wstring());config["nativeReadyFile"]=winrt::to_string(nativeReady.wstring());config["capturedReadyFile"]=winrt::to_string(capturedReady.wstring());config["resultFile"]=winrt::to_string(output.wstring());config["prompt"]="SYNTHETIC_CONPTY_"+winrt::to_string(phase);config["args"]=Json::Value{Json::arrayValue};for(const auto& arg:runtime->launch.args)config["args"].append(winrt::to_string(arg));
-        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockAgentLaunch::Write(configPath,Json::writeString(writer,config));
-        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockAgentLaunch::Ps;
-        DockAgentLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|^NODE_OPTIONS$' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockClaudeMemoryToolsWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
+        Json::StreamWriterBuilder writer;writer["indentation"]="";const auto configPath=directory/(phase+L"-worker.json");DockLegacyTestLaunch::Write(configPath,Json::writeString(writer,config));
+        const auto script=directory/(phase+L"-worker.ps1");const auto ps=DockLegacyTestLaunch::Ps;
+        DockLegacyTestLaunch::Write(script,winrt::to_string(L"param([string]$EndpointFile,[string]$OutputFile)\r\nGet-ChildItem Env: | Where-Object { $_.Name -match '(?i)API.?KEY|TOKEN|SECRET|AUTH|PROXY|^NODE_OPTIONS$' } | ForEach-Object { Remove-Item -LiteralPath ('Env:'+$_.Name) }\r\n& "+ps(node)+L" "+ps((source/L"src/cascadia/ut_app/DockClaudeMemoryToolsWorker.mjs").wstring())+L" "+ps(configPath.wstring())+L"\r\nexit $LASTEXITCODE\r\n"));
         auto root=Launch(script,endpoint,output,false);VERIFY_IS_TRUE(static_cast<bool>(root));runtime->StartBroker(memory,"conpty-workspace",root.get());{std::ofstream file{endpoint};file<<winrt::to_string(runtime->_capturePipe);}
         const auto until=GetTickCount64()+120000;
         while(WaitForSingleObject(root.get(),20)==WAIT_TIMEOUT&&GetTickCount64()<until)runtime->_capture->Poll();

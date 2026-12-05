@@ -1,4 +1,4 @@
-<!--
+﻿<!--
     Copyright (c) Microsoft Corporation. All rights reserved. Licensed under
     the MIT License. See LICENSE in the project root for license information.
 -->
@@ -57,6 +57,90 @@
             </Grid.Background>
         </Grid>
 
+        <Grid x:Name="DockHome"
+              Grid.Row="2"
+              Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+              Visibility="Collapsed">
+            <Grid.Resources>
+                <Style TargetType="TextBlock">
+                    <Setter Property="FontFamily" Value="ms-appx:///NotoSansSC.ttf#Noto Sans SC" />
+                </Style>
+            </Grid.Resources>
+            <Grid
+                  MaxWidth="800"
+                  Margin="24"
+                  ColumnSpacing="24"
+                  RowSpacing="28"
+                  VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="*" />
+                </Grid.RowDefinitions>
+                <StackPanel x:Name="DockHomeBrand" Grid.ColumnSpan="2"
+                            HorizontalAlignment="Center" Spacing="12"
+                            AutomationProperties.Name="Agent Dock">
+                    <Border Width="64" Height="64" CornerRadius="14"
+                            Background="{ThemeResource SystemControlHighlightAccentBrush}">
+                        <Viewbox Width="42" Height="42">
+                            <Canvas Width="42" Height="42">
+                                <Path Stroke="{ThemeResource SystemControlHighlightAltBaseHighBrush}"
+                                      StrokeThickness="2.5" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      Data="M7,8 H35 V29 H7 Z M13,15 L18,19 L13,23 M22,23 H28 M14,35 H28" />
+                            </Canvas>
+                        </Viewbox>
+                    </Border>
+                    <TextBlock Text="Agent Dock" HorizontalAlignment="Center"
+                               FontSize="28" FontWeight="SemiBold" />
+                </StackPanel>
+                <Grid Grid.Row="1" RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="最近项目" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock x:Name="DockHomeProjectsStatus" Grid.Row="1"
+                               Text="正在加载…" TextWrapping="Wrap" />
+                    <ListView x:Name="DockHomeProjects" Grid.Row="1"
+                              MaxHeight="360" IsItemClickEnabled="True"
+                              SelectionMode="None" AutomationProperties.Name="最近项目" />
+                </Grid>
+                <Grid Grid.Row="1" Grid.Column="1" RowSpacing="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                    </Grid.RowDefinitions>
+                    <TextBlock Text="最近会话" FontSize="16" FontWeight="SemiBold" />
+                    <TextBlock x:Name="DockHomeSessionsStatus" Grid.Row="1"
+                               Text="正在加载…" TextWrapping="Wrap" />
+                    <ListView x:Name="DockHomeSessions" Grid.Row="1"
+                              MaxHeight="360" IsItemClickEnabled="True"
+                              SelectionMode="None" AutomationProperties.Name="最近会话" />
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <Grid x:Name="DockSessionOpening" Grid.Row="2" Visibility="Collapsed"
+              Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+              AutomationProperties.AutomationId="DockSessionOpening">
+            <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" MaxWidth="420"
+                        Margin="24" Spacing="12">
+                <ProgressRing x:Name="DockSessionProgress" Width="32" Height="32"
+                              HorizontalAlignment="Center" />
+                <TextBlock x:Name="DockSessionOpeningTitle" TextAlignment="Center" FontSize="18"
+                           FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock x:Name="DockSessionOpeningDetail" TextAlignment="Center" TextWrapping="Wrap" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8">
+                    <Button x:Name="DockSessionRetry" Content="重试" Visibility="Collapsed" />
+                    <Button x:Name="DockSessionBack" Content="返回" />
+                </StackPanel>
+            </StackPanel>
+        </Grid>
+
         <!--
             GH#12775 et. al: After switching to ControlsV2, it seems that
             delay-loading a dialog causes the ContentDialog to be assigned a
@@ -105,7 +189,7 @@
                               MaxHeight="100"
                               Margin="0,8,0,0">
                     <TextBlock x:Name="ClipboardText"
-                               FontFamily="Cascadia Mono"
+                               FontFamily="{ThemeResource ContentControlThemeFontFamily}"
                                TextWrapping="Wrap" />
                 </ScrollViewer>
             </StackPanel>
@@ -143,7 +227,7 @@
                 </TextBlock.ContextFlyout>
                 <Run x:Name="CouldNotOpenUriReason" /> <LineBreak /> <LineBreak />
                 <Run x:Name="UnopenedUri"
-                     FontFamily="Cascadia Mono" />
+                     FontFamily="{ThemeResource ContentControlThemeFontFamily}" />
             </TextBlock>
         </ContentDialog>
 

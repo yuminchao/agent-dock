@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 
 #include "pch.h"
@@ -104,6 +104,17 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         Connection(connection);
 
         _terminal->SetWriteInputCallback([this](std::wstring_view wstr) {
+            // Codex CLI 在 ConPTY 启动时可能将默认颜色回包当作编辑器输入。
+            const auto defaultColorReply = [&](std::wstring_view prefix, std::wstring_view suffix) {
+                if (!wstr.starts_with(prefix) || !wstr.ends_with(suffix)) return false;
+                const auto resource = wstr.substr(prefix.size());
+                return resource.starts_with(L"10;rgb:") || resource.starts_with(L"11;rgb:");
+            };
+            if (defaultColorReply(L"\x1b]", L"\x1b\\") || defaultColorReply(L"\x9d", L"\x9c"))
+            {
+                const auto connection = _connection ? _connection.try_as<TerminalConnection::ConptyConnection>() : nullptr;
+                if (connection && connection.SuppressDefaultColorReplies()) return;
+            }
             _pendingResponses.append(wstr);
         });
 
@@ -208,9 +219,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                 .debounce = true,
                 .trailing = true,
             },
-            [this, weakThis = get_weak(), dispatcher = _dispatcher]() {
-                dispatcher.TryEnqueue(DispatcherQueuePriority::Normal, [weakThis]() {
-                    if (const auto self = weakThis.get(); self && !self->_IsClosing())
+            [this, weakThis = get_weak(), dispatcher = _dispatcher, epoch = _callbackEpoch.load()]() {
+                dispatcher.TryEnqueue(DispatcherQueuePriority::Normal, [weakThis, epoch]() {
+                    if (const auto self = weakThis.get(); self && self->_callbackEpoch == epoch && !self->_IsClosing())
                     {
                         self->OutputIdle.raise(*self, nullptr);
                     }
@@ -246,8 +257,8 @@ namespace winrt::Microsoft::Terminal::Control::implementation
                 .delay = std::chrono::milliseconds{ 8 },
                 .trailing = true,
             },
-            [weakThis = get_weak()](const auto& update) {
-                if (auto core{ weakThis.get() }; core && !core->_IsClosing())
+            [weakThis = get_weak(), epoch = _callbackEpoch.load()](const auto& update) {
+                if (auto core{ weakThis.get() }; core && core->_callbackEpoch == epoch && !core->_IsClosing())
                 {
                     // GH#20219: re-evaluate if we're hovering over a hyperlink after scrolling
                     core->_refreshHoveredCell();
@@ -287,6 +298,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         // for our engines while we're not attached to anything.
         _renderer->TriggerTeardown();
 
+        // 渲染线程停止排队后失效旧代次，覆盖 teardown 期间排入旧 UI 队列的延续。
+        ++_callbackEpoch;
+
         // Clear out any throttled funcs that we had wired up to run on this UI
         // thread. These will be recreated in _setupDispatcherAndCallbacks, when
         // we're re-attached to a new control (on a possibly new UI thread).
@@ -297,7 +311,9 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     void ControlCore::AttachToNewControl()
     {
-        AttachInitialConnectionDispatcher(Windows::System::DispatcherQueue::GetForCurrentThread());
+        // 将关闭检查与节流回调的线程归属一起迁移至新控件所在的 UI 线程。
+        _dispatcher = Windows::System::DispatcherQueue::GetForCurrentThread();
+        AttachInitialConnectionDispatcher(_dispatcher);
         _setupDispatcherAndCallbacks();
         // Bubble this up, so our new control knows how big we want the font.
         _raiseFontSizeChanged();
@@ -1015,7 +1031,11 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         const IControlAppearance newAppearance{ focused ? _settings : _unfocusedAppearance };
         // Update the terminal core with its new Core settings
         _terminal->UpdateAppearance(newAppearance);
-        if ((focused || !_hasUnfocusedAppearance) && _focusedColorSchemeOverride)
+        if (_appearanceColorSchemeOverride)
+        {
+            _terminal->UpdateColorScheme(_appearanceColorSchemeOverride);
+        }
+        else if ((focused || !_hasUnfocusedAppearance) && _focusedColorSchemeOverride)
         {
             _terminal->UpdateColorScheme(_focusedColorSchemeOverride);
         }
@@ -1109,12 +1129,20 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         _stashedColorScheme.reset();
     }
 
+    bool ControlCore::SetAppearanceColorScheme(const Core::ICoreScheme& scheme)
+    {
+        const auto lock = _terminal->LockForWriting();
+        if(_appearanceColorSchemeOverride==scheme)return false;
+        _appearanceColorSchemeOverride=scheme;
+        return true;
+    }
+
     void ControlCore::SetOverrideColorScheme(const Core::ICoreScheme& scheme)
     {
         const auto lock = _terminal->LockForWriting();
         _focusedColorSchemeOverride = scheme;
 
-        _terminal->UpdateColorScheme(scheme ? scheme : _settings.as<Core::ICoreScheme>());
+        _terminal->UpdateColorScheme(_appearanceColorSchemeOverride ? _appearanceColorSchemeOverride : (scheme ? scheme : _settings.as<Core::ICoreScheme>()));
         _renderer->TriggerRedrawAll(true);
     }
 
@@ -2092,9 +2120,10 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
         // Concurrent read of _dispatcher is safe, because Detach() calls TriggerTeardown()
         // which blocks until this call returns. _dispatcher will only be changed afterwards.
+        const auto epoch = _callbackEpoch.load();
         co_await wil::resume_foreground(_dispatcher);
 
-        if (auto core{ weakThis.get() })
+        if (auto core{ weakThis.get() }; core && core->_callbackEpoch == epoch)
         {
             // `this` is safe to use now
 

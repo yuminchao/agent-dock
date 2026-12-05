@@ -1,4 +1,4 @@
-// Copyright (c) Microsoft Corporation.
+﻿// Copyright (c) Microsoft Corporation.
 // Licensed under the MIT license.
 //
 // This file contains much of the code related to tab management for the
@@ -218,7 +218,7 @@ namespace winrt::TerminalApp::implementation
 
         // This kicks off TabView::SelectionChanged, in response to which
         // we'll attach the terminal's Xaml control to the Xaml root.
-        _tabView.SelectedItem(tabViewItem);
+        if (!_dockOpeningInBackground) _tabView.SelectedItem(tabViewItem);
         _QueueDockRefresh();
     }
 
@@ -266,8 +266,8 @@ namespace winrt::TerminalApp::implementation
     // - Handle changes in tab layout.
     void TerminalPage::_UpdateTabView()
     {
-        // 左侧导航接管会话入口，保留原生集合和行为；登记加载失败仍使用顶部回退。
-        if (_dockStore)
+        // 左侧导航接管会话入口，保留原生集合和行为；模型加载失败仍显示侧栏错误状态。
+        if (_dockWorkbench)
         {
             DockNavigation().Visibility(!_isInFocusMode && (!_isFullscreen || _showTabsFullscreen) ? Visibility::Visible : Visibility::Collapsed);
             if (_tabView) _tabView.Visibility(Visibility::Collapsed);
@@ -855,42 +855,55 @@ namespace winrt::TerminalApp::implementation
     //   tab's Closed event.
     safe_void_coroutine TerminalPage::_CloseFocusedPane()
     {
-        if (const auto activeTab{ _GetFocusedTabImpl() })
+        if (const auto tab = _GetFocusedTabImpl())
         {
             _UnZoomIfNeeded();
-
-            if (const auto pane{ activeTab->GetActivePane() })
-            {
-                const auto weak = get_weak();
-
-                // Check if we should warn before closing a single pane
-                // (only triggers on Always. Automatic doesn't warn for single pane)
-                const auto setting = _settings.GlobalSettings().ConfirmOnClose();
-                if (setting == ConfirmOnClose::Always)
-                {
-                    // If this is the last pane, closing it closes the tab,
-                    // so use the tab dialog text instead.
-                    const auto kind = activeTab->GetLeafPaneCount() == 1 ? ConfirmCloseDialogKind::Tab : ConfirmCloseDialogKind::Pane;
-                    auto warningResult = co_await _ShowConfirmCloseDialog(kind);
-
-                    // Hold a strong reference to `this` for the rest of the
-                    // method; we may be the last holder after `co_await`.
-                    auto strong = weak.get();
-                    if (!strong || warningResult != ContentDialogResult::Primary)
-                    {
-                        co_return;
-                    }
-                }
-
-                if (co_await _PaneConfirmCloseReadOnly(pane))
-                {
-                    if (const auto strong = weak.get())
-                    {
-                        _HandleClosePaneRequested(pane);
-                    }
-                }
-            }
+            if (const auto pane = tab->GetActivePane()) co_await _CloseTargetPane(tab, pane);
         }
+    }
+
+    // 关闭指定窗格，确认后重新核验归属并等待原生移除。
+    // Args: tab/pane 为固定目标。Returns: 移除 true，取消或失去归属 false。Raises: UI 异常。
+    winrt::Windows::Foundation::IAsyncOperation<bool> TerminalPage::_CloseTargetPane(winrt::com_ptr<Tab> tab, std::shared_ptr<Pane> pane)
+    {
+        const auto strong = get_strong();
+        const auto targetControl = pane->GetTerminalControl();
+        const auto targetContentId = targetControl ? std::optional<uint64_t>{ targetControl.ContentId() } : std::nullopt;
+        const auto belongs = [&] {
+            uint32_t index{};
+            if (!_tabs.IndexOf(*tab, index)) return false;
+            const auto root = tab->GetRootPane();
+            return root && root->WalkTree([&](const auto& candidate) {
+                const auto control = candidate->GetTerminalControl();
+                const bool matches = targetContentId ? control && control.ContentId() == *targetContentId : candidate == pane;
+                if (matches) pane = candidate;
+                return matches;
+            });
+        };
+        if (!belongs()) co_return false;
+        if (_settings.GlobalSettings().ConfirmOnClose() == ConfirmOnClose::Always)
+        {
+            const auto kind = tab->GetLeafPaneCount() == 1 ? ConfirmCloseDialogKind::Tab : ConfirmCloseDialogKind::Pane;
+            const auto result = co_await _ShowConfirmCloseDialog(kind);
+            if (!belongs() || result != ContentDialogResult::Primary) co_return false;
+        }
+        // 确认等待期间目标可能迁出；先重新定位当前所有者，才可修改只读状态。
+        if (pane->ContainsReadOnly())
+        {
+            const auto result = co_await _ShowCloseReadOnlyDialog();
+            if (!belongs() || result != ContentDialogResult::Primary) co_return false;
+            pane->WalkTree([](const auto& current) {
+                if (const auto control = current->GetTerminalControl(); control && control.ReadOnly()) control.ToggleReadOnly();
+            });
+        }
+        if (!belongs()) co_return false;
+        _HandleClosePaneRequested(pane);
+        for (size_t attempt = 0; attempt < 500 && belongs(); ++attempt)
+        {
+            co_await winrt::resume_after(std::chrono::milliseconds{10});
+            co_await winrt::resume_foreground(_tabView.Dispatcher());
+        }
+        co_return !belongs();
     }
 
     // Method Description:
@@ -1112,6 +1125,8 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_UpdatedSelectedTab(const winrt::TerminalApp::Tab& tab)
     {
+        if (_dockOpeningInBackground) return;
+        if (!_dockHostOpening) _DockDismissSessionOpening();
         _DockSyncSelectedTab(tab, true);
 
         // Unfocus all the tabs.
@@ -1124,6 +1139,7 @@ namespace winrt::TerminalApp::implementation
         {
             _tabContent.Children().Clear();
             _tabContent.Children().Append(tab.Content());
+            DockHome().Visibility(Visibility::Collapsed);
 
             // GH#7409: If the tab switcher is open, then we _don't_ want to
             // automatically focus the new tab here. The tab switcher wants
@@ -1136,7 +1152,7 @@ namespace winrt::TerminalApp::implementation
             // get tossed back to the focused terminal control, so we don't
             // need to worry about focus getting lost.
             const auto p = CommandPaletteElement();
-            if (!p || p.Visibility() != Visibility::Visible)
+            if (!_dockSettingsOpen && !_dockPendingSession && (!p || p.Visibility() != Visibility::Visible))
             {
                 tab.Focus(FocusState::Programmatic);
                 _UpdateMRUTab(tab);
@@ -1319,6 +1335,8 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_FocusCurrentTab(const bool focusAlways)
     {
+        if (_dockSettingsOpen || _dockPendingSession) return;
+
         // We don't want to set focus on the tab if fly-out is open as it will
         // be closed TODO GH#5400: consider checking we are not in the opening
         // state, by hooking both Opening and Open events

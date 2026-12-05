@@ -9,6 +9,8 @@
 #include <dwmapi.h>
 #include <TerminalThemeHelpers.h>
 #include <CoreWindow.h>
+#include <winrt/Windows.UI.Xaml.Input.h>
+#include <winrt/Windows.UI.Xaml.Controls.h>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -472,6 +474,32 @@ void IslandWindow::_OnGetMinMaxInfo(const WPARAM /*wParam*/, const LPARAM lParam
     auto lpMinMaxInfo = reinterpret_cast<LPMINMAXINFO>(lParam);
     lpMinMaxInfo->ptMinTrackSize.x = lroundf(width * pxPerDip) + nonClientSizeScaled.width;
     lpMinMaxInfo->ptMinTrackSize.y = lroundf(height * pxPerDip) + nonClientSizeScaled.height;
+}
+
+bool IslandWindow::PreTranslateTextInput(const MSG& message) noexcept
+{
+    try
+    {
+        if (!_source || !message.hwnd ||
+            (GetAncestor(message.hwnd, GA_ROOT) != GetHandle() &&
+             GetAncestor(message.hwnd, GA_ROOTOWNER) != GetHandle()))
+            return false;
+
+        const auto content = _source.Content();
+        const auto root = content ? content.XamlRoot() : XamlRoot{ nullptr };
+        if (!root) return false;
+        const auto focused = winrt::Windows::UI::Xaml::Input::FocusManager::GetFocusedElement(root);
+        if (!focused.try_as<Controls::TextBox>() && !focused.try_as<Controls::PasswordBox>() &&
+            !focused.try_as<Controls::RichEditBox>()) return false;
+
+        const auto interop = _source.try_as<IDesktopWindowXamlSourceNative2>();
+        BOOL handled{};
+        return interop && SUCCEEDED(interop->PreTranslateMessage(&message, &handled)) && handled;
+    }
+    catch (...)
+    {
+        return false;
+    }
 }
 
 [[nodiscard]] LRESULT IslandWindow::MessageHandler(UINT const message, WPARAM const wparam, LPARAM const lparam) noexcept

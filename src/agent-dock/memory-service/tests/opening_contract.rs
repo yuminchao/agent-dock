@@ -85,7 +85,7 @@ fn external_edit_is_source_and_invalid_notes_pause_opening() {
         "新描述"
     );
     std::fs::write(d.path().join("shared-memory/rules/a.md"), "没有描述").unwrap();
-    assert!(build_opening(&mut s, &c).is_err());
+    assert!(!build_opening(&mut s, &c).unwrap().problems.is_empty());
     assert_eq!(
         s.read(&c, Scope::Personal, "rules/a.md").unwrap().content,
         "没有描述"
@@ -167,7 +167,7 @@ fn unsafe_frontmatter_and_external_overbudget_are_preserved() {
     s.write(&c, Scope::Personal, "MEMORY.md", 0, "ok").unwrap();
     let huge = "中".repeat(401);
     std::fs::write(d.path().join("shared-memory/MEMORY.md"), &huge).unwrap();
-    assert!(build_opening(&mut s, &c).is_err());
+    assert!(!build_opening(&mut s, &c).unwrap().problems.is_empty());
     assert_eq!(
         s.read(&c, Scope::Personal, "MEMORY.md").unwrap().content,
         huge

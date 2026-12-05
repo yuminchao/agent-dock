@@ -92,8 +92,45 @@ test('system hook reads exact metadata and fresh opening, whitelists index, neve
   const injected=JSON.parse(output.system[1]);assert.equal(injected.personal_summary,'PERSONAL_UNIQUE 个人🙂');assert.equal(injected.project_summary,'PROJECT_UNIQUE 项目🚀');assert.equal(injected.notes[0].description,'INDEX_UNIQUE 索引🧭');
   enabled=false;const off={system:['ORIGINAL']};await hook({sessionID:'ses_exact'},off);assert.deepEqual(off.system,['ORIGINAL']);
   const other={system:[]};await hook({sessionID:'other'},other);await hook({},other);assert.deepEqual(other.system,[]);assert.equal(metadataCalls,2);
-  enabled=true;info.version='wrong';const mismatch={system:['ORIGINAL']};await hook({sessionID:'ses_exact'},mismatch);assert.deepEqual(mismatch.system,['ORIGINAL']);
+  enabled=true;info.version='' ;const mismatch={system:['ORIGINAL']};await hook({sessionID:'ses_exact'},mismatch);assert.deepEqual(mismatch.system,['ORIGINAL']);
   info.version='1.17.11';info.directory='other';await hook({sessionID:'ses_exact'},mismatch);assert.deepEqual(mismatch.system,['ORIGINAL']);
   assert.equal(frames.filter(frame=>frame.event.request==='opening').length,2);assert.ok(frames.every(frame=>!frame.event.message));await plugin.dispose();
  }finally{for(const [key,value] of [['AGENT_DOCK_EVENT_PIPE',previous.pipe],['AGENT_DOCK_NATIVE_SESSION_ID',previous.native]])if(value===undefined)delete process.env[key];else process.env[key]=value;await new Promise(resolve=>server.close(resolve));}
+});
+
+test('1.19.5 official metadata uses the actual queued plugin pipe and stops after dispose',async()=>{
+ const keys=['AGENT_DOCK_EVENT_PIPE','AGENT_DOCK_NATIVE_SESSION_ID','AGENT_DOCK_CLIENT_VERSION'];const previous=keys.map(key=>process.env[key]);
+ const pipe=process.platform==='win32'?'\\\\.\\pipe\\dock-opencode-official-'+process.pid:path.join(tmpdir(),'dock-official-'+process.pid);
+ const frames=[];const server=net.createServer(socket=>{let text='';socket.on('data',data=>{text+=data;if(!text.includes('\n'))return;frames.push(JSON.parse(text));socket.end('{"source_opened":true}\n');});});
+ await new Promise(resolve=>server.listen(pipe,resolve));process.env.AGENT_DOCK_EVENT_PIPE=pipe;process.env.AGENT_DOCK_CLIENT_VERSION='1.19.5';delete process.env.AGENT_DOCK_NATIVE_SESSION_ID;
+ try{
+ const plugin=await Plugin({directory:'work',client:{session:{message:()=>{throw Error('no body');}}}});
+ const info={id:'ses_exact',directory:'work',version:'1.19.5',title:'标题',time:{created:1}};
+ const emit=event=>plugin.event({event});
+ await emit({type:'session.status',properties:{sessionID:'ses_exact',status:{type:'busy'}}});assert.equal(frames.length,0);
+ await emit({type:'session.created',properties:{info}});
+ for(const type of ['busy','idle','retry'])await emit({type:'session.status',properties:{sessionID:'ses_exact',status:{type}}});
+ await emit({type:'session.updated',properties:{info}});
+ await emit({type:'session.updated',properties:{info:{...info,directory:'other'}}});
+ await emit({type:'session.status',properties:{sessionID:'other',status:{type:'busy'}}});
+ assert.equal(frames.length,4);assert.ok(frames.every(frame=>frame.event.source_version==='1.19.5'&&!frame.event.message));
+ assert.equal((await plugin.dispose()).unsent,0);
+ await emit({type:'session.status',properties:{sessionID:'ses_exact',status:{type:'busy'}}});assert.equal(frames.length,4);
+ }finally{keys.forEach((key,index)=>{if(previous[index]===undefined)delete process.env[key];else process.env[key]=previous[index];});await new Promise(resolve=>server.close(resolve));}
+});
+
+test('child first and rejected receipt never poison a later main session binding',async()=>{
+ const keys=['AGENT_DOCK_EVENT_PIPE','AGENT_DOCK_NATIVE_SESSION_ID','AGENT_DOCK_CLIENT_VERSION'];const previous=keys.map(key=>process.env[key]);
+ const pipe=process.platform==='win32'?'\\\\.\\pipe\\dock-opencode-parent-'+process.pid:path.join(tmpdir(),'dock-parent-'+process.pid);
+ const frames=[];const server=net.createServer(socket=>{let text='';socket.on('data',data=>{text+=data;if(!text.includes('\n'))return;const frame=JSON.parse(text);frames.push(frame);socket.end(JSON.stringify({source_opened:frame.event.native_event.properties.info?.id!=='ses_rejected'})+'\n');});});
+ await new Promise(resolve=>server.listen(pipe,resolve));process.env.AGENT_DOCK_EVENT_PIPE=pipe;process.env.AGENT_DOCK_CLIENT_VERSION='1.19.5';delete process.env.AGENT_DOCK_NATIVE_SESSION_ID;
+ try{
+ const plugin=await Plugin({directory:'work',client:{session:{}}});
+ const info={id:'ses_child',parentID:'ses_parent',directory:'work',version:'1.19.5',time:{created:1}};
+ await plugin.event({event:{type:'session.created',properties:{info}}});assert.equal(frames.length,0);
+ await plugin.event({event:{type:'session.created',properties:{info:{...info,id:'ses_rejected',parentID:null}}}});assert.equal(frames.length,1);
+ await plugin.event({event:{type:'session.created',properties:{info:{...info,id:'ses_main',parentID:null}}}});
+ await plugin.event({event:{type:'session.status',properties:{sessionID:'ses_main',status:{type:'busy'}}}});
+ assert.equal(frames.length,3);assert.equal(frames[2].event.native_event.properties.sessionID,'ses_main');assert.equal((await plugin.dispose()).unsent,1);
+ }finally{keys.forEach((key,index)=>{if(previous[index]===undefined)delete process.env[key];else process.env[key]=previous[index];});await new Promise(resolve=>server.close(resolve));}
 });

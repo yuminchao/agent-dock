@@ -2,7 +2,6 @@
 #include "DockServiceHosts.h"
 #include "DockMemoryDrafts.h"
 #include "DockMemoryRecovery.h"
-#include "DockMemoryModelRecovery.h"
 #include "Utils.h"
 #include <filesystem>
 #include <shlobj.h>
@@ -51,10 +50,7 @@ namespace agent_dock::memory_ui
         }
         HistoryHostResult response;
         if (attempted) *attempted = true;
-        if (method == "__model_get") response = host->GetModelSettings(channel);
-        else if (method == "__model_save") response = host->ConfigureModel(channel,params["endpoint"].asString(),params["model"].asString(),params["key"].asString(),params["explicit_ack"].asBool());
-        else if (method == "__organizer_status") response = host->OrganizerStatus(channel);
-        else {
+        {
             Json::Value request{Json::objectValue};
             request["id"] = "memory-ui-" + std::to_string(++sequence);
             request["method"] = method; request["params"] = std::move(params);
@@ -68,17 +64,190 @@ namespace agent_dock::memory_ui
         return response;
     }
 
+    struct ProjectMemoryDetails
+    {
+        ContentDialog dialog;
+        ListView notes;
+        TextBlock status;
+        TextBox preview;
+        Button notepadButton;
+        std::string previewContent;
+        std::string workspace;
+        std::shared_ptr<MemoryChannel> channel;
+        uint64_t channelEpoch{};
+        std::atomic<bool> closed{};
+        bool busy{};
+        HWND hwnd{};
+
+        // 将服务返回的正文另存为 UTF-8 临时副本并交给记事本。
+        // Args: owner 为窗口，content 为已读取的记忆。Returns: 无。Raises: 文件或进程启动失败。
+        static void OpenNotepad(HWND owner, const std::string& content)
+        {
+            wchar_t system[MAX_PATH]{}, temp[MAX_PATH]{}, file[MAX_PATH]{};
+            const auto systemSize = GetSystemDirectoryW(system, ARRAYSIZE(system));
+            const auto tempSize = GetTempPathW(ARRAYSIZE(temp), temp);
+            if (!systemSize || systemSize >= ARRAYSIZE(system) || !tempSize || tempSize >= ARRAYSIZE(temp))
+                throw std::runtime_error("preview paths");
+            const auto notepad = std::filesystem::path{system} / L"notepad.exe";
+            if (!GetTempFileNameW(temp, L"adk", 0, file))
+                throw std::runtime_error("preview file");
+            try
+            {
+                std::ofstream output{std::filesystem::path{file}, std::ios::binary};
+                output.exceptions(std::ios::failbit | std::ios::badbit);
+                output.write("\xEF\xBB\xBF", 3);
+                output.write(content.data(), static_cast<std::streamsize>(content.size()));
+                output.close();
+                const auto args = L"\"" + std::wstring{file} + L"\"";
+                if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL)) <= 32)
+                    throw std::runtime_error("notepad launch");
+            }
+            catch (...)
+            {
+                DeleteFileW(file);
+                throw;
+            }
+        }
+
+        // 读取固定项目的清单或文件快照，并回到窗口更新结果。
+        // Args: self 为详情视图，name 为空时读取清单。Returns: 异步完成。
+        static safe_void_coroutine Load(std::shared_ptr<ProjectMemoryDetails> self, std::string name = {})
+        {
+            if (self->busy || self->closed) co_return;
+            self->busy = true;
+            const bool listing = name.empty();
+            self->notes.IsEnabled(false);
+            self->notepadButton.IsEnabled(false);
+            self->previewContent.clear();
+            self->preview.Text(L"");
+            self->preview.Header(box_value(L"正文预览"));
+            self->status.Text(listing ? L"正在加载项目记忆…" : L"正在读取正文…");
+            const auto dispatcher = self->dialog.Dispatcher();
+            HistoryHostResult response;
+            co_await resume_background();
+            try
+            {
+                Json::Value params{Json::objectValue};
+                params["scope"] = "project";
+                if (!listing) params["name"] = name;
+                response = Exchange(self->workspace, self->channel, self->channelEpoch, self->closed,
+                                    listing ? "memory.inventory" : "memory.read_raw", std::move(params));
+            }
+            catch (...)
+            {
+                response = {HistoryHostError::Unavailable, {}, L"记忆服务不可用"};
+            }
+            co_await resume_foreground(dispatcher);
+            if (self->closed) co_return;
+            self->busy = false;
+            self->notes.IsEnabled(true);
+            try
+            {
+                if (!response.ok() || response.response.isMember("error"))
+                    throw std::runtime_error("memory read");
+                const auto& result = response.response["result"];
+                if (listing)
+                {
+                    const auto& documents = result["documents"];
+                    if (!documents.isArray()) throw std::invalid_argument("inventory");
+                    for (const auto& document : documents)
+                    {
+                        if (!document["name"].isString()) throw std::invalid_argument("document name");
+                        ListViewItem item;
+                        item.Tag(box_value(to_hstring(document["name"].asString())));
+                        TextBlock label;
+                        label.Text(to_hstring(document["name"].asString()));
+                        label.TextWrapping(TextWrapping::Wrap);
+                        item.Content(label);
+                        self->notes.Items().Append(item);
+                    }
+                    self->status.Text(documents.empty() ? L"该项目暂无记忆" : L"");
+                }
+                else
+                {
+                    if (!result["exists"].isBool() || !result["exists"].asBool() || !result["content"].isString())
+                        throw std::invalid_argument("document no longer exists");
+                    self->previewContent = result["content"].asString();
+                    self->preview.Header(box_value(to_hstring(name)));
+                    self->preview.Text(to_hstring(self->previewContent));
+                    self->notepadButton.IsEnabled(true);
+                    self->status.Text(self->previewContent.empty() ? L"文件为空" : L"");
+                }
+            }
+            catch (...)
+            {
+                self->status.Text(listing ? L"无法加载项目记忆" : L"无法读取此记忆");
+            }
+        }
+
+        // 构造顶部标签页并加载项目记忆。Args: workspace 为固定项目，title/owner 标识窗口。Returns: 详情视图。
+        static std::shared_ptr<ProjectMemoryDetails> Create(std::string workspace, const hstring& title, HWND owner)
+        {
+            auto self = std::make_shared<ProjectMemoryDetails>();
+            self->workspace = std::move(workspace);
+            self->hwnd = owner;
+            self->dialog.Title(box_value(title));
+            self->dialog.CloseButtonText(L"关闭");
+            Pivot tabs;
+            PivotItem memory;
+            memory.Header(box_value(L"项目记忆"));
+            StackPanel panel;
+            panel.MaxWidth(460);
+            panel.Spacing(8);
+            self->notes.MaxHeight(132);
+            self->notes.SelectionMode(ListViewSelectionMode::Single);
+            self->notes.IsItemClickEnabled(true);
+            self->notes.ItemClick([weak = std::weak_ptr{self}](const auto&, const ItemClickEventArgs& args) {
+                if (const auto view = weak.lock())
+                    if (const auto item = args.ClickedItem().try_as<ListViewItem>())
+                        Load(view, to_string(unbox_value<hstring>(item.Tag())));
+            });
+            self->preview.IsReadOnly(true);
+            self->preview.AcceptsReturn(true);
+            self->preview.TextWrapping(TextWrapping::Wrap);
+            self->preview.Height(190);
+            ScrollViewer::SetVerticalScrollBarVisibility(self->preview, ScrollBarVisibility::Auto);
+            self->notepadButton.Content(box_value(L"用记事本打开"));
+            self->notepadButton.Click([weak = std::weak_ptr{self}](const auto&, const auto&) {
+                if (const auto view = weak.lock())
+                {
+                    try
+                    {
+                        OpenNotepad(view->hwnd, view->previewContent);
+                    }
+                    catch (...)
+                    {
+                        view->status.Text(L"无法打开记事本");
+                    }
+                }
+            });
+            panel.Children().Append(self->status);
+            panel.Children().Append(self->notes);
+            panel.Children().Append(self->preview);
+            panel.Children().Append(self->notepadButton);
+            memory.Content(panel);
+            tabs.Items().Append(memory);
+            self->dialog.Content(tabs);
+            Load(self);
+            return self;
+        }
+
+        // 关闭后撤销当前视图的记忆服务通道。Args: self 为详情视图。Returns: 异步完成。
+        static safe_void_coroutine Close(std::shared_ptr<ProjectMemoryDetails> self)
+        {
+            self->closed = true;
+            co_await resume_background();
+            try { Exchange(self->workspace, self->channel, self->channelEpoch, self->closed, "__release", {}); }
+            catch (...) {}
+        }
+    };
+
     struct View : std::enable_shared_from_this<View>
     {
         ContentDialog dialog;
-        TextBox modelEndpoint, modelName;
-        PasswordBox modelKey;
-        CheckBox modelConsent;
-        TextBlock modelState, modelSnapshot;
-        Json::Value modelPublicSnapshot;
-        uint64_t modelReviewedEpoch{};
-        Button modelRefresh, modelSave, modelDiscard, modelAcknowledge;
-        bool modelDirty{}, modelUpdating{}, modelUnknown{}, modelReviewed{};
+        TextBox instructionsPreview;
+        TextBlock instructionsState;
+        Button instructionsRefresh, instructionsOpen;
         ComboBox scope, versions;
         ToggleSwitch enabled;
         ListView notes;
@@ -113,14 +282,9 @@ namespace agent_dock::memory_ui
         void Busy(bool value)
         {
             busy = value;
-            if (modelReviewed) {
-                auto& service=DockServiceHosts::Shared(); std::unique_lock lock{service.gate,std::try_to_lock};
-                if (!lock.owns_lock() || modelReviewedEpoch!=service.epoch) modelReviewed=false;
-            }
-            for (auto b : {modelRefresh,modelDiscard}) b.IsEnabled(!value);
-            modelSave.IsEnabled(!value && !modelUnknown);
-            modelAcknowledge.IsEnabled(!value && modelUnknown && modelReviewed);
-            modelEndpoint.IsEnabled(!value); modelName.IsEnabled(!value); modelKey.IsEnabled(!value); modelConsent.IsEnabled(!value);
+            instructionsRefresh.IsEnabled(!value);
+            instructionsOpen.IsEnabled(!value);
+
             for (auto b : {refresh,load,history,exportFile,lesson,adr}) b.IsEnabled(!value);
             scope.IsEnabled(!value); notes.IsEnabled(!value); name.IsEnabled(!value); editor.IsEnabled(!value);
             versions.IsEnabled(!value); adrSlug.IsEnabled(!value); adrTitle.IsEnabled(!value);
@@ -218,84 +382,50 @@ namespace agent_dock::memory_ui
                 self->status.Text(self->recovery.Pending() ? L"先前变更结果仍未知。写入／删除／恢复请重读原文件；ADR创建／开关请核对原范围清单后明确确认。" : self->uncertain ? L"磁盘版本已变化，旧草稿保留在编辑器。请导出草稿或明确放弃草稿后重新读取；禁止自动覆盖。" : L"操作完成。个人摘要约400 token、项目摘要约1200、笔记约2000；保存由服务严格校验，不截断。关闭记忆仍可手动管理。");
             } catch (...) { if (MutationRecovery::Unknown(method,attempted,HistoryHostError::InvalidFrame,false)) { self->recovery.Mark(method,requestedScope,params["name"].asString()); self->uncertain=true; } self->updating = false; self->Busy(false); self->status.Text(L"服务响应格式错误，编辑草稿保留；已派发变更需先核对结果再明确确认"); }
         }
-        // 将真实整理状态转换为中文，不将暂停或失败描述为成功。
-        // Args: reason: 服务固定状态词。 Returns: 可见状态。 Raises: 内存分配失败。
-        static std::string OrganizerLabel(const std::string& reason)
+        // 读取配置的只读预览，按需在记事本中打开同一文件。
+        // Args: self 为当前视图；openFile 表示打开真实配置。Returns: 异步完成。Raises: 错误显示到状态。
+        static safe_void_coroutine RunInstructions(std::shared_ptr<View> self, bool openFile = false)
         {
-            if (reason=="model_not_configured") return "暂停：未配置模型";
-            if (reason=="trusted_source_unavailable") return "暂停：缺少可信结构化来源";
-            if (reason=="over_budget_draft_retained") return "预算暂停：候选草稿保留";
-            if (reason=="previous_organization_interrupted") return "Interrupted：先前整理已中断";
-            if (reason=="disabled") return "暂停：总开关关闭";
-            if (reason=="running" || reason=="model_busy") return "执行中";
-            if (reason=="waiting_for_idle" || reason=="idle") return "待空闲（5分钟）";
-            if (reason=="completed") return "最近整理已完成";
-            if (reason=="checking_due_sources") return "检查待整理来源";
-            if (reason=="cleanup_complete") return "清理已完成";
-            if (reason=="retry_scheduled") return "失败后等待有限重试";
-            if (reason=="source_rejected") return "来源未通过验证，未提交整理";
-            return "暂停或待处理："+reason;
-        }
-        // 独立模型管理调用，不进入正文变更恢复；超时自动只读核对且必须用户明确确认。
-        // Args: self: 视图；saveSettings: 是否发布配置；acknowledgeSettings: 只读复核后确认。 Returns: 异步完成。 Raises: 错误显示到模型状态。
-        static safe_void_coroutine RunModel(std::shared_ptr<View> self, bool saveSettings, bool acknowledgeSettings = false)
-        {
-            if (self->closed || self->busy || (saveSettings && self->modelUnknown) || (acknowledgeSettings && (!self->modelUnknown || !self->modelReviewed))) co_return;
-            const auto expectedSnapshot=self->modelPublicSnapshot; const auto expectedEpoch=self->modelReviewedEpoch;
-            self->modelReviewed=false;
-            Json::Value params{Json::objectValue};
-            if (saveSettings) {
-                params["endpoint"] = to_string(self->modelEndpoint.Text()); params["model"] = to_string(self->modelName.Text());
-                params["key"] = to_string(self->modelKey.Password()); params["explicit_ack"] = self->modelConsent.IsChecked().Value();
-            }
-            const auto dispatcher=self->dialog.Dispatcher(); const auto generation=++self->generation;
-            self->Busy(true); self->modelState.Text(L"读取／保存模型配置中；此操作不发送用户正文…");
-            HistoryHostResult response, checked, organizer; bool attempted{}, unknown{}, currentEpoch{}; uint64_t readEpoch{};
+            if (self->closed || self->busy) co_return;
+            const auto dispatcher = self->dialog.Dispatcher();
+            const auto generation = ++self->generation;
+            self->Busy(true);
+            HistoryHostResult response;
+            std::filesystem::path config;
             co_await resume_background();
-            try {
-                response=Exchange(self->workspace,self->channel,self->channelEpoch,self->closed,saveSettings ? "__model_save" : "__model_get",params,&attempted);
-                params.removeMember("key");
-                unknown=saveSettings && attempted && ((!response.ok() && response.error!=HistoryHostError::Busy && response.error!=HistoryHostError::Unauthorized) || response.response["error"]["code"]=="Timeout" || response.response["error"]["code"]=="Unavailable");
-                if (unknown) checked=Exchange(self->workspace,self->channel,self->channelEpoch,self->closed,"__model_get",Json::Value{Json::objectValue});
-                readEpoch=self->channelEpoch;
-                organizer=Exchange(self->workspace,self->channel,self->channelEpoch,self->closed,"__organizer_status",Json::Value{Json::objectValue});
-                { auto& service=DockServiceHosts::Shared(); std::lock_guard lock{service.gate}; currentEpoch=readEpoch==service.epoch && self->channelEpoch==service.epoch; }
-            } catch (...) { params.removeMember("key"); response={HistoryHostError::Unavailable,{},L"配置服务不可用"}; unknown=saveSettings && attempted; }
-            co_await resume_foreground(dispatcher);
-            if (self->closed || generation!=self->generation) co_return;
-            const bool success=response.ok() && !response.response.isMember("error");
-            if (unknown) self->modelUnknown=true;
-            const auto& settings=unknown ? checked.response : response.response;
-            const bool settingsRead=(unknown ? checked.ok() && !checked.response.isMember("error") : success) && currentEpoch;
-            if (settingsRead) {
-                self->modelPublicSnapshot=settings; self->modelReviewedEpoch=readEpoch;
-                self->modelSnapshot.Text(to_hstring("服务实际公开配置（与编辑草稿独立）：\n地址："+(settings["endpoint"].isString() ? settings["endpoint"].asString() : "未配置")+
-                    "\n模型："+(settings["model"].isString() ? settings["model"].asString() : "未配置")+
-                    "\n云端授权："+(settings["allow_cloud"].asBool() ? "是" : "否")+"；有凭据："+(settings["has_key"].asBool() ? "是" : "否")));
-                auto& service=DockServiceHosts::Shared();
-                if (!ApplyModelReview(service.gate,service.epoch,readEpoch,expectedEpoch,settings==expectedSnapshot,
-                    acknowledgeSettings,self->modelUnknown,self->modelReviewed)) {
-                    self->modelSnapshot.Text(L"前台应用结果时服务代已改变或服务正忙。此快照不可确认，请重新只读刷新并核对。");
-                }
-            } else self->modelSnapshot.Text(L"未取得当前服务代的可核对公开配置，请再次只读刷新；禁止确认或重复保存。");
-            if (success && !self->modelUnknown && !acknowledgeSettings && (!self->modelDirty || saveSettings)) {
-                self->modelUpdating=true;
-                self->modelEndpoint.Text(settings["endpoint"].isString() ? to_hstring(settings["endpoint"].asString()) : L"");
-                self->modelName.Text(settings["model"].isString() ? to_hstring(settings["model"].asString()) : L"");
-                self->modelConsent.IsChecked(settings["allow_cloud"].asBool());
-                self->modelUpdating=false;
-                if (saveSettings) { self->modelKey.Password(L""); self->modelDirty=false; }
+            try
+            {
+                if (openFile) config = DockServiceHosts::Shared().InstructionsPath();
+                response = Exchange(self->workspace, self->channel, self->channelEpoch, self->closed,
+                                    "memory.instructions.get", Json::Value{Json::objectValue});
             }
-            std::string message;
-            if (self->modelUnknown) message="配置结果未知，禁止自动重试。请核对下方独立的服务实际公开配置；确认时会再次只读复核。若配置或服务代变化，必须重新核对并再次确认。";
-            else if (acknowledgeSettings) message="已只读复核当前配置并明确确认。原输入草稿保留，未重复更新密钥。";
-            else if (!success) message="配置失败，旧设置保留，输入草稿保留："+response.response["error"]["code"].asString();
-            else message=saveSettings ? "配置已保存。" : "已读取公开配置。";
-            if (settings["has_key"].isBool()) message+=settings["has_key"].asBool() ? " 当前有凭据（不回显值）。" : " 当前无凭据。";
-            if (settings["cleanupPending"]==true) message+=" 新配置已保存，旧凭据待清理。";
-            if (organizer.ok() && organizer.response["paused_reason"].isString()) message+=" 整理状态："+OrganizerLabel(organizer.response["paused_reason"].asString())+"（暂停／中断不表示完成；空闲阈值5分钟）。";
-            else message+=" 整理状态暂不可用。";
-            self->modelState.Text(to_hstring(message)); self->Busy(false);
+            catch (...) { response = {HistoryHostError::Unavailable, {}, L"记忆配置不可用"}; }
+            co_await resume_foreground(dispatcher);
+            if (self->closed || generation != self->generation) co_return;
+            const bool success = response.ok() && response.response["result"]["content"].isString();
+            self->instructionsPreview.Text(success ? to_hstring(response.response["result"]["content"].asString()) : hstring{});
+            self->instructionsState.Text(success ? L"修改配置文件后可刷新预览。" : L"无法读取有效的记忆配置。");
+            if (openFile)
+            {
+                try
+                {
+                    if (config.empty() || !std::filesystem::is_regular_file(config)) throw std::runtime_error("missing instructions");
+                    wchar_t system[MAX_PATH]{};
+                    const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
+                    if (!length || length >= ARRAYSIZE(system)) throw std::runtime_error("system directory");
+                    const auto notepad = std::filesystem::path{system} / L"notepad.exe";
+                    const auto args = L"\"" + config.wstring() + L"\"";
+                    if (reinterpret_cast<INT_PTR>(ShellExecuteW(self->hwnd, L"open", notepad.c_str(), args.c_str(), nullptr, SW_SHOWNORMAL)) <= 32)
+                        throw std::runtime_error("notepad launch");
+                    self->instructionsState.Text(L"已打开配置。保存后可刷新预览。");
+                }
+                catch (...) { self->instructionsState.Text(L"无法用记事本打开记忆配置文件。"); }
+            }
+            self->Busy(false);
+            if (success && !self->known) {
+                Json::Value inventory{Json::objectValue}; inventory["scope"] = self->Scope();
+                Run(self,"memory.inventory",inventory);
+            }
         }
         // 原生保存文件对话框兼容管理员；文件实际写入后台完成。
         // Args: self: 生命周期。 Returns: 异步完成。 Raises: 错误显示到状态。
@@ -340,17 +470,23 @@ namespace agent_dock::memory_ui
             StackPanel panel; panel.Spacing(8); panel.Width(460);
             panel.Children().Append(Text(L"长期记忆与聊天历史独立。关闭不删除文件，也不能撤回已进入 CLI 的内容。笔记必须有非空 description；ADR 状态 proposed / accepted / deprecated / superseded。"));
             self->enabled.Header(box_value(L"自动记忆总开关")); panel.Children().Append(self->enabled);
-            panel.Children().Append(Text(L"自动整理模型（仅用户管理；关闭记忆仍可配置）。保存配置不发送正文，只有后续开启且有已授权来源时才请求模型。"));
-            self->modelEndpoint.PlaceholderText(L"模型 API base URL：本地 loopback HTTP 或云端 HTTPS"); panel.Children().Append(self->modelEndpoint);
-            self->modelName.PlaceholderText(L"模型名称"); panel.Children().Append(self->modelName);
-            self->modelKey.PlaceholderText(L"新 API Key（留空明确清除旧凭据；本地可无 key）"); panel.Children().Append(self->modelKey);
-            auto consentText=Text(L"允许云端整理：发送已授权的 User 非引用片段及个人／项目记忆上下文；工具输出、引用不当作用户事实。非本机 HTTPS 必须勾选。"); consentText.Width(410); self->modelConsent.Content(consentText);
-            self->modelConsent.IsChecked(false); panel.Children().Append(self->modelConsent);
-            self->modelRefresh=ButtonFor(L"读取模型公开设置及整理状态"); self->modelSave=ButtonFor(L"保存模型配置（留空 key 将清除凭据）");
-            self->modelDiscard=ButtonFor(L"明确丢弃模型表单草稿／新密钥"); self->modelAcknowledge=ButtonFor(L"已核对配置结果，明确允许新的保存");
-            for (auto b : {self->modelRefresh,self->modelSave,self->modelDiscard,self->modelAcknowledge}) panel.Children().Append(b);
-            self->modelState=Text(L"尚未读取整理状态。凭据值永不回显。"); panel.Children().Append(self->modelState);
-            self->modelSnapshot=Text(L"尚未读取服务实际公开配置"); panel.Children().Append(self->modelSnapshot);
+            panel.Children().Append(Text(L"全局记忆要求"));
+            self->instructionsPreview.IsReadOnly(true);
+            self->instructionsPreview.AcceptsReturn(true);
+            self->instructionsPreview.TextWrapping(TextWrapping::Wrap);
+            self->instructionsPreview.Height(150);
+            ScrollViewer::SetVerticalScrollBarVisibility(self->instructionsPreview, ScrollBarVisibility::Auto);
+            panel.Children().Append(self->instructionsPreview);
+            StackPanel instructionsActions;
+            instructionsActions.Orientation(Orientation::Horizontal);
+            instructionsActions.Spacing(8);
+            self->instructionsOpen = ButtonFor(L"用记事本打开配置");
+            self->instructionsRefresh = ButtonFor(L"刷新预览");
+            instructionsActions.Children().Append(self->instructionsOpen);
+            instructionsActions.Children().Append(self->instructionsRefresh);
+            panel.Children().Append(instructionsActions);
+            self->instructionsState = Text(L"");
+            panel.Children().Append(self->instructionsState);
             self->scope.Items().Append(box_value(L"个人")); ComboBoxItem project; project.Content(box_value(L"当前项目")); project.IsEnabled(!self->workspace.empty()); self->scope.Items().Append(project); self->scope.SelectedIndex(0); panel.Children().Append(self->scope);
             self->refresh = ButtonFor(L"刷新列表及总开关"); panel.Children().Append(self->refresh);
             self->notes.Height(110); panel.Children().Append(self->notes);
@@ -370,15 +506,9 @@ namespace agent_dock::memory_ui
             self->status = Text(L"请选择范围并刷新"); panel.Children().Append(self->status);
             ScrollViewer scroll; scroll.Content(panel); scroll.VerticalScrollBarVisibility(ScrollBarVisibility::Auto); self->dialog.Content(scroll);
             const std::weak_ptr<View> weak=self;
-            self->modelRefresh.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) RunModel(s,false); });
-            self->modelSave.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) RunModel(s,true); });
-            self->modelDiscard.Click([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->busy) { s->modelUpdating=true; s->modelKey.Password(L""); s->modelUpdating=false; s->modelDirty=false; RunModel(s,false); } });
-            self->modelAcknowledge.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) RunModel(s,false,true); });
-            self->modelEndpoint.TextChanged([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->modelUpdating) { s->modelDirty=true; s->modelReviewed=false; s->Busy(s->busy); } });
-            self->modelName.TextChanged([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->modelUpdating) { s->modelDirty=true; s->modelReviewed=false; s->Busy(s->busy); } });
-            self->modelKey.PasswordChanged([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->modelUpdating) { s->modelDirty=true; s->modelReviewed=false; s->Busy(s->busy); } });
-            auto consentChanged=[weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->modelUpdating) { s->modelDirty=true; s->modelReviewed=false; s->Busy(s->busy); } };
-            self->modelConsent.Checked(consentChanged); self->modelConsent.Unchecked(consentChanged);
+            self->instructionsRefresh.Click([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s); });
+            self->instructionsOpen.Click([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s, true); });
+            self->dialog.Opened([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s); });
             self->acknowledge.Click([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->busy && s->recovery.CanAcknowledge(s->Scope(),s->channelEpoch)) { Json::Value p; p["scope"]=s->Scope(); Run(s,"memory.status",p); } });
             self->refresh.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { Json::Value p; p["scope"]=s->Scope(); Run(s,"memory.inventory",p); } });
             self->load.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { s->Stash(); s->CancelConfirm(); Json::Value p; p["scope"]=s->Scope(); p["name"]=to_string(s->name.Text()); Run(s,"memory.read",p); } });
@@ -397,7 +527,7 @@ namespace agent_dock::memory_ui
             self->lesson.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { if(s->loadedName!="lesson.md" || s->Scope()!=s->loadedScope || to_string(s->name.Text())!=s->loadedName) { s->status.Text(L"请先读取目标范围 lesson.md，避免覆盖其他文件"); return; } if (!s->baseline.empty() || !s->editor.Text().empty()) { s->status.Text(L"模板只可填入空文件。现有正文或草稿已保留；请先导出，必要时明确删除该文件再读取空版本。"); return; } s->Stash(); Json::Value p; p["kind"]="lesson"; Run(s,"memory.templates",p); } });
             self->adr.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { s->Stash(); Json::Value p; p["scope"]=s->Scope(); p["slug"]=to_string(s->adrSlug.Text()); p["title"]=to_string(s->adrTitle.Text()); Run(s,"memory.create_adr",p); } });
             self->discard.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { if (s->busy) return; s->drafts.Forget(s->loadedScope,s->loadedName); s->editor.Text(to_hstring(s->baseline)); s->allowClose=s->drafts.Empty(); s->CancelConfirm(); s->Busy(false); s->status.Text(L"已明确放弃当前草稿；其他文件草稿仍保留，请逐一处理后关闭"); } });
-            self->dialog.Closing([weak](auto&&,const ContentDialogClosingEventArgs& args) { if(auto s=weak.lock()) { s->Stash(); if(s->busy || s->modelDirty) { args.Cancel(true); s->modelState.Text(L"模型操作进行中或有未保存设置／密钥。请保存或明确丢弃模型草稿后关闭。"); return; } if(!s->allowClose && !s->drafts.Empty()) { args.Cancel(true); s->status.Text(L"有未保存草稿，关闭已取消。请保存或导出后明确放弃每篇草稿，再关闭。"); } } });
+            self->dialog.Closing([weak](auto&&,const ContentDialogClosingEventArgs& args) { if(auto s=weak.lock()) { s->Stash(); if(s->busy) { args.Cancel(true); s->status.Text(L"操作进行中，请稍后关闭。"); return; } if(!s->allowClose && !s->drafts.Empty()) { args.Cancel(true); s->status.Text(L"有未保存草稿，关闭已取消。请保存或导出后明确放弃每篇草稿，再关闭。"); } } });
             self->Busy(false);
             return self;
         }

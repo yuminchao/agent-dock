@@ -2,6 +2,9 @@
 #include "../TerminalApp/DockStore.h"
 #include "../TerminalApp/DockLifecycle.h"
 #include "../TerminalApp/DockHistoryLabels.h"
+#include "../TerminalApp/DockSearch.h"
+#include "../TerminalApp/DockLabels.h"
+#include "../TerminalApp/DockSsh.h"
 #include <filesystem>
 #include <cwctype>
 #include <fstream>
@@ -10,6 +13,209 @@ using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(SshProfilesPersistAuthenticationAndQuoteIdentityPath)
+    {
+        using namespace agent_dock::ssh;
+        GUID id{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&id));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(id).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto path = root / L"ssh.json";
+        const Connection password{ L"Password server", L"example.test", L"operator", L"2222", {}, false };
+        const Connection key{ L"Key server", L"2001:db8::1", L"operator", L"22", LR"(C:\SSH Keys\test key)", true };
+        Save(path, { password, key });
+        const auto saved = Load(path);
+        VERIFY_ARE_EQUAL(size_t{ 2 }, saved.size());
+        const auto keyCommand = Commandline(LR"(C:\Program Files\OpenSSH\ssh.exe)", saved.at(0));
+        VERIFY_IS_TRUE(keyCommand.find(LR"(-i "C:\SSH Keys\test key" -- 2001:db8::1)") != std::wstring::npos);
+        VERIFY_IS_TRUE(IsSshCommandline(winrt::hstring{ keyCommand }));
+        VERIFY_IS_TRUE(IsSshCommandline(L"SSH.EXE -V"));
+        VERIFY_IS_FALSE(IsSshCommandline(L"cmd.exe /c echo ssh.exe"));
+        const auto passwordCommand = Commandline(L"ssh.exe", saved.at(1));
+        VERIFY_IS_TRUE(passwordCommand.find(L"PreferredAuthentications=password,keyboard-interactive") != std::wstring::npos);
+        VERIFY_IS_TRUE(passwordCommand.find(L"-p 2222 -l \"operator\"") != std::wstring::npos);
+        auto invalid = password;
+        invalid.host = L"-oProxyCommand=anything";
+        VERIFY_THROWS(Validate(invalid), std::invalid_argument);
+        VERIFY_THROWS(Save(path, { password, password }), std::invalid_argument);
+        VERIFY_ARE_EQUAL(size_t{ 2 }, Load(path).size());
+    }
+    TEST_METHOD(NativeMergeIsAtomicScopedAndRejectsActiveConflict)
+    {
+        using namespace agent_dock;
+        GUID guid{};VERIFY_SUCCEEDED(CoCreateGuid(&guid));auto root=std::filesystem::temp_directory_path()/winrt::to_hstring(guid).c_str();std::filesystem::create_directories(root/L"other");
+        auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(root);});DockStore store{(root/L"state.json").wstring()};
+        auto w=store.AddWorkspace(root.wstring(),L"w");auto other=store.AddWorkspace((root/L"other").wstring(),L"other");
+        auto c=store.AddClient({{},w.id,L"cli",{},AgentKind::Codex});auto c2=store.AddClient({{},w.id,L"cli",{},AgentKind::OpenCode});auto c3=store.AddClient({{},other.id,L"cli",{},AgentKind::Codex});
+        auto anchor=store.AddSession({{},w.id,c.id,L"new",{},SessionState::Running,false});
+        auto history=store.AddSession({{},w.id,c.id,L"history",L"native",SessionState::Exited,false});
+        store.AddSession({{},w.id,c2.id,L"isolated",L"native",SessionState::Running,false});store.AddSession({{},other.id,c3.id,L"isolated",L"native",SessionState::Running,false});
+        auto removed=store.MergeNativeSession(anchor.id,w.id,c.id,L"native");VERIFY_ARE_EQUAL(size_t{1},removed.size());VERIFY_IS_TRUE(removed[0]==history.id);
+        VERIFY_ARE_EQUAL(size_t{2},store.Sessions(w.id).size());VERIFY_ARE_EQUAL(size_t{1},store.Sessions(other.id).size());
+        auto competing=store.AddSession({{},w.id,c.id,L"second",{},SessionState::Starting,false});
+        VERIFY_THROWS(store.MergeNativeSession(competing.id,w.id,c.id,L"native"),std::logic_error);
+        VERIFY_IS_TRUE(store.Sessions(w.id).back().nativeId.empty());
+        VERIFY_THROWS(store.MergeNativeSession(anchor.id,other.id,c.id,L"native"),std::invalid_argument);
+        VERIFY_THROWS(store.MergeNativeSession(anchor.id,w.id,c.id,L"wrong"),std::invalid_argument);
+        store.Save();DockStore loaded{(root/L"state.json").wstring()};
+        VERIFY_ARE_EQUAL(size_t{3}, store.Sessions(w.id).size());
+        VERIFY_ARE_EQUAL(size_t{2}, loaded.Sessions(w.id).size());
+    }
+    TEST_METHOD(CatalogRestoreRequiresExactArchivedHistoryAndPreservesName)
+    {
+        using namespace agent_dock;
+        GUID guid{};VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root=std::filesystem::temp_directory_path()/winrt::to_hstring(guid).c_str();std::filesystem::create_directories(root);
+        const auto cleanup=wil::scope_exit([&]{std::filesystem::remove_all(root);});
+        DockStore store{(root/L"state.json").wstring()};auto w=store.AddWorkspace(root.wstring(),L"project");
+        auto c=store.AddClient({{},w.id,L"cli",{},AgentKind::Codex});auto s=store.AddSession({{},w.id,c.id,L"real title",L"native",SessionState::Exited,true});
+        VERIFY_THROWS(store.RestoreCatalogSession(s.id,L"other",c.id,s.nativeId),std::invalid_argument);
+        VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,L"other",s.nativeId),std::invalid_argument);
+        VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,c.id,L"other"),std::invalid_argument);
+        store.RestoreCatalogSession(s.id,w.id,c.id,s.nativeId);
+        VERIFY_IS_TRUE(store.Sessions(w.id)[0].name==L"real title");VERIFY_IS_TRUE(store.Sessions(w.id)[0].id==s.id);
+        VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,c.id,s.nativeId),std::logic_error);
+        store.SetState(s.id,SessionState::Running);VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,c.id,s.nativeId),std::logic_error);
+    }
+    // 原生身份绑定和无标题目录刷新不能覆盖新建名称，有真实标题时才更新。
+    // Args: 无。Returns: 验证原生身份和标题的独立持久化。Raises: 文件或断言错误。
+    TEST_METHOD(CodexChatModeAndMemoryReceiptSurviveReload)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto state = (root / L"state.json").wstring();
+        DockStore store{ state };
+        const auto workspace = store.AddWorkspace(root.wstring(), L"项目");
+        const auto client = store.AddClient({ {}, workspace.id, L"codex", {}, AgentKind::Codex });
+        store.AddSession({ {}, workspace.id, client.id, L"终端", L"terminal-id", SessionState::Exited, false });
+        Session chat{ {}, workspace.id, client.id, L"对话", L"chat-id", SessionState::Exited, false };
+        chat.surface = SessionSurface::CodexChat;
+        const auto created = store.AddSession(chat);
+        const auto receipt = std::string(64, 'a');
+        VERIFY_THROWS(store.RecordChatMemory(created.id, L"other-id", receipt), std::invalid_argument);
+        store.RecordChatMemory(created.id, L"chat-id", receipt);
+        store.Save();
+        const DockStore restored{ state };
+        const auto sessions = restored.Sessions(workspace.id);
+        VERIFY_IS_TRUE(sessions.at(0).surface == SessionSurface::Terminal);
+        VERIFY_IS_TRUE(sessions.at(0).memoryReceipt.empty());
+        VERIFY_IS_TRUE(sessions.at(1).surface == SessionSurface::CodexChat);
+        VERIFY_IS_TRUE(sessions.at(1).memoryReceipt == receipt);
+    }
+    TEST_METHOD(NativeIdentityPreservesNewSessionNameUntilTitleExists)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto state = (root / L"state.json").wstring();
+        DockStore store{state};
+        const auto workspace = store.AddWorkspace(root.wstring(), L"项目");
+        const auto client = store.AddClient({{}, workspace.id, L"codex", {}, AgentKind::Codex});
+        const auto session = store.AddSession({{}, workspace.id, client.id, DockNewSessionName, {}, SessionState::Running, false});
+        const std::wstring nativeId = L"native-session-id";
+        store.BindNativeSession(session.id, workspace.id, client.id, nativeId);
+        store.RenameSession(session.id, DockSessionTitle(store.Sessions(workspace.id)[0].name, nativeId, nativeId));
+        store.Save();
+        DockStore reloaded{state};
+        VERIFY_IS_TRUE(reloaded.Sessions(workspace.id)[0].name == L"新建会话");
+        VERIFY_IS_TRUE(reloaded.Sessions(workspace.id)[0].nativeId == nativeId);
+        reloaded.RenameSession(session.id, DockSessionTitle(reloaded.Sessions(workspace.id)[0].name, nativeId, L"CLI 生成的标题"));
+        reloaded.Save();
+        DockStore titled{state};
+        VERIFY_IS_TRUE(titled.Sessions(workspace.id)[0].name == L"CLI 生成的标题");
+        VERIFY_IS_TRUE(titled.Sessions(workspace.id)[0].nativeId == nativeId);
+    }
+    // 删除只移除指定项目的 Agent 及其会话登记，重新添加后获得新的身份。
+    // Args: 无。Returns: 验证隔离和持久化。Raises: 文件或断言错误。
+    TEST_METHOD(RemoveClientPreservesOtherAgentsAndNativeFiles)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root / L"other");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto native = root / L"native-session.jsonl";
+        { std::ofstream file{native}; file << "native history"; }
+        DockStore store{(root / L"state.json").wstring()};
+        const auto workspace = store.AddWorkspace(root.wstring(), L"项目");
+        const auto other = store.AddWorkspace((root / L"other").wstring(), L"其他项目");
+        const auto client = store.AddClient({{}, workspace.id, L"codex", {}, AgentKind::Codex});
+        const auto sibling = store.AddClient({{}, workspace.id, L"claude", {}, AgentKind::ClaudeCode});
+        const auto foreign = store.AddClient({{}, other.id, L"codex", {}, AgentKind::Codex});
+        store.AddSession({L"removed", workspace.id, client.id, L"旧会话", L"native", SessionState::Exited, false});
+        store.AddSession({L"retained", workspace.id, sibling.id, L"其他 Agent", {}, SessionState::Exited, false});
+        VERIFY_THROWS(store.RemoveClient(other.id, client.id), std::invalid_argument);
+        store.RemoveClient(workspace.id, client.id);
+        store.Save();
+        DockStore reloaded{(root / L"state.json").wstring()};
+        VERIFY_ARE_EQUAL(size_t{1}, reloaded.Clients(workspace.id).size());
+        VERIFY_IS_TRUE(reloaded.Clients(other.id)[0].id == foreign.id);
+        VERIFY_ARE_EQUAL(size_t{1}, reloaded.Sessions(workspace.id).size());
+        VERIFY_IS_TRUE(reloaded.Sessions(workspace.id)[0].clientId == sibling.id);
+        VERIFY_IS_TRUE(std::filesystem::exists(native));
+        const auto added = reloaded.AddClient({{}, workspace.id, L"codex", {}, AgentKind::Codex});
+        VERIFY_IS_TRUE(added.id != client.id);
+    }
+    // 活跃会话禁止删除，失败后仍保留原 Agent 和所有登记。
+    // Args: 无。Returns: 验证状态约束。Raises: 文件或断言错误。
+    TEST_METHOD(RemoveClientRejectsActiveSessions)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        DockStore store{(root / L"state.json").wstring()};
+        const auto workspace = store.AddWorkspace(root.wstring(), L"项目");
+        const auto client = store.AddClient({{}, workspace.id, L"codex", {}, AgentKind::Codex});
+        store.AddSession({L"running", workspace.id, client.id, L"运行", {}, SessionState::Starting, false});
+        VERIFY_THROWS(store.RemoveClient(workspace.id, client.id), std::logic_error);
+        store.SetState(L"running", SessionState::Running);
+        VERIFY_THROWS(store.RemoveClient(workspace.id, client.id), std::logic_error);
+        VERIFY_ARE_EQUAL(size_t{1}, store.Clients(workspace.id).size());
+        VERIFY_ARE_EQUAL(size_t{1}, store.Sessions(workspace.id).size());
+        store.SetState(L"running", SessionState::Failed);
+        store.RemoveClient(workspace.id, client.id);
+        VERIFY_IS_TRUE(store.Clients(workspace.id).empty());
+    }
+    // 同名会话跨项目检索时保持身份，归档记录不出现在候选中。
+    // Args: 无。Returns: 验证搜索定位、字段匹配和数量上限。Raises: 测试或文件错误。
+    TEST_METHOD(SearchPreservesCrossProjectIdentity)
+    {
+        using namespace agent_dock;
+        GUID guid{}; VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root / L"ProjectA");
+        std::filesystem::create_directories(root / L"ProjectB");
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        DockStore store{(root / L"state.json").wstring()};
+        const auto first = store.AddWorkspace((root / L"ProjectA").wstring(), L"同名项目");
+        const auto second = store.AddWorkspace((root / L"ProjectB").wstring(), L"同名项目");
+        const auto firstClient = store.AddClient({L"first-client", first.id, L"codex", {}, AgentKind::Codex});
+        const auto secondClient = store.AddClient({L"second-client", second.id, L"codex", {}, AgentKind::Codex});
+        store.AddSession({L"first-session", first.id, firstClient.id, L"共同标题", L"native-first", SessionState::Running, false});
+        store.AddSession({L"second-session", second.id, secondClient.id, L"共同标题", L"native-second", SessionState::Exited, false});
+        store.AddSession({L"archived", first.id, firstClient.id, L"共同标题", L"native-archived", SessionState::Exited, true});
+        const auto hits = SearchDock(store, L"共同标题");
+        VERIFY_ARE_EQUAL(size_t{2}, hits.size());
+        VERIFY_IS_TRUE(hits[0].workspaceId == first.id && hits[0].sessionId == L"first-session");
+        VERIFY_IS_TRUE(hits[1].workspaceId == second.id && hits[1].sessionId == L"second-session");
+        VERIFY_ARE_EQUAL(size_t{2}, SearchDock(store, L"CODEX").size());
+        VERIFY_ARE_EQUAL(size_t{2}, SearchDock(store, L"pRoJeCtA").size());
+        const auto native = SearchDock(store, L"NATIVE-SECOND");
+        VERIFY_ARE_EQUAL(size_t{1}, native.size());
+        VERIFY_IS_TRUE(native[0].sessionId == L"second-session");
+        VERIFY_ARE_EQUAL(size_t{1}, SearchDock(store, L"共同标题", 1).size());
+        VERIFY_IS_TRUE(SearchDock(store, L"").empty());
+        VERIFY_IS_TRUE(SearchDock(store, L"共同标题", 0).empty());
+        VERIFY_IS_TRUE(SearchDock(store, L"不存在的标题").empty());
+    }
     // 原视图释放后运行时仍能保存首次原生身份；替换运行时使旧通知失去授权。
     // Args: 无。Returns: 磁盘重载、运行时身份及草稿断言。Raises: 测试或文件错误。
     TEST_METHOD(NativeBindingSurvivesViewReleaseAndRejectsStaleRuntime)

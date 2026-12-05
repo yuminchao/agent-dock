@@ -7,6 +7,6 @@ export function openingConfig(nodePath,helperPath) {
  return ['--enable','hooks',
   '-c','mcp_servers.agent_dock_hook.command='+literal(nodePath),
   '-c','mcp_servers.agent_dock_hook.args=['+literal(helperPath)+']',
-  '-c','mcp_servers.agent_dock_hook.env_vars=["AGENT_DOCK_EVENT_PIPE"]',
+  '-c','mcp_servers.agent_dock_hook.env_vars=["AGENT_DOCK_EVENT_PIPE","CODEX_HOME"]',
   '-c',`hooks.SessionStart=[{hooks=[{type="mcp_tool",server="agent_dock_hook",tool="forward_hook",timeout=8,input=${input}}]}]`];
 }

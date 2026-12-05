@@ -2,15 +2,19 @@
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {rejectDuplicateKeys} from './strict-json.mjs';
+import {randomUUID} from 'node:crypto';
+import {logger} from '../../cli-runtime/common/logging.mjs';
 let buffer=Buffer.alloc(0),queue=Promise.resolve(),pending=0;
 const reply=(id,result)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,result})+'\n');
 const error=(id,code,message)=>process.stdout.write(JSON.stringify({jsonrpc:'2.0',id,error:{code,message}})+'\n');
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const validId=value=>typeof value==='string'||(typeof value==='number'&&Number.isSafeInteger(value));
 /** 按官方钩子输入调用有界桥接器。Args: event 官方事件。Returns: hook JSON文本。Raises: 超时或执行错误。 */
-async function forward(event){
+async function forward(event,requestId){
  return await new Promise((resolve,reject)=>{
-  const child=spawn(process.execPath,[fileURLToPath(new URL('./forward.mjs',import.meta.url))],{env:process.env,stdio:['pipe','pipe','ignore']});
+  const argv=[fileURLToPath(new URL('./forward.mjs',import.meta.url))];
+  if(requestId)argv.push(requestId);
+  const child=spawn(process.execPath,argv,{env:process.env,stdio:['pipe','pipe','ignore']});
   const chunks=[];let size=0,settled=false;
   const fail=reason=>{if(settled)return;settled=true;clearTimeout(timer);child.kill();reject(reason);};
   const timer=setTimeout(()=>fail(Error('HookDeadline')),7300);
@@ -42,14 +46,28 @@ async function handle(line){
   return reply(request.id,{protocolVersion:params.protocolVersion,capabilities:{tools:{}},serverInfo:{name:'agent-dock-codex-hook',version:'0.157.1'}});
  }
  if(request.method==='ping')return reply(request.id,{});
- if(request.method==='tools/list')return reply(request.id,{tools:[{name:'forward_hook',description:'Forward Codex lifecycle hook to its native session host',inputSchema:{type:'object',properties:{event:{type:'object'}},required:['event'],additionalProperties:false}}]});
+ if(request.method==='tools/list'){
+  logger.debug('codex_hook_server_ready');
+  return reply(request.id,{tools:[{name:'forward_hook',description:'Forward Codex lifecycle hook to its native session host',inputSchema:{type:'object',properties:{event:{type:'object'}},required:['event'],additionalProperties:false}}]});
+ }
  if(request.method==='tools/call'){
   if(!object(request.params)||request.params.name!=='forward_hook'||!object(request.params.arguments)||
    Object.keys(request.params).some(key=>!['name','arguments','_meta'].includes(key))||
    Object.keys(request.params.arguments).some(key=>key!=='event')||!object(request.params.arguments.event))return error(request.id,-32602,'Invalid params');
   // 普通模型可调用 MCP 工具，因此只允许开场只读请求；绝不接受用户/助手消息注入。
-  if(request.params.arguments?.event?.hook_event_name!=='SessionStart')return reply(request.id,{isError:true,content:[{type:'text',text:'Only read-only opening context is supported'}]});
-  try{const output=await forward(request.params.arguments.event);return reply(request.id,{content:[{type:'text',text:output||'{}'}]});}catch{return reply(request.id,{isError:true,content:[{type:'text',text:'Hook unavailable'}]});}
+  if(!['SessionStart','Stop'].includes(request.params.arguments.event.hook_event_name))return reply(request.id,{isError:true,content:[{type:'text',text:'Only read-only session metadata is supported'}]});
+  const event=request.params.arguments.event;
+  const requestId=event.hook_event_name==='SessionStart'?randomUUID():undefined;
+  const started=Date.now();
+  if(requestId)logger.debug('codex_session_start_received',{requestId});
+  try{
+   const output=await forward(event,requestId);
+   if(requestId)logger.debug('codex_session_start_returned',{requestId,result:output?'returned':'no-context',durationMs:Date.now()-started});
+   return reply(request.id,{content:[{type:'text',text:output||'{}'}]});
+  }catch(error){
+   if(requestId)logger.warn('codex_session_start_returned',{requestId,result:error.message==='HookDeadline'?'timeout':'unavailable',durationMs:Date.now()-started});
+   return reply(request.id,{isError:true,content:[{type:'text',text:'Hook unavailable'}]});
+  }
  }
  error(request.id,-32601,'Method not found');
 }

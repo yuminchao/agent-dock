@@ -36,6 +36,10 @@ namespace agent_dock
         // Returns: 新建或已有客户端。
         // Raises: std::invalid_argument 或 Windows API 错误。
         Client AddClient(Client client);
+        // 移除指定项目的 Agent 及其会话登记，保留磁盘原生会话和历史数据库。
+        // Args: workspaceId/clientId: 已登记的项目和客户端身份。
+        // Returns: 无。Raises: invalid_argument: 归属不匹配；logic_error: 存在活动会话。
+        void RemoveClient(const std::wstring& workspaceId, const std::wstring& clientId);
         // 查询指定工作区的客户端快照。
         // Args: workspaceId: 已登记工作区 ID。
         // Returns: 此工作区的客户端列表。
@@ -55,17 +59,30 @@ namespace agent_dock
         // Args: id: 已登记会话 ID。name: 非空名称。
         // Raises: std::invalid_argument: 会话不存在或名称为空。
         void RenameSession(const std::wstring& id, const std::wstring& name);
+        // 设置项目的固定状态。Args: id 为项目身份，pinned 为目标状态。Raises: 项目不存在。
+        void SetWorkspacePinned(const std::wstring& id, bool pinned);
+        // 记录原生目录提供的时间。Args: id 为会话身份，createdAt/updatedAt 为 UTC 毫秒，0 表示缺失。Raises: 会话不存在。
+        void SetSessionTimes(const std::wstring& id, uint64_t createdAt, uint64_t updatedAt);
         // 将正式 source 身份一次绑定到固定应用会话；拒绝跨项目、客户端或重新绑定。
         // Args: id/workspaceId/clientId: 原绑定；nativeId: 正式来源 ID。 Returns: 无。 Raises: invalid_argument 身份不符。
         void BindNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
+        // 保存 Codex 已接收的记忆指纹。Args: id/nativeId 为应用会话和原生线程身份；receipt 为指纹。Returns: 无。Raises: 身份或指纹无效。
+        void RecordChatMemory(const std::wstring& id, const std::wstring& nativeId, const std::string& receipt);
+        // 原子合并同来源非活动历史，保留原创建身份。Args: 参数为精确绑定。Returns: 被合并 ID。Raises: 身份错误或活动冲突，失败不修改。
+        std::vector<std::wstring> MergeNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
         // 更新会话状态，归档会话不可恢复活动状态。
         // Args: id: 已登记会话 ID。state: 合法状态。
         // Raises: std::invalid_argument: 参数无效；std::logic_error: 归档会话请求活动状态。
         void SetState(const std::wstring& id, SessionState state);
+        // 移除未绑定原生身份的临时会话。Args: id: 会话身份。Returns: 是否移除。
+        bool DiscardUnboundSession(const std::wstring& id);
         // 归档退出或失败的会话，重复归档幂等。
-        // Args: id: 已登记会话 ID。
+        // Args: id: 已登记会话 ID；catalogHidden: 是否由完整同步隐藏。
         // Raises: std::invalid_argument: 会话不存在；std::logic_error: 会话活动中。
-        void Archive(const std::wstring& id);
+        void Archive(const std::wstring& id, bool catalogHidden = false);
+        // 恢复调用者确认由目录扫描隐藏的非活动历史，保留身份和名称。
+        // Args: id/workspaceId/clientId/nativeId: 精确原绑定。Returns: 无。Raises: invalid_argument 绑定不符；logic_error 活动或未归档。
+        void RestoreCatalogSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
     private:
         // 读取并验证版本一快照，成功后一次替换登记。
         // Raises: std::invalid_argument: 快照无效；Windows API 错误。
