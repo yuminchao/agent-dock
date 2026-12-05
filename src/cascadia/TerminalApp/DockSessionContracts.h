@@ -49,7 +49,8 @@ namespace agent_dock
         PinWorkspace,
         UnpinWorkspace,
         RenameSession,
-        FocusRunning
+        FocusRunning,
+        ReorderClients
     };
     enum class HostEventKind
     {
@@ -101,6 +102,7 @@ namespace agent_dock
         std::optional<AgentRegistration> registration;
         std::optional<WorkspaceRegistration> workspace;
         std::wstring sessionTitle;
+        std::vector<std::wstring> orderedClientIds;
     };
     // 原生启动知识：已调用后端但未证实结果时，不能假定进程从未启动。
     enum class NativeStartup

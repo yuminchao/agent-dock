@@ -506,11 +506,6 @@ namespace agent_dock
                 *store = std::move(candidate);
                 op.resolved.target.agentId = client.id;
                 Publish();
-                if (client.kind == AgentKind::Antigravity)
-                {
-                    FinishInitialRegistration(id, true);
-                    return;
-                }
                 const auto window=command.context.originWindowId;
                 // 完整目录回来后再决定默认选择或创建空白会话。
                 GUID refreshId{};winrt::check_hresult(CoCreateGuid(&refreshId));
@@ -820,6 +815,16 @@ namespace agent_dock
                     RemoveScope(command, false);
                     return;
                 }
+                if (command.action == SessionAction::ReorderClients)
+                {
+                    auto candidate = *store;
+                    candidate.ReorderClients(command.context.target.workspaceId, command.orderedClientIds);
+                    ports.save(candidate);
+                    *store = std::move(candidate);
+                    Finish(id, true);
+                    Publish();
+                    return;
+                }
                 if (command.action == SessionAction::Refresh)
                 {
                     if (!operations.at(id).periodicCatalog) Publish();
@@ -829,11 +834,6 @@ namespace agent_dock
                         return;
                     }
                     const auto [w, c] = Source(command.context.target);
-                    if (c.kind == AgentKind::Antigravity)
-                    {
-                        Finish(id, true);
-                        return;
-                    }
                     const auto scope=std::make_pair(w.id,c.id);
                     if(auto previous=catalogOperations.find(scope);previous!=catalogOperations.end())
                     {
@@ -1252,7 +1252,7 @@ namespace agent_dock
             const auto enabled = [&](const auto& client) { return !s.ports.agentEnabled || s.ports.agentEnabled(client.kind); };
             auto client = std::find_if(clients.begin(), clients.end(), [&](const auto& candidate) { return candidate.id == agent && enabled(candidate); });
             if (client == clients.end()) client = std::find_if(clients.begin(), clients.end(), enabled);
-            if (client == clients.end() || client->kind == AgentKind::Antigravity) return;
+            if (client == clients.end()) return;
 
             const auto pending = s.catalogOperations.find({ workspace, client->id });
             if (pending != s.catalogOperations.end() && !s.operations.at(pending->second).result) return;

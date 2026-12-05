@@ -45,6 +45,10 @@ namespace agent_dock
         // Returns: 此工作区的客户端列表。
         // Raises: std::invalid_argument: 工作区不存在。
         std::vector<Client> Clients(const std::wstring& workspaceId) const;
+        // 按目标顺序重排指定工作区的 Agent 分组，要求与现有集合一一对应。
+        // Args: workspaceId: 工作区 ID；orderedClientIds: 目标顺序。
+        // Raises: std::invalid_argument: 工作区不存在或客户端集合不匹配。
+        void ReorderClients(const std::wstring& workspaceId, const std::vector<std::wstring>& orderedClientIds);
         // 登记会话并返回快照。
         // Args: session: 工作区存在、名称非空、状态合法且 ID 全局唯一的会话；非空客户端须属于同一工作区。
         // Returns: 已登记会话，空 ID 自动生成。

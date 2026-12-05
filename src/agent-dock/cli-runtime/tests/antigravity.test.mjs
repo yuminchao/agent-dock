@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import path from 'node:path';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { probe, prepare } from '../clients/antigravity.mjs';
+import { probe, prepare, listSessions } from '../clients/antigravity.mjs';
 import { readFile } from '../common/resources.mjs';
 
 test('Antigravity 探测原生入口并用精确原生 ID 启动 TUI', async () => {
@@ -22,7 +22,9 @@ test('Antigravity 探测原生入口并用精确原生 ID 启动 TUI', async () 
     const runtime = { runProcess: async (_, args) => ({
       code: 0, stdout: args[0] === '--version' ? '1.5.24\n' : '  --conversation  Resume by ID\n',
     }) };
-    assert.equal((await probe(request, runtime)).capabilities.resumeExact, true);
+    const probed = await probe(request, runtime);
+    assert.equal(probed.capabilities.resumeExact, true);
+    assert.equal(probed.capabilities.listSessions, true);
     await prepare(request, runtime);
     assert.deepEqual(JSON.parse(await readFile(request.privateResourceDirectory, 'launch-plan.json')).argv, ['--conversation', nativeSessionId]);
     await assert.rejects(prepare({ ...request, session: { ...request.session, nativeSessionId: '--continue' } }, runtime),
@@ -107,5 +109,101 @@ test('Antigravity 启动时迁移旧发行目录的配置并保留用户条目',
     await assert.rejects(installWorkspaceIntegration(project, path.join(newRelease, ...node), path.join(newRelease, ...script)),
       /configuration key exists/);
     assert.equal(JSON.parse(await readText(config, 'utf8')).mcpServers.agent_dock_memory.command, 'my-tool.exe');
+  } finally { await rm(root, { recursive: true }); }
+});
+
+test('Antigravity 只读目录按项目过滤、排除子会话、回退预览标题并解析 7 位小数时间戳', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdir } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const root = await mkdtemp(path.join(tmpdir(), 'ad-agy-cat-'));
+  try {
+    const project = path.join(root, 'proj');
+    const other = path.join(root, 'other');
+    const agyHome = path.join(root, 'agy-home');
+    await mkdir(project, { recursive: true });
+    await mkdir(other, { recursive: true });
+    await mkdir(agyHome, { recursive: true });
+
+    const dbPath = path.join(agyHome, 'conversation_summaries.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL,
+      last_modified_time DATETIME NOT NULL,
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0
+    )`);
+    const projUri = JSON.stringify([pathToFileURL(project).href]);
+    const otherUri = JSON.stringify([pathToFileURL(other).href]);
+    const insert = db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)');
+    insert.run('11111111-1111-4111-8111-111111111111', '新标题', '原始预览', projUri, '2026-12-05 09:07:24.5447911+00:00', '', 0);
+    insert.run('22222222-2222-4222-8222-222222222222', '', '第一行\n第二行预览', projUri, '2026-12-05 09:10:09.7411751+00:00', '', 0);
+    insert.run('33333333-3333-4333-8333-333333333333', '子会话', 'sub', projUri, '2026-12-05 09:11:00.0000000+00:00', '11111111-1111-4111-8111-111111111111', 1);
+    insert.run('44444444-4444-4444-8444-444444444444', '其他项目', 'other', otherUri, '2026-12-05 09:12:00.0000000+00:00', '', 0);
+    db.close();
+
+    const request = {
+      requestId: 'cat-1',
+      operation: 'list-sessions',
+      client: { kind: 'antigravity', configuredPath: path.join(root, 'agy.exe') },
+      scope: { workspaceId: 'w', agentId: 'a', projectPath: project },
+    };
+    const runtime = {
+      env: { ...process.env, ANTIGRAVITY_CLI_HOME: agyHome },
+      probe: async () => ({ configuredPath: request.client.configuredPath, resolvedExecutable: request.client.configuredPath, version: '1.5.24', capabilities: { listSessions: true } }),
+    };
+
+    const page = await listSessions(request, runtime);
+    assert.equal(page.complete, true);
+    assert.equal(page.errors.length, 0);
+    assert.equal(page.entries.length, 2);
+    assert.equal(page.entries[0].nativeId, '11111111-1111-4111-8111-111111111111');
+    assert.equal(page.entries[0].title, '新标题');
+    assert.equal(page.entries[0].updatedAt, Date.parse('2026-12-05T09:07:24.544+00:00'));
+    assert.equal(page.entries[1].nativeId, '22222222-2222-4222-8222-222222222222');
+    assert.equal(page.entries[1].title, '第一行 第二行预览');
+
+    // 修改标题后应触发 SourceRevisionMismatch。
+    const db2 = new DatabaseSync(dbPath);
+    db2.prepare('UPDATE conversation_summaries SET title = ? WHERE conversation_id = ?').run('已改名标题', '11111111-1111-4111-8111-111111111111');
+    db2.close();
+    await assert.rejects(listSessions({ ...request, sourceRevision: page.sourceRevision }, runtime), { code: 'SourceRevisionMismatch' });
+    const updated = await listSessions(request, runtime);
+    assert.equal(updated.entries[0].title, '已改名标题');
+  } finally { await rm(root, { recursive: true }); }
+});
+
+test('Antigravity 目录在数据库缺失时返回空页，缺列时报错 UnsupportedMetadataSchema', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdir } = await import('node:fs/promises');
+  const root = await mkdtemp(path.join(tmpdir(), 'ad-agy-empty-'));
+  try {
+    const project = path.join(root, 'proj');
+    const missingHome = path.join(root, 'missing-home');
+    const brokenHome = path.join(root, 'broken-home');
+    await mkdir(project, { recursive: true });
+    await mkdir(brokenHome, { recursive: true });
+    const request = {
+      requestId: 'cat-2',
+      operation: 'list-sessions',
+      client: { kind: 'antigravity', configuredPath: path.join(root, 'agy.exe') },
+      scope: { workspaceId: 'w', agentId: 'a', projectPath: project },
+    };
+    const fakeProbe = async () => ({ configuredPath: request.client.configuredPath, resolvedExecutable: request.client.configuredPath, version: '1.5.24', capabilities: { listSessions: true } });
+
+    const empty = await listSessions(request, { env: { ...process.env, ANTIGRAVITY_CLI_HOME: missingHome }, probe: fakeProbe });
+    assert.deepEqual(empty.entries, []);
+    assert.equal(empty.complete, true);
+
+    const db = new DatabaseSync(path.join(brokenHome, 'conversation_summaries.db'));
+    db.exec('CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY)');
+    db.close();
+    await assert.rejects(
+      listSessions(request, { env: { ...process.env, ANTIGRAVITY_CLI_HOME: brokenHome }, probe: fakeProbe }),
+      { code: 'UnsupportedMetadataSchema' }
+    );
   } finally { await rm(root, { recursive: true }); }
 });

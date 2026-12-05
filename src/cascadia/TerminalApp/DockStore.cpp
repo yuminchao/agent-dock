@@ -314,6 +314,42 @@ std::vector<Client> DockStore::Clients(const std::wstring& workspaceId) const
     }
     return result;
 }
+void DockStore::ReorderClients(const std::wstring& workspaceId, const std::vector<std::wstring>& orderedClientIds)
+{
+    const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == workspaceId; });
+    if (workspace == _workspaces.end())
+    {
+        throw std::invalid_argument("Unknown workspace");
+    }
+    std::vector<size_t> slots;
+    for (size_t i = 0; i < _clients.size(); ++i)
+    {
+        if (_clients[i].workspaceId == workspaceId) slots.push_back(i);
+    }
+    if (slots.size() != orderedClientIds.size())
+    {
+        throw std::invalid_argument("Client reorder count mismatch");
+    }
+    std::vector<Client> reordered;
+    reordered.reserve(slots.size());
+    for (const auto& id : orderedClientIds)
+    {
+        if (std::ranges::any_of(reordered, [&](const auto& item) { return item.id == id; }))
+        {
+            throw std::invalid_argument("Duplicate client ID in reorder");
+        }
+        const auto found = std::find_if(slots.begin(), slots.end(), [&](size_t slot) { return _clients[slot].id == id; });
+        if (found == slots.end())
+        {
+            throw std::invalid_argument("Unknown client ID in reorder");
+        }
+        reordered.push_back(_clients[*found]);
+    }
+    for (size_t i = 0; i < slots.size(); ++i)
+    {
+        _clients[slots[i]] = std::move(reordered[i]);
+    }
+}
 void DockStore::RenameWorkspace(const std::wstring& id, const std::wstring& name)
 {
     const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == id; });

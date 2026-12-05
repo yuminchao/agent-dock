@@ -119,6 +119,7 @@
     <ClCompile Include="DockHistoryHostTests.cpp" />
     <ClCompile Include="DockHistoryQueryTests.cpp" />
     <ClCompile Include="DockStoreTests.cpp" />
+    <ClCompile Include="DockSettingsTests.cpp" />
     <ClCompile Include="DockSessionCatalogCacheTests.cpp" />
     <ClCompile Include="DockSessionControllerTests.cpp" />
     <ClCompile Include="DockWorkbenchServicesTests.cpp" />

@@ -5,6 +5,7 @@ import { runProcess } from '../common/process.mjs';
 import { createOwnedPlan, cleanupOwnedPlan, memoryBridgeArgs } from '../common/resources.mjs';
 import { nativeProjectPath, applicationRootFromModule } from './codex-launch.mjs';
 import { installWorkspaceIntegration } from './antigravity-config.mjs';
+import { listSessions as readCatalog } from './antigravity-catalog.mjs';
 
 const failure = code => Object.assign(new Error(code), { code });
 export const conversationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -51,8 +52,18 @@ export async function probe(request, runtime = {}) {
     throw failure('UnsupportedVersion');
   }
   return { configuredPath: configured || executable, resolvedExecutable: executable, version,
-    capabilities: { listSessions: false, newSession: true, resumeExact: true,
+    capabilities: { listSessions: true, newSession: true, resumeExact: true,
       identityEvents: true, titleEvents: false, gracefulExit: false } };
+}
+
+/** 探测已验证入口后只读列出 Antigravity 本机会话目录。
+ * Args: request 为标准目录请求；runtime 提供可测试探测器与环境。
+ * Returns: 符合协议的目录页。
+ * Raises: 探测或目录读取错误。
+ */
+export async function listSessions(request, runtime = {}) {
+  await (runtime.probe ?? probe)(request, runtime);
+  return readCatalog(request, runtime);
 }
 
 /** 生成以项目为工作目录的原生终端启动计划。

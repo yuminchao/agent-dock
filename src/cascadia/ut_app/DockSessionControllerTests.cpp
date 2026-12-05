@@ -1256,5 +1256,54 @@ class DockSessionControllerTests
         VERIFY_IS_TRUE(r.preparations[0].mode == PrepareMode::Resume);
         VERIFY_IS_TRUE(r.preparations[0].nativeId == L"known-native");
     }
+    TEST_METHOD(AntigravityCatalogSyncImportsAndRenamesSessions)
+    {
+        DockSessionTestRig r;
+        const auto w = r.AddWorkspace();
+        const auto c = r.AddAgent(w, AgentKind::Antigravity);
+        r.pauseList = true;
+
+        r.Submit(SessionAction::Refresh, L"agy-refresh-1", { w.id, c.id, {} });
+        r.Drain();
+        VERIFY_ARE_EQUAL(size_t{ 1 }, r.listCount);
+        r.catalogReplies.at(0)({ true, w.id, c.id,
+            { { L"11111111-1111-4111-8111-111111111111", L"初始名称", w.path, false, 1000, 2000 } },
+            {}, true, L"rev-1", {} });
+        r.Drain();
+        VERIFY_ARE_EQUAL(size_t{ 1 }, r.store->Sessions(w.id).size());
+        VERIFY_ARE_EQUAL(std::wstring{ L"初始名称" }, r.store->Sessions(w.id)[0].name);
+
+        r.controller->SelectWorkspaceView(1, w.id);
+        r.controller->SelectAgentView(1, w.id, c.id);
+        r.controller->RefreshSelectedCatalog(1);
+        r.Drain();
+        VERIFY_ARE_EQUAL(size_t{ 2 }, r.listCount);
+        r.catalogReplies.at(1)({ true, w.id, c.id,
+            { { L"11111111-1111-4111-8111-111111111111", L"改名后标题", w.path, false, 1000, 3000 } },
+            {}, true, L"rev-2", {} });
+        r.Drain();
+        VERIFY_ARE_EQUAL(std::wstring{ L"改名后标题" }, r.store->Sessions(w.id)[0].name);
+    }
+    TEST_METHOD(ReorderClientsUpdatesSnapshotOrder)
+    {
+        DockSessionTestRig r;
+        const auto w = r.AddWorkspace();
+        const auto c1 = r.AddAgent(w, AgentKind::Codex);
+        const auto c2 = r.AddAgent(w, AgentKind::ClaudeCode);
+        const auto c3 = r.AddAgent(w, AgentKind::Antigravity);
+
+        std::optional<OperationResult> reorderResult;
+        SessionCommand cmd{ SessionAction::ReorderClients, { L"reorder-1", { w.id, {}, {} }, 1 } };
+        cmd.orderedClientIds = { c3.id, c1.id, c2.id };
+        r.controller->Submit(std::move(cmd), [&](OperationResult result) { reorderResult = std::move(result); });
+        r.Drain();
+
+        VERIFY_IS_TRUE(reorderResult.has_value() && reorderResult->ok);
+        const auto clients = r.store->Clients(w.id);
+        VERIFY_ARE_EQUAL(size_t{ 3 }, clients.size());
+        VERIFY_ARE_EQUAL(c3.id, clients[0].id);
+        VERIFY_ARE_EQUAL(c1.id, clients[1].id);
+        VERIFY_ARE_EQUAL(c2.id, clients[2].id);
+    }
 };
 

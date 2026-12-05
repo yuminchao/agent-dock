@@ -94,7 +94,7 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
-            <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="3" SelectionMode="None" Background="Transparent" AutomationProperties.Name="Agent 与会话树" />
+            <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" Grid.Row="3" SelectionMode="None" CanDragItems="False" CanReorderItems="False" Background="Transparent" AutomationProperties.Name="Agent 与会话树" />
             </Grid>
             <Button x:Name="NewTerminalButton" Visibility="Collapsed" AutomationProperties.AutomationId="NewTerminalButton" Grid.Row="2" MinHeight="32" Padding="12,5" Content="新建终端" IsEnabled="False" HorizontalAlignment="Stretch" AutomationProperties.Name="新建终端" />
             <StackPanel Grid.Row="3" Spacing="4">
@@ -175,6 +175,7 @@
                     <Button x:Name="NativeMenuButton" Content="终端菜单" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="原生终端菜单与设置" />
                     <Button x:Name="WindowLayoutButton" Content="窗口布局" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="WindowLayoutButton" AutomationProperties.Name="命名窗口工作区菜单" />
                     <Button x:Name="SshSettingsButton" Content="SSH" Style="{StaticResource DockSettingsMenuItemStyle}" />
+                    <Button x:Name="OpenSettingsFileButton" Content="打开配置文件" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockOpenSettingsFile" />
                 </StackPanel>
             </ScrollViewer>
             <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}" Padding="12,0,0,0">
@@ -187,6 +188,15 @@
                             <StackPanel Orientation="Horizontal" Spacing="12">
                                 <RadioButton x:Name="DarkThemeButton" Content="黑色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockDarkTheme" />
                                 <RadioButton x:Name="LightThemeButton" Content="白色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockLightTheme" />
+                            </StackPanel>
+                            <StackPanel Spacing="6" MaxWidth="360" HorizontalAlignment="Left">
+                                <TextBlock Text="每个 Agent 默认显示会话数" FontSize="15" />
+                                <TextBlock Text="超出部分将折叠，点击展开按钮可查看全部（范围 1~50）" Opacity="0.7" TextWrapping="Wrap" />
+                                <mux:NumberBox x:Name="SessionPreviewLimitBox"
+                                               AutomationProperties.AutomationId="DockSessionPreviewLimit"
+                                               AutomationProperties.Name="每个 Agent 默认显示会话数"
+                                               Minimum="1" Maximum="50" Value="5" SmallChange="1" LargeChange="5"
+                                               SpinButtonPlacementMode="Compact" Width="140" HorizontalAlignment="Left" />
                             </StackPanel>
                         </StackPanel>
                     </ContentControl>

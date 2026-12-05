@@ -967,4 +967,41 @@ class DockStoreTests
         VERIFY_ARE_EQUAL(size_t{1}, store.Clients(second.id).size());
         VERIFY_ARE_EQUAL(size_t{2}, store.Workspaces().size());
     }
+    TEST_METHOD(ReorderClientsPersistsOrderAndRejectsInvalidSets)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::error_code ec; std::filesystem::remove_all(root, ec); });
+        std::filesystem::create_directories(root / L"w1");
+        std::filesystem::create_directories(root / L"w2");
+
+        const auto statePath = (root / L"state.json").wstring();
+        DockStore store{ statePath };
+        const auto w1 = store.AddWorkspace((root / L"w1").wstring(), L"w1");
+        const auto w2 = store.AddWorkspace((root / L"w2").wstring(), L"w2");
+        const auto c1 = store.AddClient({ {}, w1.id, L"codex.exe", {}, AgentKind::Codex });
+        const auto c2 = store.AddClient({ {}, w1.id, L"claude.exe", {}, AgentKind::ClaudeCode });
+        const auto c3 = store.AddClient({ {}, w1.id, L"agy.exe", {}, AgentKind::Antigravity });
+        const auto other = store.AddClient({ {}, w2.id, L"codex.exe", {}, AgentKind::Codex });
+
+        store.ReorderClients(w1.id, { c3.id, c1.id, c2.id });
+        store.Save();
+
+        DockStore reloaded{ statePath };
+        const auto ordered = reloaded.Clients(w1.id);
+        VERIFY_ARE_EQUAL(size_t{ 3 }, ordered.size());
+        VERIFY_ARE_EQUAL(c3.id, ordered[0].id);
+        VERIFY_ARE_EQUAL(c1.id, ordered[1].id);
+        VERIFY_ARE_EQUAL(c2.id, ordered[2].id);
+        VERIFY_ARE_EQUAL(size_t{ 1 }, reloaded.Clients(w2.id).size());
+        VERIFY_ARE_EQUAL(other.id, reloaded.Clients(w2.id)[0].id);
+
+        VERIFY_THROWS(reloaded.ReorderClients(L"missing", { c1.id }), std::invalid_argument);
+        VERIFY_THROWS(reloaded.ReorderClients(w1.id, { c1.id, c2.id }), std::invalid_argument);
+        VERIFY_THROWS(reloaded.ReorderClients(w1.id, { c1.id, c1.id, c2.id }), std::invalid_argument);
+        VERIFY_THROWS(reloaded.ReorderClients(w1.id, { c1.id, c2.id, other.id }), std::invalid_argument);
+        VERIFY_ARE_EQUAL(c3.id, reloaded.Clients(w1.id)[0].id);
+    }
 };

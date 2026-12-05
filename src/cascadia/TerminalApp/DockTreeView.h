@@ -76,6 +76,8 @@ namespace agent_dock
         tree.Resources().Insert(winrt::box_value(L"TreeViewItemPresenterMargin"),winrt::box_value(winrt::Windows::UI::Xaml::Thickness{0,0,0,0}));
         tree.Resources().Insert(winrt::box_value(L"TreeViewItemPresenterPadding"),winrt::box_value(winrt::Windows::UI::Xaml::Thickness{0,2,0,2}));
         tree.SelectionMode(winrt::Microsoft::UI::Xaml::Controls::TreeViewSelectionMode::None);
+        tree.CanDragItems(false);
+        tree.CanReorderItems(false);
         tree.ItemTemplate(winrt::Windows::UI::Xaml::Markup::XamlReader::Load(
             LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><ContentControl Tag="DockTreeRowContent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsTabStop="False" /></DataTemplate>)")
             .as<winrt::Windows::UI::Xaml::DataTemplate>());
@@ -299,6 +301,7 @@ namespace agent_dock
         });
         add.GotFocus([updateEdit](auto&&, auto&&) { updateEdit(); });
         add.LostFocus([updateEdit](auto&&, auto&&) { updateEdit(); });
+        add.IsEnabledChanged([updateEdit](auto&&, auto&&) { updateEdit(); });
         add.Template(Markup::XamlReader::Load(
             LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="HyperlinkButton"><Grid Background="Transparent"><ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Grid></ControlTemplate>)")
             .as<ControlTemplate>());

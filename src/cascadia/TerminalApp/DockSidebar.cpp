@@ -10,11 +10,32 @@
 #include <filesystem>
 #include <fstream>
 #include <json/json.h>
+#include <shellapi.h>
 #include <shlobj.h>
 namespace winrt::TerminalApp::implementation
 {
     namespace
     {
+        // 读取旧版注册表中的更新代理字符串用于首次迁移到 settings.json。
+        std::wstring ReadLegacyUpdateProxy()
+        {
+            wchar_t savedProxy[96]{};
+            DWORD savedBytes = sizeof(savedProxy);
+            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\AgentDock", L"UpdateProxy", RRF_RT_REG_SZ,
+                             nullptr, savedProxy, &savedBytes) == ERROR_SUCCESS)
+            {
+                return std::wstring{ savedProxy };
+            }
+            return {};
+        }
+
+        Windows::UI::Xaml::ElementTheme ThemeFromSetting(std::wstring_view name)
+        {
+            if (name == L"light") return Windows::UI::Xaml::ElementTheme::Light;
+            if (name == L"dark") return Windows::UI::Xaml::ElementTheme::Dark;
+            return Windows::UI::Xaml::ElementTheme::Default;
+        }
+
         // 定位适用于安装版和便携版的当前用户侧栏配置文件。
         // Returns: 用户目录内的 JSON 配置路径。 Raises: 用户目录查询失败。
         std::filesystem::path SidebarWidthPath()
@@ -35,21 +56,149 @@ namespace winrt::TerminalApp::implementation
         SettingsDialog().RequestedTheme(theme);
         const bool changed=_preferredTheme!=theme;
         _preferredTheme=theme;
-        if(changed)
+        _settings.appearance.theme = theme == Windows::UI::Xaml::ElementTheme::Light ? L"light" : L"dark";
+        if(changed && !_syncingSettingsUi)
         {
             try
             {
-                const auto path=SidebarWidthPath().parent_path()/L"appearance.json";
-                std::filesystem::create_directories(path.parent_path());
-                const auto temporary=path.wstring()+L".tmp";
-                Json::Value value;value["theme"]=theme==Windows::UI::Xaml::ElementTheme::Light?"light":"dark";
-                {std::ofstream output{temporary};output<<value;if(!output)throw std::runtime_error{"appearance write"};}
-                THROW_IF_WIN32_BOOL_FALSE(MoveFileExW(temporary.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH));
+                const auto path = agent_dock::SettingsPath();
+                agent_dock::SaveSettings(path, _settings);
+                std::error_code ec;
+                const auto mtime = std::filesystem::last_write_time(path, ec);
+                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
             } catch(...) { }
         }
+        _syncingSettingsUi = true;
         DarkThemeButton().IsChecked(theme==Windows::UI::Xaml::ElementTheme::Dark);
         LightThemeButton().IsChecked(theme==Windows::UI::Xaml::ElementTheme::Light);
+        _syncingSettingsUi = false;
         if(changed && ThemeSelectionChanged)ThemeSelectionChanged(theme);
+    }
+
+    void DockSidebar::SetSessionPreviewLimit(uint32_t limit)
+    {
+        const auto clamped = std::clamp(limit, agent_dock::MinSessionPreviewLimit, agent_dock::MaxSessionPreviewLimit);
+        const bool changed = _settings.appearance.sessionPreviewLimit != clamped;
+        _settings.appearance.sessionPreviewLimit = clamped;
+        _syncingSettingsUi = true;
+        SessionPreviewLimitBox().Value(static_cast<double>(clamped));
+        _syncingSettingsUi = false;
+        if (changed)
+        {
+            try
+            {
+                const auto path = agent_dock::SettingsPath();
+                agent_dock::SaveSettings(path, _settings);
+                std::error_code ec;
+                const auto mtime = std::filesystem::last_write_time(path, ec);
+                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+            } catch(...) { }
+            if (SessionPreviewLimitChanged) SessionPreviewLimitChanged(clamped);
+            if (SettingsChanged) SettingsChanged(_settings);
+        }
+    }
+
+    void DockSidebar::UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate)
+    {
+        if (!mutate) return;
+        auto candidate = _settings;
+        mutate(candidate);
+        const auto path = agent_dock::SettingsPath();
+        agent_dock::SaveSettings(path, candidate);
+        std::error_code ec;
+        const auto mtime = std::filesystem::last_write_time(path, ec);
+        if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+        _ApplyLoadedSettings(candidate, true);
+    }
+
+    void DockSidebar::_ApplyLoadedSettings(const agent_dock::DockSettings& next, bool notify)
+    {
+        const auto previousTheme = _preferredTheme;
+        const auto previousLimit = _settings.appearance.sessionPreviewLimit;
+        _settings = next;
+        const auto nextTheme = ThemeFromSetting(_settings.appearance.theme);
+        _preferredTheme = nextTheme;
+        _syncingSettingsUi = true;
+        if (nextTheme != Windows::UI::Xaml::ElementTheme::Default)
+            SettingsDialog().RequestedTheme(nextTheme);
+        DarkThemeButton().IsChecked(nextTheme == Windows::UI::Xaml::ElementTheme::Dark);
+        LightThemeButton().IsChecked(nextTheme == Windows::UI::Xaml::ElementTheme::Light);
+        SessionPreviewLimitBox().Value(static_cast<double>(_settings.appearance.sessionPreviewLimit));
+        _syncingSettingsUi = false;
+        if (notify)
+        {
+            if (nextTheme != previousTheme && nextTheme != Windows::UI::Xaml::ElementTheme::Default && ThemeSelectionChanged)
+                ThemeSelectionChanged(nextTheme);
+            if (_settings.appearance.sessionPreviewLimit != previousLimit && SessionPreviewLimitChanged)
+                SessionPreviewLimitChanged(_settings.appearance.sessionPreviewLimit);
+            if (SettingsChanged) SettingsChanged(_settings);
+        }
+    }
+
+    bool DockSidebar::ReloadSettingsFromDisk(bool reportError)
+    {
+        try
+        {
+            const auto path = agent_dock::SettingsPath();
+            std::error_code ec;
+            if (!std::filesystem::exists(path, ec)) return false;
+            const auto mtime = std::filesystem::last_write_time(path, ec);
+            if (!ec && _hasSettingsWriteTime && mtime == _lastSettingsWriteTime) return true;
+            const auto parsed = agent_dock::ParseSettingsFile(path);
+            if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+            _ApplyLoadedSettings(parsed, true);
+            return true;
+        }
+        catch (...)
+        {
+            if (reportError) StatusText().Text(L"配置文件格式有误，已保留当前生效设置");
+            return false;
+        }
+    }
+
+    void DockSidebar::_StartSettingsWatcher()
+    {
+        _StopSettingsWatcher();
+        try
+        {
+            const auto dir = agent_dock::SettingsPath().parent_path();
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            _settingsWatchStop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+            if (!_settingsWatchStop) return;
+            const auto stopEvent = _settingsWatchStop.get();
+            const auto dispatcher = Dispatcher();
+            const auto weak = get_weak();
+            _settingsWatchThread = std::thread([dir, stopEvent, dispatcher, weak]() {
+                const auto change = FindFirstChangeNotificationW(
+                    dir.c_str(), FALSE, FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME);
+                if (change == INVALID_HANDLE_VALUE) return;
+                const auto closeChange = wil::scope_exit([&] { FindCloseChangeNotification(change); });
+                HANDLE handles[2]{ stopEvent, change };
+                while (true)
+                {
+                    const auto waited = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+                    if (waited != WAIT_OBJECT_0 + 1) break;
+                    // 防抖 200ms，等待外部编辑器完成原子写入。
+                    if (WaitForSingleObject(stopEvent, 200) == WAIT_OBJECT_0) break;
+                    if (!FindNextChangeNotification(change)) break;
+                    if (dispatcher)
+                    {
+                        dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak]() {
+                            if (const auto self = weak.get()) self->ReloadSettingsFromDisk(true);
+                        });
+                    }
+                }
+            });
+        }
+        catch (...) { }
+    }
+
+    void DockSidebar::_StopSettingsWatcher()
+    {
+        if (_settingsWatchStop) SetEvent(_settingsWatchStop.get());
+        if (_settingsWatchThread.joinable()) _settingsWatchThread.join();
+        _settingsWatchStop.reset();
     }
 
     // 加载原生侧栏 XAML；交互和模型由宿主接入。
@@ -106,20 +255,31 @@ namespace winrt::TerminalApp::implementation
         catch (...) { }
         try
         {
-            std::ifstream input{SidebarWidthPath().parent_path()/L"appearance.json"};
-            Json::Value value; Json::CharReaderBuilder reader;
-            if(input && Json::parseFromStream(reader,input,&value,nullptr) && value["theme"].isString())
-            {
-                if(value["theme"].asString()=="light") _preferredTheme=Windows::UI::Xaml::ElementTheme::Light;
-                else if(value["theme"].asString()=="dark") _preferredTheme=Windows::UI::Xaml::ElementTheme::Dark;
-            }
+            const auto settingsPath = agent_dock::SettingsPath();
+            const auto loaded = agent_dock::LoadOrInitializeSettings(settingsPath, settingsPath.parent_path(), ReadLegacyUpdateProxy());
+            std::error_code ec;
+            const auto mtime = std::filesystem::last_write_time(settingsPath, ec);
+            if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+            _ApplyLoadedSettings(loaded, false);
         } catch(...) { }
-        if(_preferredTheme!=Windows::UI::Xaml::ElementTheme::Default)
-            SettingsDialog().RequestedTheme(_preferredTheme);
-        DarkThemeButton().IsChecked(_preferredTheme==Windows::UI::Xaml::ElementTheme::Dark);
-        LightThemeButton().IsChecked(_preferredTheme==Windows::UI::Xaml::ElementTheme::Light);
-        DarkThemeButton().Checked([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->SelectTheme(Windows::UI::Xaml::ElementTheme::Dark);});
-        LightThemeButton().Checked([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get())self->SelectTheme(Windows::UI::Xaml::ElementTheme::Light);});
+        DarkThemeButton().Checked([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get(); self && !self->_syncingSettingsUi)self->SelectTheme(Windows::UI::Xaml::ElementTheme::Dark);});
+        LightThemeButton().Checked([weak=get_weak()](auto&&,auto&&){if(auto self=weak.get(); self && !self->_syncingSettingsUi)self->SelectTheme(Windows::UI::Xaml::ElementTheme::Light);});
+        SessionPreviewLimitBox().ValueChanged([weak=get_weak()](auto&&, const Microsoft::UI::Xaml::Controls::NumberBoxValueChangedEventArgs& args) {
+            if (auto self = weak.get(); self && !self->_syncingSettingsUi && std::isfinite(args.NewValue()))
+                self->SetSessionPreviewLimit(static_cast<uint32_t>(std::llround(args.NewValue())));
+        });
+        OpenSettingsFileButton().Click([weak=get_weak()](auto&&, auto&&) {
+            if (auto self = weak.get())
+            {
+                try
+                {
+                    const auto path = agent_dock::SettingsPath();
+                    if (!std::filesystem::exists(path)) agent_dock::SaveSettings(path, self->_settings);
+                    ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                }
+                catch (...) { self->StatusText().Text(L"无法打开配置文件"); }
+            }
+        });
         const auto weak = get_weak();
         SplitArea().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });
         AgentHeading().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });
@@ -167,6 +327,7 @@ namespace winrt::TerminalApp::implementation
         Loaded([weak = get_weak()](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
+                self->_StartSettingsWatcher();
                 if (const auto host = self->Parent().try_as<Windows::UI::Xaml::FrameworkElement>())
                 {
                     self->_ClampWidth(host.ActualWidth());
@@ -182,6 +343,7 @@ namespace winrt::TerminalApp::implementation
         Unloaded([weak = get_weak()](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
+                self->_StopSettingsWatcher();
                 self->_hostSizeChangedRevoker.revoke();
                 self->_EndSplit(true);
             }

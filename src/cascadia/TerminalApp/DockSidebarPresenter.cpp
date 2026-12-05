@@ -73,8 +73,8 @@ namespace agent_dock
             const auto nextPlus = nextHeader.Children().GetAt(1).try_as<winrt::Windows::UI::Xaml::Controls::HyperlinkButton>();
             if (previousPlus && nextPlus)
             {
+                // 只同步可用状态，由按钮自身的 IsEnabledChanged 按当前 hover/focus 状态重算透明度。
                 previousPlus.IsEnabled(nextPlus.IsEnabled());
-                previousPlus.Opacity(nextPlus.Opacity());
             }
         }
         else node.Content(candidate.Content());

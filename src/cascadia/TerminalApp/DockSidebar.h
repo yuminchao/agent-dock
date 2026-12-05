@@ -4,6 +4,11 @@
 #include "winrt/Microsoft.UI.Xaml.Controls.h"
 #include "winrt/Windows.UI.Core.h"
 #include "DockSidebar.g.h"
+#include "DockSettings.h"
+#include <atomic>
+#include <filesystem>
+#include <functional>
+#include <thread>
 namespace TerminalAppLocalTests { class TabTests; }
 namespace winrt::TerminalApp::implementation
 {
@@ -19,7 +24,25 @@ namespace winrt::TerminalApp::implementation
         winrt::Windows::UI::Xaml::ElementTheme PreferredTheme() const { return _preferredTheme; }
         void SelectTheme(winrt::Windows::UI::Xaml::ElementTheme theme);
         std::function<void(winrt::Windows::UI::Xaml::ElementTheme)> ThemeSelectionChanged;
+
+        // 读取或更新统一设置（外观、会话默认折叠条数、更新代理、SSH 配置）。
+        const agent_dock::DockSettings& Settings() const { return _settings; }
+        uint32_t SessionPreviewLimit() const { return _settings.appearance.sessionPreviewLimit; }
+        void SetSessionPreviewLimit(uint32_t limit);
+        void UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate);
+        bool ReloadSettingsFromDisk(bool reportError);
+        std::function<void(uint32_t)> SessionPreviewLimitChanged;
+        std::function<void(const agent_dock::DockSettings&)> SettingsChanged;
     private:
+        void _ApplyLoadedSettings(const agent_dock::DockSettings& next, bool notify);
+        void _StartSettingsWatcher();
+        void _StopSettingsWatcher();
+        agent_dock::DockSettings _settings;
+        bool _syncingSettingsUi{};
+        std::filesystem::file_time_type _lastSettingsWriteTime{};
+        bool _hasSettingsWriteTime{};
+        wil::unique_handle _settingsWatchStop;
+        std::thread _settingsWatchThread;
         winrt::Windows::UI::Xaml::ElementTheme _preferredTheme{winrt::Windows::UI::Xaml::ElementTheme::Default};
         friend class TerminalAppLocalTests::TabTests;
         // 重算上下区域，仅首次有效布局推导 180 DIP 偏好。Args: 无。Returns: 无。Raises: XAML 错误。

@@ -13,6 +13,7 @@ namespace agent_dock::ssh
     {
         std::wstring name, host, user, port, key;
         bool useKey{};
+        bool fromSystemConfig{};
     };
 
     // 将凭据绑定到连接名称及端点。Args: connection: SSH 配置。Returns: Windows 凭据名。
@@ -111,9 +112,187 @@ namespace agent_dock::ssh
         THROW_IF_WIN32_BOOL_FALSE(MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
     }
 
+    // 定位当前用户的系统 OpenSSH 配置文件。Returns: ~/.ssh/config 路径。Raises: 无法定位用户目录。
+    inline std::filesystem::path SystemConfigPath()
+    {
+        PWSTR profile{};
+        THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile));
+        const auto release = wil::scope_exit([&] { CoTaskMemFree(profile); });
+        return std::filesystem::path{ profile } / L".ssh" / L"config";
+    }
+
+    // 校验系统 .ssh/config 中的 Host 别名，避免注入命令行参数。
+    inline bool IsValidSystemAlias(std::wstring_view alias)
+    {
+        if (alias.empty() || alias.size() > 100 || alias.front() == L'-') return false;
+        return std::all_of(alias.begin(), alias.end(), [](wchar_t ch) {
+            return ch > 32 && ch != L'*' && ch != L'?' && ch != L'!' && ch != L'"' && ch != L'\'';
+        });
+    }
+
+    // 单向只读解析系统 OpenSSH 配置文件，跳过通配符、否定模式和 Match 块。
+    // Args: configPath: ~/.ssh/config 路径；homeDir: 用于展开 ~ 的用户目录。
+    // Returns: 有效系统连接列表。Raises: 无，读取失败或不存在时返回空列表。
+    inline std::vector<Connection> LoadSystemConfig(const std::filesystem::path& configPath,
+                                                    const std::filesystem::path& homeDir) noexcept
+    {
+        std::vector<Connection> result;
+        try
+        {
+            std::error_code ec;
+            if (!std::filesystem::exists(configPath, ec) || !std::filesystem::is_regular_file(configPath, ec))
+                return result;
+            const auto size = std::filesystem::file_size(configPath, ec);
+            if (ec || size > 1024 * 1024) return result;
+            std::ifstream input{ configPath, std::ios::binary };
+            if (!input) return result;
+
+            const auto trim = [](std::string_view s) {
+                const auto first = s.find_first_not_of(" \t\r\n");
+                if (first == std::string_view::npos) return std::string_view{};
+                const auto last = s.find_last_not_of(" \t\r\n");
+                return s.substr(first, last - first + 1);
+            };
+            const auto unquote = [](std::string_view s) {
+                if (s.size() >= 2 && s.front() == '"' && s.back() == '"') return s.substr(1, s.size() - 2);
+                return s;
+            };
+            const auto toLower = [](std::string_view s) {
+                std::string out{ s };
+                for (auto& ch : out)
+                    if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+                return out;
+            };
+            const auto toWide = [](std::string_view s) {
+                return std::wstring{ winrt::to_hstring(std::string{ s }) };
+            };
+
+            std::vector<size_t> activeIndices;
+            bool inMatch = false;
+            std::string line;
+            while (std::getline(input, line))
+            {
+                auto view = trim(line);
+                if (view.empty() || view.front() == '#') continue;
+                // 去除未加引号的行尾注释。
+                bool inQuotes = false;
+                for (size_t i = 0; i < view.size(); ++i)
+                {
+                    if (view[i] == '"') inQuotes = !inQuotes;
+                    else if (view[i] == '#' && !inQuotes) { view = trim(view.substr(0, i)); break; }
+                }
+                if (view.empty()) continue;
+
+                const auto sep = view.find_first_of(" \t=");
+                if (sep == std::string_view::npos) continue;
+                const auto key = toLower(view.substr(0, sep));
+                auto rest = trim(view.substr(sep + 1));
+                if (!rest.empty() && rest.front() == '=') rest = trim(rest.substr(1));
+                if (rest.empty()) continue;
+
+                if (key == "match")
+                {
+                    inMatch = true;
+                    activeIndices.clear();
+                    continue;
+                }
+                if (key == "host")
+                {
+                    inMatch = false;
+                    activeIndices.clear();
+                    size_t pos = 0;
+                    while (pos < rest.size())
+                    {
+                        while (pos < rest.size() && (rest[pos] == ' ' || rest[pos] == '\t')) ++pos;
+                        if (pos >= rest.size()) break;
+                        size_t end = pos;
+                        if (rest[pos] == '"')
+                        {
+                            end = rest.find('"', pos + 1);
+                            if (end == std::string_view::npos) break;
+                            ++end;
+                        }
+                        else
+                        {
+                            while (end < rest.size() && rest[end] != ' ' && rest[end] != '\t') ++end;
+                        }
+                        const auto token = unquote(rest.substr(pos, end - pos));
+                        pos = end;
+                        const auto alias = toWide(token);
+                        if (!IsValidSystemAlias(alias)) continue;
+                        auto existing = std::ranges::find(result, alias, &Connection::name);
+                        if (existing == result.end())
+                        {
+                            activeIndices.push_back(result.size());
+                            result.push_back(Connection{ alias, alias, {}, L"22", {}, false, true });
+                        }
+                        else
+                        {
+                            activeIndices.push_back(static_cast<size_t>(existing - result.begin()));
+                        }
+                    }
+                    continue;
+                }
+                if (inMatch || activeIndices.empty()) continue;
+
+                const auto value = toWide(unquote(rest));
+                for (const auto idx : activeIndices)
+                {
+                    auto& conn = result[idx];
+                    if (key == "hostname" && conn.host == conn.name) conn.host = value;
+                    else if (key == "port" && conn.port == L"22")
+                    {
+                        if (!value.empty() && value.size() <= 5 && value.find_first_not_of(L"0123456789") == std::wstring::npos)
+                        {
+                            const auto p = std::stoi(value);
+                            if (p >= 1 && p <= 65535) conn.port = value;
+                        }
+                    }
+                    else if (key == "user" && conn.user.empty()) conn.user = value;
+                    else if (key == "identityfile" && !conn.useKey && !value.empty())
+                    {
+                        std::filesystem::path expanded;
+                        if (value == L"~") expanded = homeDir;
+                        else if (value.starts_with(L"~/") || value.starts_with(L"~\\"))
+                            expanded = homeDir / value.substr(2);
+                        else
+                            expanded = value;
+                        conn.key = expanded.lexically_normal().wstring();
+                        conn.useKey = true;
+                    }
+                }
+            }
+        }
+        catch (...)
+        {
+            result.clear();
+        }
+        return result;
+    }
+
+    // 合并自定义 SSH 配置与系统 .ssh/config（同名以自定义配置优先）。
+    inline std::vector<Connection> MergeProfiles(const std::vector<Connection>& customProfiles,
+                                                 const std::vector<Connection>& systemProfiles,
+                                                 bool syncSystemConfig)
+    {
+        std::vector<Connection> merged = customProfiles;
+        if (!syncSystemConfig) return merged;
+        for (const auto& sys : systemProfiles)
+        {
+            if (std::ranges::none_of(merged, [&](const auto& item) { return item.name == sys.name; }))
+                merged.push_back(sys);
+        }
+        return merged;
+    }
+
     // 构造直接启动 OpenSSH 的参数。Args: executable: 客户端路径。connection: 命名连接。Returns: 命令行。Raises: 配置无效。
     inline std::wstring Commandline(std::wstring_view executable, const Connection& connection, bool savedPassword = false)
     {
+        if (connection.fromSystemConfig)
+        {
+            if (!IsValidSystemAlias(connection.name)) throw std::invalid_argument("SSH system alias");
+            return L"\"" + std::wstring{ executable } + L"\" -- " + connection.name;
+        }
         Validate(connection);
         std::wstring command = L"\"" + std::wstring{ executable } + L"\" -o BatchMode=no -p " + connection.port + L" -l \"" + connection.user + L"\"";
         if (connection.useKey)

@@ -348,7 +348,15 @@ namespace winrt::TerminalApp::implementation
                 nav->SettingsPreview().Width(std::max(360.0, static_cast<double>(args.NewSize().Width) - 16.0));
             }
         });
-        sidebar->SettingsButton().Click([weak=get_weak()](auto&&,auto&&) { if(auto self=weak.get()) self->_DockShowSettings(); });
+        sidebar->SettingsButton().Click([weak=get_weak()](auto&&,auto&&) {
+            if(auto self=weak.get()) {
+                get_self<implementation::DockSidebar>(self->DockNavigation())->ReloadSettingsFromDisk(true);
+                self->_DockShowSettings();
+            }
+        });
+        sidebar->SessionPreviewLimitChanged = [weak = get_weak()](uint32_t) {
+            if (const auto self = weak.get()) self->_QueueDockRefresh();
+        };
         sidebar->AppearanceButton().Click([weak=get_weak()](auto&&,auto&&) {
             if(auto self=weak.get()) { const auto nav=get_self<implementation::DockSidebar>(self->DockNavigation()); nav->SettingsContent().Content(nav->AppearancePanel()); }
         });
@@ -372,22 +380,15 @@ namespace winrt::TerminalApp::implementation
             proxyPort.Header(box_value(L"代理端口"));
             proxyPort.Width(96);
             proxyPort.MaxLength(5);
-            wchar_t savedProxy[96]{};
-            DWORD savedBytes = sizeof(savedProxy);
-            if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\AgentDock", L"UpdateProxy", RRF_RT_REG_SZ,
-                             nullptr, savedProxy, &savedBytes) == ERROR_SUCCESS)
-            {
-                const std::wstring_view endpoint{ savedProxy };
-                const auto separator = endpoint.rfind(L':');
-                if (endpoint.starts_with(L"http://") && separator > 7 && separator < endpoint.size())
-                {
-                    auto address = endpoint.substr(7, separator - 7);
-                    if (address.starts_with(L"[") && address.ends_with(L"]"))
-                        address = address.substr(1, address.size() - 2);
-                    proxyAddress.Text(hstring{ address });
-                    proxyPort.Text(hstring{ endpoint.substr(separator + 1) });
-                }
-            }
+            const auto syncProxyFields = [proxyAddress, proxyPort](const agent_dock::DockSettings& s) {
+                proxyAddress.Text(hstring{ s.update.proxyHost });
+                proxyPort.Text(hstring{ s.update.proxyPort });
+            };
+            syncProxyFields(sidebar->Settings());
+            sidebar->SettingsChanged = [weak = get_weak(), syncProxyFields](const agent_dock::DockSettings& s) {
+                syncProxyFields(s);
+                if (const auto self = weak.get()) self->_QueueDockRefresh();
+            };
             proxyFields.Children().Append(proxyAddress);
             proxyFields.Children().Append(proxyPort);
             panel.Children().Append(proxyFields);
@@ -407,7 +408,7 @@ namespace winrt::TerminalApp::implementation
             status.IsTextSelectionEnabled(true);
             Automation::AutomationProperties::SetLiveSetting(status, Automation::Peers::AutomationLiveSetting::Polite);
             panel.Children().Append(status);
-            const auto run = [checkWeak = make_weak(check), forceWeak = make_weak(force),
+            const auto run = [weak = get_weak(), checkWeak = make_weak(check), forceWeak = make_weak(force),
                               statusWeak = make_weak(status), proxyAddress, proxyPort](bool download) {
                 const auto c = checkWeak.get(), f = forceWeak.get();
                 const auto status = statusWeak.get();
@@ -419,14 +420,29 @@ namespace winrt::TerminalApp::implementation
                     status.Text(L"请同时填写代理 IP 和端口，或将两项留空。");
                     return;
                 }
+                if (const auto page = weak.get())
+                {
+                    try
+                    {
+                        get_self<implementation::DockSidebar>(page->DockNavigation())->UpdateSettings([&](agent_dock::DockSettings& s) {
+                            s.update.proxyHost = address;
+                            s.update.proxyPort = port;
+                        });
+                    }
+                    catch (...) { }
+                }
                 const auto host = address.find(L':') == std::wstring::npos ? address : L"[" + address + L"]";
                 RunDockUpdate(c, f, status, download, host.empty() ? L"system" : L"http://" + host + L":" + port);
             };
             check.Click([run](auto&&, auto&&) { run(false); });
             force.Click([run](auto&&, auto&&) { run(true); });
-            sidebar->UpdateButton().Click([weak = get_weak(), panel](auto&&, auto&&) {
+            sidebar->UpdateButton().Click([weak = get_weak(), panel, syncProxyFields](auto&&, auto&&) {
                 if (const auto self = weak.get())
-                    get_self<implementation::DockSidebar>(self->DockNavigation())->SettingsContent().Content(panel);
+                {
+                    const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                    syncProxyFields(nav->Settings());
+                    nav->SettingsContent().Content(panel);
+                }
             });
         }
         sidebar->MemoryButton().Click([weak=get_weak(),settingsState](auto&&,auto&&) {
@@ -1003,11 +1019,9 @@ namespace winrt::TerminalApp::implementation
     {
         Windows::UI::Xaml::Controls::MenuFlyout menu;
         const auto workspace = std::ranges::find(_dockWorkbenchSnapshot.workspaces, workspaceId, &agent_dock::WorkspaceView::id);
-        bool usesExternalCatalog = true;
         if (workspace != _dockWorkbenchSnapshot.workspaces.end())
         {
             const auto agent = std::ranges::find(workspace->agents, clientId, &agent_dock::AgentView::agentId);
-            usesExternalCatalog = agent == workspace->agents.end() || agent->kind != agent_dock::AgentKind::Antigravity;
             if (agent != workspace->agents.end() && agent->kind == agent_dock::AgentKind::Codex)
             {
                 Windows::UI::Xaml::Controls::MenuFlyoutItem chat;
@@ -1026,7 +1040,7 @@ namespace winrt::TerminalApp::implementation
         refresh.Click([weak = get_weak(), workspaceId, clientId](auto&&, auto&&) {
             if (const auto self = weak.get()) self->_DockSubmit({agent_dock::SessionAction::Refresh, {{}, {workspaceId, clientId, {}}, 0}});
         });
-        if (usesExternalCatalog) menu.Items().Append(refresh);
+        menu.Items().Append(refresh);
         Windows::UI::Xaml::Controls::MenuFlyoutItem details;
         details.Text(L"详情");
         details.Icon(Windows::UI::Xaml::Controls::SymbolIcon{ Windows::UI::Xaml::Controls::Symbol::Help });
@@ -1459,6 +1473,27 @@ namespace winrt::TerminalApp::implementation
                 }
             });
         }
+        const auto loadMergedSsh = [](implementation::DockSidebar* nav) {
+            const auto& sshSettings = nav->Settings().ssh;
+            std::vector<Connection> systemProfiles;
+            if (sshSettings.syncSystemConfig)
+            {
+                try
+                {
+                    const auto cfg = agent_dock::ssh::SystemConfigPath();
+                    systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
+                }
+                catch (...) { }
+            }
+            return agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
+        };
+        const auto selectedProfileName = [](const Windows::Foundation::IInspectable& selected) -> std::wstring {
+            if (!selected) return {};
+            if (const auto item = selected.try_as<ComboBoxItem>(); item && item.Tag())
+                return std::wstring{ unbox_value<hstring>(item.Tag()) };
+            if (const auto text = selected.try_as<hstring>()) return std::wstring{ *text };
+            return {};
+        };
         const auto showFields = [weak](const Connection& profile) {
             if (const auto page = weak.get())
             {
@@ -1470,24 +1505,26 @@ namespace winrt::TerminalApp::implementation
                 nav->SshKey().Text(hstring{ profile.key });
                 nav->SshAuth().SelectedIndex(profile.useKey ? 1 : 0);
                 nav->SshPassword().Password(L"");
-                const bool stored = !profile.useKey && !profile.name.empty() &&
+                const bool stored = !profile.fromSystemConfig && !profile.useKey && !profile.name.empty() &&
                                     agent_dock::ssh::HasPassword(agent_dock::ssh::PasswordTarget(profile));
                 nav->SshPassword().PlaceholderText(stored ? L"已保存，留空保留" : L"留空可在连接时输入");
                 nav->SshClearPassword().IsEnabled(stored);
-                nav->SshDeleteButton().IsEnabled(!profile.name.empty());
+                nav->SshDeleteButton().IsEnabled(!profile.name.empty() && !profile.fromSystemConfig);
             }
         };
-        const auto refresh = [weak, showFields](const std::wstring& selected) {
+        const auto refresh = [weak, showFields, loadMergedSsh](const std::wstring& selected) {
             if (const auto page = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
                 const auto profiles = nav->SshProfiles();
-                const auto saved = agent_dock::ssh::Load(agent_dock::ssh::ProfilePath());
+                const auto saved = loadMergedSsh(nav);
                 profiles.Items().Clear();
                 showFields({ {}, {}, {}, L"22" });
                 for (const auto& entry : saved)
                 {
-                    const auto item = box_value(hstring{ entry.name });
+                    ComboBoxItem item;
+                    item.Content(box_value(hstring{ entry.fromSystemConfig ? (entry.name + L"（系统 .ssh/config）") : entry.name }));
+                    item.Tag(box_value(hstring{ entry.name }));
                     profiles.Items().Append(item);
                     if (entry.name == selected) profiles.SelectedItem(item);
                 }
@@ -1508,20 +1545,19 @@ namespace winrt::TerminalApp::implementation
             }
         };
         sidebar->SshSettingsButton().Click([showSshSettings](auto&&, auto&&) { showSshSettings(); });
-        sidebar->SshProfiles().SelectionChanged([weak, showFields](auto&&, auto&&) {
+        sidebar->SshProfiles().SelectionChanged([weak, showFields, loadMergedSsh, selectedProfileName](auto&&, auto&&) {
             if (const auto page = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                const auto selected = nav->SshProfiles().SelectedItem();
-                if (!selected) return;
+                const auto name = selectedProfileName(nav->SshProfiles().SelectedItem());
+                if (name.empty()) return;
                 try
                 {
-                    const std::wstring name{ unbox_value<hstring>(selected) };
-                    const auto saved = agent_dock::ssh::Load(agent_dock::ssh::ProfilePath());
+                    const auto saved = loadMergedSsh(nav);
                     const auto entry = std::ranges::find(saved, name, &Connection::name);
                     if (entry == saved.end()) throw std::invalid_argument("SSH profile missing");
                     showFields(*entry);
-                    nav->SshStatus().Text(L"");
+                    nav->SshStatus().Text(entry->fromSystemConfig ? L"来自系统 ~/.ssh/config（只读）；保存将写入本地覆盖配置" : L"");
                 }
                 catch (...) { nav->SshStatus().Text(L"无法读取所选 SSH 连接"); }
             }
@@ -1546,16 +1582,15 @@ namespace winrt::TerminalApp::implementation
                 if (key) nav->SshPassword().Password(L"");
             }
         });
-        sidebar->SshClearPassword().Click([weak, refresh](auto&&, auto&&) {
+        sidebar->SshClearPassword().Click([weak, refresh, selectedProfileName](auto&&, auto&&) {
             if (const auto page = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                const auto selected = nav->SshProfiles().SelectedItem();
-                if (!selected) return;
+                const auto name = selectedProfileName(nav->SshProfiles().SelectedItem());
+                if (name.empty()) return;
                 try
                 {
-                    const std::wstring name{ unbox_value<hstring>(selected) };
-                    const auto saved = agent_dock::ssh::Load(agent_dock::ssh::ProfilePath());
+                    const auto& saved = nav->Settings().ssh.profiles;
                     const auto entry = std::ranges::find(saved, name, &Connection::name);
                     if (entry == saved.end()) return;
                     agent_dock::ssh::RemovePassword(agent_dock::ssh::PasswordTarget(*entry));
@@ -1565,21 +1600,18 @@ namespace winrt::TerminalApp::implementation
                 catch (...) { nav->SshStatus().Text(L"无法清除保存的密码"); }
             }
         });
-        const auto update = [weak, refresh](bool remove) {
+        const auto update = [weak, refresh, selectedProfileName](bool remove) {
             const auto page = weak.get();
             if (!page) return;
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
             try
             {
-                const auto path = agent_dock::ssh::ProfilePath();
-                auto saved = agent_dock::ssh::Load(path);
-                const auto selected = nav->SshProfiles().SelectedItem();
-                const std::wstring previous = selected ? std::wstring{ unbox_value<hstring>(selected) } : std::wstring{};
+                auto saved = nav->Settings().ssh.profiles;
+                const auto previous = selectedProfileName(nav->SshProfiles().SelectedItem());
                 const auto existing = std::ranges::find(saved, previous, &Connection::name);
-                if (selected && existing == saved.end())
+                if (remove && existing == saved.end())
                 {
-                    refresh({});
-                    nav->SshStatus().Text(L"所选 SSH 连接已被删除");
+                    nav->SshStatus().Text(L"系统 ~/.ssh/config 条目为只读，无法在此删除");
                     return;
                 }
                 std::wstring previousPasswordTarget;
@@ -1595,7 +1627,7 @@ namespace winrt::TerminalApp::implementation
                     const bool useKey = nav->SshAuth().SelectedIndex() == 1;
                     Connection profile{ std::wstring{ nav->SshName().Text() }, std::wstring{ nav->SshHost().Text() },
                                         std::wstring{ nav->SshUser().Text() }, std::wstring{ nav->SshPort().Text() },
-                                        useKey ? std::wstring{ nav->SshKey().Text() } : std::wstring{}, useKey };
+                                        useKey ? std::wstring{ nav->SshKey().Text() } : std::wstring{}, useKey, false };
                     agent_dock::ssh::Validate(profile);
                     if (std::ranges::find(saved, profile.name, &Connection::name) != saved.end())
                     {
@@ -1611,7 +1643,7 @@ namespace winrt::TerminalApp::implementation
                     }
                     saved.push_back(std::move(profile));
                 }
-                agent_dock::ssh::Save(path, saved);
+                nav->UpdateSettings([&](agent_dock::DockSettings& s) { s.ssh.profiles = saved; });
                 if (!previousPasswordTarget.empty() && previousPasswordTarget != passwordTarget)
                     agent_dock::ssh::RemovePassword(previousPasswordTarget);
                 refresh(name);
@@ -1638,25 +1670,45 @@ namespace winrt::TerminalApp::implementation
         {
             const auto presenter = _dialogPresenter.get();
             if (!presenter) co_return;
-            const auto saved = agent_dock::ssh::Load(agent_dock::ssh::ProfilePath());
+            const auto& sshSettings = sidebar->Settings().ssh;
+            std::vector<agent_dock::ssh::Connection> systemProfiles;
+            if (sshSettings.syncSystemConfig)
+            {
+                try
+                {
+                    const auto cfg = agent_dock::ssh::SystemConfigPath();
+                    systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
+                }
+                catch (...) { }
+            }
+            const auto saved = agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
             ContentDialog dialog;
             dialog.Title(box_value(L"连接 SSH"));
             dialog.CloseButtonText(L"取消");
             ComboBox choices;
             if (saved.empty())
             {
-                dialog.Content(box_value(L"请先在设置的 SSH 页面保存连接。"));
+                dialog.Content(box_value(L"请先在设置的 SSH 页面保存连接，或在 ~/.ssh/config 中配置主机。"));
             }
             else
             {
                 choices.Header(box_value(L"连接名称"));
-                for (const auto& profile : saved) choices.Items().Append(box_value(hstring{ profile.name }));
+                for (const auto& profile : saved)
+                {
+                    ComboBoxItem item;
+                    item.Content(box_value(hstring{ profile.fromSystemConfig ? (profile.name + L"（系统 .ssh/config）") : profile.name }));
+                    item.Tag(box_value(hstring{ profile.name }));
+                    choices.Items().Append(item);
+                }
                 choices.SelectedIndex(0);
                 dialog.Content(choices);
                 dialog.PrimaryButtonText(L"连接");
             }
             if (co_await presenter.ShowDialog(dialog) == ContentDialogResult::Primary && choices.SelectedItem())
-                _DockOpenSsh(unbox_value<hstring>(choices.SelectedItem()));
+            {
+                const auto selected = choices.SelectedItem().as<ComboBoxItem>();
+                _DockOpenSsh(unbox_value<hstring>(selected.Tag()));
+            }
         }
         catch (...) { sidebar->StatusText().Text(L"无法读取 SSH 连接配置"); }
     }
@@ -1668,7 +1720,18 @@ namespace winrt::TerminalApp::implementation
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         try
         {
-            const auto profiles = agent_dock::ssh::Load(agent_dock::ssh::ProfilePath());
+            const auto& sshSettings = sidebar->Settings().ssh;
+            std::vector<agent_dock::ssh::Connection> systemProfiles;
+            if (sshSettings.syncSystemConfig)
+            {
+                try
+                {
+                    const auto cfg = agent_dock::ssh::SystemConfigPath();
+                    systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
+                }
+                catch (...) { }
+            }
+            const auto profiles = agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
             const auto saved = std::ranges::find(profiles, std::wstring{ name }, &agent_dock::ssh::Connection::name);
             if (saved == profiles.end())
             {
@@ -1684,14 +1747,14 @@ namespace winrt::TerminalApp::implementation
                 sidebar->StatusText().Text(L"请先安装 Windows OpenSSH 客户端");
                 return;
             }
-            if (saved->useKey && !std::filesystem::is_regular_file(saved->key))
+            if (!saved->fromSystemConfig && saved->useKey && !std::filesystem::is_regular_file(saved->key))
             {
                 sidebar->StatusText().Text(L"找不到配置的 SSH 私钥文件");
                 return;
             }
             Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
             const auto target = agent_dock::ssh::PasswordTarget(*saved);
-            const bool savedPassword = !saved->useKey && agent_dock::ssh::HasPassword(target);
+            const bool savedPassword = !saved->fromSystemConfig && !saved->useKey && agent_dock::ssh::HasPassword(target);
             args.Commandline(hstring{ agent_dock::ssh::Commandline(executable.wstring(), *saved, savedPassword) });
             args.TabTitle(name);
             args.SuppressApplicationTitle(true);
@@ -2045,12 +2108,77 @@ namespace winrt::TerminalApp::implementation
                     agentMenu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
                     args.Handled(true);
                 });
+                // 仅允许同项目内的 Agent 分组同级拖拽排序，不改变 Agent 与会话层级。
+                header.CanDrag(true);
+                header.AllowDrop(true);
+                const auto dragPayload = _dockActiveWorkspace + L"\n" + client.id;
+                header.DragStarting([dragPayload](auto&&, const Windows::UI::Xaml::DragStartingEventArgs& args) {
+                    args.Data().Properties().Insert(L"agent-dock/agent-reorder", box_value(hstring{ dragPayload }));
+                    args.Data().RequestedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+                });
+                const auto parseAgentDrag = [](const Windows::ApplicationModel::DataTransfer::DataPackageView& view) -> std::optional<std::pair<std::wstring, std::wstring>> {
+                    if (!view || !view.Properties().HasKey(L"agent-dock/agent-reorder")) return std::nullopt;
+                    const auto raw = std::wstring{ unbox_value_or<hstring>(view.Properties().Lookup(L"agent-dock/agent-reorder"), L"") };
+                    const auto sep = raw.find(L'\n');
+                    if (sep == std::wstring::npos || sep == 0 || sep + 1 >= raw.size()) return std::nullopt;
+                    return std::make_pair(raw.substr(0, sep), raw.substr(sep + 1));
+                };
+                header.DragOver([weak = get_weak(), targetWorkspace = _dockActiveWorkspace, targetClient = client.id, parseAgentDrag](const IInspectable& sender, const Windows::UI::Xaml::DragEventArgs& args) {
+                    const auto self = weak.get();
+                    const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>();
+                    if (!self || !row) return;
+                    const auto payload = parseAgentDrag(args.DataView());
+                    if (!payload || payload->first != targetWorkspace || payload->first != self->_dockActiveWorkspace || payload->second == targetClient)
+                    {
+                        row.BorderThickness({ 0, 0, 0, 0 });
+                        return;
+                    }
+                    const auto pos = args.GetPosition(row);
+                    const bool insertAfter = pos.Y >= row.ActualHeight() / 2.0;
+                    row.BorderBrush(Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"SystemControlHighlightAccentBrush")).try_as<Windows::UI::Xaml::Media::Brush>());
+                    row.BorderThickness(insertAfter ? Windows::UI::Xaml::Thickness{ 0, 0, 0, 2 } : Windows::UI::Xaml::Thickness{ 0, 2, 0, 0 });
+                    args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+                    args.Handled(true);
+                });
+                header.DragLeave([](const IInspectable& sender, auto&&) {
+                    if (const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>())
+                        row.BorderThickness({ 0, 0, 0, 0 });
+                });
+                header.Drop([weak = get_weak(), targetWorkspace = _dockActiveWorkspace, targetClient = client.id, parseAgentDrag](const IInspectable& sender, const Windows::UI::Xaml::DragEventArgs& args) {
+                    const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>();
+                    if (row) row.BorderThickness({ 0, 0, 0, 0 });
+                    const auto self = weak.get();
+                    if (!self || !row) return;
+                    const auto payload = parseAgentDrag(args.DataView());
+                    if (!payload || payload->first != targetWorkspace || payload->first != self->_dockActiveWorkspace || payload->second == targetClient)
+                        return;
+                    const auto ws = std::ranges::find(self->_dockWorkbenchSnapshot.workspaces, targetWorkspace, &agent_dock::WorkspaceView::id);
+                    if (ws == self->_dockWorkbenchSnapshot.workspaces.end()) return;
+                    std::vector<std::wstring> ordered;
+                    ordered.reserve(ws->agents.size());
+                    for (const auto& a : ws->agents) ordered.push_back(a.agentId);
+                    const auto srcIt = std::ranges::find(ordered, payload->second);
+                    const auto dstIt = std::ranges::find(ordered, targetClient);
+                    if (srcIt == ordered.end() || dstIt == ordered.end()) return;
+                    const bool insertAfter = args.GetPosition(row).Y >= row.ActualHeight() / 2.0;
+                    const auto moved = *srcIt;
+                    ordered.erase(srcIt);
+                    auto insertPos = std::ranges::find(ordered, targetClient);
+                    if (insertPos == ordered.end()) return;
+                    if (insertAfter) ++insertPos;
+                    ordered.insert(insertPos, moved);
+                    agent_dock::SessionCommand cmd{ agent_dock::SessionAction::ReorderClients, {{}, { targetWorkspace, {}, {} }, 0} };
+                    cmd.orderedClientIds = std::move(ordered);
+                    self->_DockSubmit(std::move(cmd));
+                    args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
+                    args.Handled(true);
+                });
                 node.Content(header);
                 node.IsExpanded(true);
                 const auto agentKey = _dockActiveWorkspace + L"/agent/" + client.id;
                 _dockSidebarPresenter.Stage(agentKey, node);
                 _dockAgentNodes.emplace_back(node, client.id);
-                constexpr uint32_t previewLimit = 10;
+                const uint32_t previewLimit = sidebar->SessionPreviewLimit();
                 uint32_t sessionIndex{};
                 const auto expanded = _dockExpandedSessionLists.contains(agentKey);
                 const auto selected = _dockPendingSession ? std::optional{_dockPendingSession->context.target} : _dockWorkbenchSnapshot.selectedSession;
