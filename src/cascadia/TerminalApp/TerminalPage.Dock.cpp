@@ -662,7 +662,11 @@ namespace winrt::TerminalApp::implementation
                     const bool alreadyAdded = std::ranges::any_of(existingClients, [&](const auto& c) { return c.kind == option.kind; });
                     Windows::UI::Xaml::Controls::MenuFlyoutItem item;
                     item.Text(hstring{ option.name });
-                    item.IsEnabled(hasWorkspace && !self->_dockProbeRunning && !alreadyAdded);
+                    const bool enabled = hasWorkspace && !self->_dockProbeRunning && !alreadyAdded;
+                    item.IsEnabled(enabled);
+                    auto agentIcon = agent_dock::CreateDockAgentMenuIcon(option.kind);
+                    if (!enabled) agentIcon.Opacity(0.45);
+                    item.Icon(agentIcon);
                     Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockQuickAddAgent_" } + option.id });
                     if (alreadyAdded)
                     {
@@ -679,6 +683,8 @@ namespace winrt::TerminalApp::implementation
                     items.InsertAt(insertIndex, Windows::UI::Xaml::Controls::MenuFlyoutSeparator{});
                 }
             });
+            sidebar->AddTerminalMenuItem().Icon(agent_dock::CreateDockTerminalMenuIcon());
+            sidebar->AddSshMenuItem().Icon(agent_dock::CreateDockSshMenuIcon());
             sidebar->AddTerminalMenuItem().Click([weak = get_weak()](auto&&, auto&&) {
                 if (const auto self = weak.get()) self->_DockNewTerminal();
             });
@@ -2138,8 +2144,53 @@ namespace winrt::TerminalApp::implementation
                     args.Handled(true);
                 });
                 // 仅允许同项目内的 Agent 分组同级拖拽排序，不改变 Agent 与会话层级。
-                header.CanDrag(true);
+                // 使用 12 DIP 手动拖拽阈值替代常驻 CanDrag(true)，避免点击时轻微移动鼠标被系统误判为拖拽而吞掉折叠/展开点击。
+                struct AgentDragState
+                {
+                    bool pressed{ false };
+                    bool dragging{ false };
+                    uint32_t pointerId{ 0 };
+                    Windows::Foundation::Point pressPos{};
+                };
+                const auto dragState = std::make_shared<AgentDragState>();
+                header.CanDrag(false);
                 header.AllowDrop(true);
+                header.PointerPressed([dragState](const IInspectable& sender, const Windows::UI::Xaml::Input::PointerRoutedEventArgs& args) {
+                    const auto row = sender.try_as<Windows::UI::Xaml::UIElement>();
+                    if (!row) return;
+                    const auto point = args.GetCurrentPoint(row);
+                    if (!point.Properties().IsLeftButtonPressed()) return;
+                    dragState->pressed = true;
+                    dragState->dragging = false;
+                    dragState->pointerId = args.Pointer().PointerId();
+                    dragState->pressPos = point.Position();
+                });
+                header.PointerMoved([dragState](const IInspectable& sender, const Windows::UI::Xaml::Input::PointerRoutedEventArgs& args) {
+                    if (!dragState->pressed || dragState->dragging || args.Pointer().PointerId() != dragState->pointerId) return;
+                    const auto row = sender.try_as<Windows::UI::Xaml::UIElement>();
+                    if (!row) return;
+                    const auto point = args.GetCurrentPoint(row);
+                    if (!point.Properties().IsLeftButtonPressed())
+                    {
+                        dragState->pressed = false;
+                        return;
+                    }
+                    const auto dx = point.Position().X - dragState->pressPos.X;
+                    const auto dy = point.Position().Y - dragState->pressPos.Y;
+                    if (dx * dx + dy * dy >= 144.0f)
+                    {
+                        dragState->dragging = true;
+                        dragState->pressed = false;
+                        row.StartDragAsync(point);
+                    }
+                });
+                const auto clearDrag = [dragState](auto&&, auto&&) {
+                    dragState->pressed = false;
+                    dragState->dragging = false;
+                };
+                header.PointerReleased(clearDrag);
+                header.PointerCanceled(clearDrag);
+                header.PointerCaptureLost(clearDrag);
                 const auto dragPayload = _dockActiveWorkspace + L"\n" + client.id;
                 header.DragStarting([dragPayload](auto&&, const Windows::UI::Xaml::DragStartingEventArgs& args) {
                     args.Data().Properties().Insert(L"agent-dock/agent-reorder", box_value(hstring{ dragPayload }));
