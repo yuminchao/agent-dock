@@ -245,21 +245,6 @@ namespace winrt::TerminalApp::implementation
         agent_dock::InitializeDockTreeContent(AgentTree());
         // 保留宿主命名入口，隐藏按钮不参与布局。
         NewTerminalButton().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
-        const auto reveal = [](const Windows::UI::Xaml::Controls::Grid& heading, const Windows::UI::Xaml::Controls::Button& button) {
-            const auto hovered = std::make_shared<bool>(false);
-            const auto update = [button, hovered] {
-                const bool visible = *hovered || button.FocusState() != Windows::UI::Xaml::FocusState::Unfocused;
-                button.Opacity(visible ? 1.0 : 0.0);
-                button.IsHitTestVisible(visible);
-            };
-            button.Opacity(0); button.IsHitTestVisible(false);
-            heading.PointerEntered([hovered, update](auto&&, auto&&) { *hovered = true; update(); });
-            heading.PointerExited([hovered, update](auto&&, auto&&) { *hovered = false; update(); });
-            button.GotFocus([update](auto&&, auto&&) { update(); });
-            button.LostFocus([update](auto&&, auto&&) { update(); });
-        };
-        reveal(WorkspaceHeading(), AddWorkspaceButton());
-        reveal(AgentHeading(), AddAgentButton());
         try
         {
             std::ifstream input{ SidebarWidthPath().parent_path() / L"sidebar-split.json" };

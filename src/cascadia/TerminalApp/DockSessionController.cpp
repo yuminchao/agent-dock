@@ -638,16 +638,8 @@ namespace agent_dock
                     for (const auto& agent : workspace.agents)
                         if (agent.agentId == resolved.target.agentId)
                         {
-                            if (agent.sessions.empty())
-                            {
-                                Execute({SessionAction::Create, resolved}, id);
-                            }
-                            else
-                            {
-                                selection = { workspace.id, agent.sessions.front().key, agent.agentId };
-                                Publish();
-                                Finish(id, true);
-                            }
+                            // 无论该 Agent 历史目录是否已有旧会话，首次添加完成后均直接新建一条会话，历史会话照常同步展示。
+                            Execute({SessionAction::Create, resolved}, id);
                             return;
                         }
             Finish(id, true);

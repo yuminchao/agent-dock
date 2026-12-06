@@ -66,16 +66,9 @@ namespace agent_dock
             winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetName(previousHeader) ==
                 winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetName(nextHeader) &&
             (previousHeader.Children().Size() == nextHeader.Children().Size() ||
-             (previousHeader.Children().Size() == 4 && nextHeader.Children().Size() == 3 &&
-              winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetAutomationId(previousHeader.Children().GetAt(3)) == L"DockAgentSessionToggle")))
+             (previousHeader.Children().Size() == 3 && nextHeader.Children().Size() == 2 &&
+              winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetAutomationId(previousHeader.Children().GetAt(2)) == L"DockAgentSessionToggle")))
         {
-            const auto previousPlus = previousHeader.Children().GetAt(1).try_as<winrt::Windows::UI::Xaml::Controls::HyperlinkButton>();
-            const auto nextPlus = nextHeader.Children().GetAt(1).try_as<winrt::Windows::UI::Xaml::Controls::HyperlinkButton>();
-            if (previousPlus && nextPlus)
-            {
-                // 只同步可用状态，由按钮自身的 IsEnabledChanged 按当前 hover/focus 状态重算透明度。
-                previousPlus.IsEnabled(nextPlus.IsEnabled());
-            }
         }
         else node.Content(candidate.Content());
         std::vector<Node> children;

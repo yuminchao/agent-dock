@@ -36,6 +36,38 @@ namespace winrt::TerminalApp::implementation
         std::mutex dockDragMutex;
         std::map<uint64_t, DockDragTicket> dockDragTickets;
 
+        // 从程序目录下的 build-manifest.json 读取当前发行版本号。
+        // Returns: 形如 "v0.1.11" 的版本文本；开发目录缺少清单时返回"开发构建（未打包）"。
+        std::wstring ReadCurrentDockVersion()
+        {
+            try
+            {
+                const auto root = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path();
+                const auto manifestPath = root / L"build-manifest.json";
+                if (!std::filesystem::is_regular_file(manifestPath))
+                {
+                    return L"开发构建（未打包）";
+                }
+                std::ifstream input{ manifestPath, std::ios::binary };
+                Json::Value rootJson;
+                Json::CharReaderBuilder builder;
+                std::string errs;
+                if (input && Json::parseFromStream(builder, input, &rootJson, &errs) &&
+                    rootJson.isObject() && rootJson["releaseVersion"].isString())
+                {
+                    const auto version = rootJson["releaseVersion"].asString();
+                    if (!version.empty())
+                    {
+                        return L"v" + std::wstring{ til::u8u16(version) };
+                    }
+                }
+            }
+            catch (...)
+            {
+            }
+            return L"开发构建（未打包）";
+        }
+
         // 在后台调用发行包自带的脚本，并在设置页显示检查结果或新程序路径。
         // Args: check 和 force 为按钮，status 显示结果，download 选择下载模式，proxy 为 HTTP 代理或系统模式。
         // Returns: 后台操作完成后恢复按钮。Raises: 更新失败通过状态文字显示。
@@ -370,6 +402,12 @@ namespace winrt::TerminalApp::implementation
             title.Text(L"更新");
             title.FontSize(24);
             panel.Children().Append(title);
+            TextBlock currentVersion;
+            currentVersion.Text(hstring{ L"当前版本：" + ReadCurrentDockVersion() });
+            currentVersion.Opacity(0.8);
+            currentVersion.IsTextSelectionEnabled(true);
+            Automation::AutomationProperties::SetAutomationId(currentVersion, L"DockCurrentVersion");
+            panel.Children().Append(currentVersion);
             StackPanel proxyFields;
             proxyFields.Orientation(Orientation::Horizontal);
             proxyFields.Spacing(8);
@@ -638,7 +676,7 @@ namespace winrt::TerminalApp::implementation
                     self->_DockAddWorkspace();
                 }
             });
-            // 每次打开“＋”菜单时，按 DockAgentPolicy 注册表平铺支持的 Agent 到最前面，已添加项置灰不可重复添加。
+            // 每次打开新建会话菜单时，按 DockAgentPolicy 注册表平铺支持的 Agent：已添加直接新建会话，未添加按原逻辑检测并添加后新建会话。
             sidebar->AddSessionMenu().Opening([weak = get_weak()](auto&&, auto&&) {
                 const auto self = weak.get();
                 if (!self) return;
@@ -659,22 +697,24 @@ namespace winrt::TerminalApp::implementation
                 uint32_t insertIndex = 0;
                 for (const auto& option : agent_dock::EnabledDockAgents)
                 {
-                    const bool alreadyAdded = std::ranges::any_of(existingClients, [&](const auto& c) { return c.kind == option.kind; });
+                    const auto existingIt = std::ranges::find_if(existingClients, [&](const auto& c) { return c.kind == option.kind; });
+                    const std::wstring existingClientId = existingIt != existingClients.end() ? existingIt->id : std::wstring{};
                     Windows::UI::Xaml::Controls::MenuFlyoutItem item;
                     item.Text(hstring{ option.name });
-                    const bool enabled = hasWorkspace && !self->_dockProbeRunning && !alreadyAdded;
+                    const bool enabled = hasWorkspace && !self->_dockProbeRunning;
                     item.IsEnabled(enabled);
                     auto agentIcon = agent_dock::CreateDockAgentMenuIcon(option.kind);
                     if (!enabled) agentIcon.Opacity(0.45);
                     item.Icon(agentIcon);
                     Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockQuickAddAgent_" } + option.id });
-                    if (alreadyAdded)
-                    {
-                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(item, box_value(L"当前项目已添加"));
-                    }
                     const auto kind = option.kind;
-                    item.Click([weak, kind](auto&&, auto&&) {
-                        if (const auto page = weak.get()) page->_DockAddAgent(kind);
+                    const auto workspaceId = self->_dockActiveWorkspace;
+                    item.Click([weak, kind, existingClientId, workspaceId](auto&&, auto&&) {
+                        if (const auto page = weak.get())
+                        {
+                            if (!existingClientId.empty()) page->_DockNewAgentSession(existingClientId, {}, workspaceId);
+                            else page->_DockAddAgent(kind);
+                        }
                     });
                     items.InsertAt(insertIndex++, item);
                 }
@@ -982,7 +1022,11 @@ namespace winrt::TerminalApp::implementation
             const auto snapshot = _DockSnapshot();
             if (!snapshot) co_return;
             for (const auto& existing : snapshot->Clients(workspaceId))
-                if (existing.kind == kind) co_return;
+                if (existing.kind == kind)
+                {
+                    _DockNewAgentSession(existing.id, {}, workspaceId);
+                    co_return;
+                }
             const auto presenter = _dialogPresenter.get();
             if (!presenter) co_return;
 
@@ -2133,10 +2177,7 @@ namespace winrt::TerminalApp::implementation
             {
                 if (!agent_dock::IsDockAgentEnabled(client.kind)) continue;
                 Microsoft::UI::Xaml::Controls::TreeViewNode node;
-                const auto header = agent_dock::CreateDockAgentHeader(client, !_dockProbeRunning && client.kind != agent_dock::AgentKind::Pi,
-                    [weak = get_weak()](std::wstring workspaceId, std::wstring clientId) {
-                        if (const auto self = weak.get()) self->_DockNewAgentSession(std::move(clientId), {}, std::move(workspaceId));
-                    });
+                const auto header = agent_dock::CreateDockAgentHeader(client);
                 const auto agentMenu = _DockAgentMenu(_dockActiveWorkspace, client.id);
                 header.ContextFlyout(agentMenu);
                 header.ContextRequested([agentMenu](auto&& sender, auto&& args) {

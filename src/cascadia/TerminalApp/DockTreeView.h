@@ -319,11 +319,10 @@ namespace agent_dock
         return row;
     }
 
-    // 创建 Agent 行，悬停或聚焦新建会话按钮时显示右侧编辑图标。
-    // Args: client: 行对应的 Agent 及项目身份；enabled: 是否允许新建；addSession: 接收固定项目和 Agent 身份的新建操作。
+    // 创建 Agent 分组标题行，仅包含图标、名称与后续挂载的展开按钮，不再展示 hover 编辑图标。
+    // Args: client: 行对应的 Agent 及项目身份。
     // Returns: 可作为节点内容的行。Raises: XAML 模板或 WinRT 错误。
-    inline winrt::Windows::UI::Xaml::Controls::Grid CreateDockAgentHeader(const Client& client, bool enabled,
-                                                                       std::function<void(std::wstring, std::wstring)> addSession)
+    inline winrt::Windows::UI::Xaml::Controls::Grid CreateDockAgentHeader(const Client& client)
     {
         using namespace winrt::Windows::UI::Xaml;
         using namespace winrt::Windows::UI::Xaml::Controls;
@@ -331,16 +330,18 @@ namespace agent_dock
         Grid row;
         Automation::AutomationProperties::SetAutomationId(row, L"DockFolderHeader");
         Automation::AutomationProperties::SetName(row, name);
+        row.Tag(winrt::box_value(L"DockAgentHeader"));
         row.HorizontalAlignment(HorizontalAlignment::Stretch);
         row.Background(Media::SolidColorBrush{ winrt::Windows::UI::Colors::Transparent() });
         ColumnDefinition titleColumn;
         titleColumn.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
-        ColumnDefinition plusColumn;
-        plusColumn.Width(GridLengthHelper::FromPixels(28));
-        ColumnDefinition folderColumn;folderColumn.Width(GridLengthHelper::FromPixels(20));
+        ColumnDefinition toggleColumn;
+        toggleColumn.Width(GridLengthHelper::FromPixels(28));
+        ColumnDefinition folderColumn;
+        folderColumn.Width(GridLengthHelper::FromPixels(20));
         row.ColumnDefinitions().Append(folderColumn);
         row.ColumnDefinitions().Append(titleColumn);
-        row.ColumnDefinitions().Append(plusColumn);
+        row.ColumnDefinitions().Append(toggleColumn);
         const auto title = Markup::XamlReader::Load(LR"(<TextBlock xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
             Foreground="{ThemeResource SystemControlForegroundBaseHighBrush}" />)").as<TextBlock>();
         title.Text(name);
@@ -348,67 +349,19 @@ namespace agent_dock
         title.TextTrimming(TextTrimming::CharacterEllipsis);
         title.MaxLines(1);
         title.VerticalAlignment(VerticalAlignment::Center);
-        Grid::SetColumn(title,1);
+        Grid::SetColumn(title, 1);
         row.Children().Append(title);
-        HyperlinkButton add;
-        const auto edit = CreateDockEditIcon();
-        add.Content(edit);
-        add.Width(28);
-        add.Height(28);
-        add.Padding({0, 0, 0, 0});
-        add.BorderThickness({0, 0, 0, 0});
-        add.HorizontalAlignment(HorizontalAlignment::Right);
-        add.VerticalAlignment(VerticalAlignment::Center);
-        add.IsEnabled(enabled);
-        add.Opacity(0);
-        add.IsHitTestVisible(false);
-        const auto hovering = std::make_shared<bool>(false);
-        const auto updateEdit = [weak = winrt::make_weak(add), hovering] {
-            if (const auto button = weak.get())
-            {
-                const auto show = *hovering || button.FocusState() == FocusState::Keyboard;
-                button.Opacity(show ? (button.IsEnabled() ? 1.0 : 0.4) : 0.0);
-                button.IsHitTestVisible(show);
-            }
-        };
-        row.PointerEntered([hovering, updateEdit](auto&&, auto&&) {
-            *hovering = true;
-            updateEdit();
-        });
-        row.PointerExited([hovering, updateEdit](auto&&, auto&&) {
-            *hovering = false;
-            updateEdit();
-        });
-        row.Unloaded([hovering, updateEdit](auto&&, auto&&) {
-            *hovering = false;
-            updateEdit();
-        });
-        add.GotFocus([updateEdit](auto&&, auto&&) { updateEdit(); });
-        add.LostFocus([updateEdit](auto&&, auto&&) { updateEdit(); });
-        add.IsEnabledChanged([updateEdit](auto&&, auto&&) { updateEdit(); });
-        add.Template(Markup::XamlReader::Load(
-            LR"(<ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" TargetType="HyperlinkButton"><Grid Background="Transparent"><ContentPresenter Content="{TemplateBinding Content}" Foreground="{TemplateBinding Foreground}" HorizontalAlignment="Center" VerticalAlignment="Center" /></Grid></ControlTemplate>)")
-            .as<ControlTemplate>());
-        Automation::AutomationProperties::SetName(add, name + L"新建会话");
-        Automation::AutomationProperties::SetAutomationId(add, L"DockNewAgentSession");
-        ToolTipService::SetToolTip(add, winrt::box_value(L"新建会话"));
-        add.Click([workspaceId = client.workspaceId, clientId = client.id, addSession = std::move(addSession)](auto&&, auto&&) {
-            addSession(workspaceId, clientId);
-        });
-        Grid::SetColumn(add, 1);
-        row.Children().Append(add);
         const auto chat = CreateDockChatIcon();
         chat.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(chat);
-        // 标题的实际前景色随容器主题更新，两个 SVG 共用该颜色。
-        for (const auto& icon : { chat, edit })
-            for (const auto& element : icon.Child().as<Canvas>().Children())
-            {
-                Data::Binding foreground;
-                foreground.Source(title);
-                foreground.Path(PropertyPath{ L"Foreground" });
-                element.as<Shapes::Path>().SetBinding(Shapes::Shape::FillProperty(), foreground);
-            }
+        // 标题的实际前景色随容器主题更新，聊天图标共用该颜色。
+        for (const auto& element : chat.Child().as<Canvas>().Children())
+        {
+            Data::Binding foreground;
+            foreground.Source(title);
+            foreground.Path(PropertyPath{ L"Foreground" });
+            element.as<Shapes::Path>().SetBinding(Shapes::Shape::FillProperty(), foreground);
+        }
         // 阻止 TreeViewItem 默认双击再次反转 IsExpanded，确保快速连续点击不会互相抵消。
         row.DoubleTapped([](auto&&, const Input::DoubleTappedRoutedEventArgs& args) { args.Handled(true); });
         return row;
@@ -421,7 +374,7 @@ namespace agent_dock
     {
         using namespace winrt::Windows::UI::Xaml;
         using namespace winrt::Windows::UI::Xaml::Controls;
-        if (row.Children().Size() != 3 || !row.Children().GetAt(1).try_as<HyperlinkButton>()) return;
+        if (winrt::unbox_value_or<winrt::hstring>(row.Tag(), L"") != L"DockAgentHeader" || row.Children().Size() != 2) return;
 
         const auto button = Markup::XamlReader::Load(LR"(
             <Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -453,7 +406,6 @@ namespace agent_dock
             [update](const DependencyObject& sender, const DependencyProperty&) {
                 update(sender.as<winrt::Microsoft::UI::Xaml::Controls::TreeViewNode>().IsExpanded());
             });
-        title.Margin({ 0, 0, 28, 0 });
         const auto updateAvailability = [button = winrt::make_weak(button), row = winrt::make_weak(row)](bool hasChildren) {
             if (const auto live = button.get()) live.Visibility(hasChildren ? Visibility::Visible : Visibility::Collapsed);
             if (const auto live = row.get()) live.ColumnDefinitions().GetAt(2).Width(GridLengthHelper::FromPixels(hasChildren ? 28 : 0));

@@ -1,0 +1,399 @@
+<mxfile host="app.diagrams.net" modified="2026-12-06T20:30:00.000Z" agent="AgentDock-Architect" version="24.7.17" type="device">
+  <diagram id="agent-dock-global-flow" name="Agent Dock 全局架构与核心流程图">
+    <mxGraphModel dx="1800" dy="1100" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="2600" pageHeight="1360" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- ==================== 顶部标题栏 ==================== -->
+        <mxCell id="title_banner" value="&lt;b style=&quot;font-size:18px;&quot;&gt;Agent Dock 全局架构与核心业务流程图&lt;/b&gt;&lt;br/&gt;&lt;span style=&quot;font-size:12px;color:#475569;&quot;&gt;添加项目 · 添加 Agent（检测/.bat 引导/适配器）· 添加会话 · 会话与 CLI 双生命周期 · 左侧树映射 · CLI Hook / MCP / 三层记忆与植入&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#1E293B;strokeColor=#0F172A;fontColor=#F8FAFC;align=center;verticalAlign=middle;arcSize=8;" vertex="1" parent="1">
+          <mxGeometry x="40" y="20" width="2520" height="64" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 区域 1：添加项目 & 添加 Agent ==================== -->
+        <mxCell id="lane_ws_agent" value="① 添加项目 &amp; ② 添加 Agent（检测 / .bat 交互引导 / 适配器扫描）" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#EAF4FC;strokeColor=#3B82F6;fontColor=#1E3A8A;fontStyle=1;fontSize=13;rounded=1;arcSize=3;" vertex="1" parent="1">
+          <mxGeometry x="40" y="104" width="820" height="530" as="geometry" />
+        </mxCell>
+
+        <!-- 1.1 添加项目链 -->
+        <mxCell id="ws_btn" value="&lt;b&gt;添加项目入口&lt;/b&gt;&lt;br/&gt;AddWorkspaceButton&lt;br/&gt;→ _DockAddWorkspace()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3B82F6;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="20" y="48" width="200" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="ws_picker" value="&lt;b&gt;系统目录选择器&lt;/b&gt;&lt;br/&gt;IFileOpenDialog (FOS_PICKFOLDERS)&lt;br/&gt;路径规范化 + 默认目录名" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3B82F6;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="20" y="132" width="200" height="62" as="geometry" />
+        </mxCell>
+        <mxCell id="ws_store" value="&lt;b&gt;DockStore::AddWorkspace&lt;/b&gt;&lt;br/&gt;FILE_ID_INFO (卷序列号+16B FileId)&lt;br/&gt;同目录身份去重，生成 GUID" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="20" y="222" width="200" height="68" as="geometry" />
+        </mxCell>
+        <mxCell id="ws_persist" value="&lt;b&gt;原子持久化 workbench.json&lt;/b&gt;&lt;br/&gt;~/.agent-dock/workbench.json&lt;br/&gt;(.tmp → Flush → ReplaceFileW)" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor=#EFF6FF;strokeColor=#2563EB;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="20" y="320" width="200" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="ws_switch" value="&lt;b&gt;切换项目视图&lt;/b&gt;&lt;br/&gt;WorkspaceList.SelectionChanged&lt;br/&gt;→ SelectWorkspaceView (纯视图切换)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#60A5FA;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="20" y="424" width="200" height="62" as="geometry" />
+        </mxCell>
+
+        <!-- 1.2 添加 Agent 链 -->
+        <mxCell id="ag_policy" value="&lt;b&gt;声明式 Agent 注册表&lt;/b&gt;&lt;br/&gt;DockAgentPolicy.h (EnabledDockAgents)&lt;br/&gt;Codex · DeepSeek Harness (dsh) · Antigravity" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#3B82F6;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="260" y="48" width="270" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_quick" value="&lt;b&gt;TryQuickAddAgent&lt;/b&gt;&lt;br/&gt;检查 bootstrap-records/&amp;lt;kind&amp;gt;.json&lt;br/&gt;已验证且可执行文件存在？" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#D97706;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="265" y="128" width="260" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_bat" value="&lt;b&gt;DockBootstrapView::_RunBat&lt;/b&gt;&lt;br/&gt;内嵌 ConPTY 运行 bootstrap-&amp;lt;id&amp;gt;.bat&lt;br/&gt;· codex: where / npm install -g&lt;br/&gt;· dsh: where / 手输路径 · agy: where/安装指引&lt;br/&gt;→ 写 bootstrap/&amp;lt;GUID&amp;gt;/result.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="550" y="114" width="250" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_complete" value="&lt;b&gt;ReadBatBootstrapResult&lt;/b&gt;&lt;br/&gt;校验 result.json → CompleteInteractiveBootstrap&lt;br/&gt;保存 bootstrap-records/&amp;lt;kind&amp;gt;.json" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#D97706;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="550" y="246" width="250" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_probe" value="&lt;b&gt;DockClientProbe 探测&lt;/b&gt;&lt;br/&gt;解析 PATH / npm .cmd → 原生 .exe&lt;br/&gt;执行 --version (DSH 额外验 --help/--resume)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="260" y="246" width="260" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_store" value="&lt;b&gt;DockStore::AddClient&lt;/b&gt;&lt;br/&gt;同项目同 AgentKind 唯一约束 (1:1)&lt;br/&gt;保存 workbench.json → 触发首次 Refresh" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DBEAFE;strokeColor=#2563EB;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="260" y="338" width="260" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="ag_catalog" value="&lt;b&gt;适配器历史目录扫描 (CatalogNext)&lt;/b&gt;&lt;br/&gt;adapters/* + cli-runtime/clients/*-catalog.mjs&lt;br/&gt;导入历史会话为 Exited；若为空自动 Create 新会话" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EFF6FF;strokeColor=#2563EB;fontSize=11;" vertex="1" parent="lane_ws_agent">
+          <mxGeometry x="260" y="428" width="540" height="62" as="geometry" />
+        </mxCell>
+
+        <!-- 区域 1 内部连线 -->
+        <mxCell id="e_ws1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ws_btn" target="ws_picker">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ws2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ws_picker" target="ws_store">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ws3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ws_store" target="ws_persist">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ws4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;dashed=1;strokeColor=#60A5FA;" edge="1" parent="lane_ws_agent" source="ws_persist" target="ws_switch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ag_policy" target="ag_quick">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag2" value="未验证" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;fontSize=10;" edge="1" parent="lane_ws_agent" source="ag_quick" target="ag_bat">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;" edge="1" parent="lane_ws_agent" source="ag_bat" target="ag_complete">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag4" value="已缓存 / skipProbe" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;fontSize=10;" edge="1" parent="lane_ws_agent" source="ag_quick" target="ag_probe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag5" value="回落/入库" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;fontSize=10;" edge="1" parent="lane_ws_agent" source="ag_complete" target="ag_store">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="675" y="370" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_ag6" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ag_probe" target="ag_store">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag7" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ag_store" target="ag_catalog">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_ag_ws" style="edgeStyle=orthogonalEdgeStyle;rounded=1;dashed=1;strokeColor=#2563EB;" edge="1" parent="lane_ws_agent" source="ag_store" target="ws_persist">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 区域 2：添加会话 & 双生命周期 ==================== -->
+        <mxCell id="lane_lifecycle" value="③ 添加会话 &amp; ④ 会话生命周期 / CLI 进程生命周期" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#EDF7EE;strokeColor=#16A34A;fontColor=#14532D;fontStyle=1;fontSize=13;rounded=1;arcSize=3;" vertex="1" parent="1">
+          <mxGeometry x="890" y="104" width="860" height="530" as="geometry" />
+        </mxCell>
+
+        <!-- 三种会话入口 -->
+        <mxCell id="sess_cli" value="&lt;b&gt;新建 Agent CLI 会话&lt;/b&gt;&lt;br/&gt;Agent 行 ＋ → SessionAction::Create&lt;br/&gt;SessionSurface::Terminal (ConPTY)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#16A34A;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="20" y="48" width="250" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sess_chat" value="&lt;b&gt;新建 Codex 原生对话&lt;/b&gt;&lt;br/&gt;右键「新建 Codex 对话」→ ReserveCodexChat&lt;br/&gt;SessionSurface::CodexChat (app-server stdio)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#15803D;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="295" y="48" width="275" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="sess_native" value="&lt;b&gt;普通终端 / 连接 SSH&lt;/b&gt;&lt;br/&gt;侧栏 ＋ 菜单 → _OpenNewTab / ssh.exe&lt;br/&gt;TerminalPurpose::NativeTerminal (非托管)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#86EFAC;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="595" y="48" width="245" height="60" as="geometry" />
+        </mxCell>
+
+        <!-- 应用层与实例层状态机 -->
+        <mxCell id="state_box" value="&lt;b&gt;应用会话与实例双状态机 (DockSessionController + DockSessionState)&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;startSize=24;fillColor=#F0FDF4;strokeColor=#22C55E;fontColor=#166534;fontSize=11;rounded=1;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="20" y="132" width="820" height="162" as="geometry" />
+        </mxCell>
+        <mxCell id="st_absent" value="&lt;b&gt;Absent&lt;/b&gt;&lt;br/&gt;历史/未启动&lt;br/&gt;(Session: Exited)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#64748B;fontSize=11;" vertex="1" parent="state_box">
+          <mxGeometry x="16" y="38" width="120" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="st_opening" value="&lt;b&gt;Opening&lt;/b&gt;&lt;br/&gt;generation++&lt;br/&gt;(Session: Starting)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF9C3;strokeColor=#CA8A04;fontSize=11;" vertex="1" parent="state_box">
+          <mxGeometry x="176" y="38" width="130" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="st_running" value="&lt;b&gt;Running&lt;/b&gt;&lt;br/&gt;HostEvent::Opened&lt;br/&gt;WorkPhase: Idle/Busy" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#BBF7D0;strokeColor=#16A34A;fontSize=11;" vertex="1" parent="state_box">
+          <mxGeometry x="346" y="38" width="145" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="st_closing" value="&lt;b&gt;Closing&lt;/b&gt;&lt;br/&gt;SessionAction::Close&lt;br/&gt;ports.close()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFEDD5;strokeColor=#EA580C;fontSize=11;" vertex="1" parent="state_box">
+          <mxGeometry x="531" y="38" width="130" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="st_exited" value="&lt;b&gt;Exited / Failed&lt;/b&gt;&lt;br/&gt;重启加载归位 Exited&lt;br/&gt;archived 不可恢复" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEE2E2;strokeColor=#DC2626;fontSize=11;" vertex="1" parent="state_box">
+          <mxGeometry x="692" y="38" width="114" height="52" as="geometry" />
+        </mxCell>
+        <mxCell id="st_note" value="· 侧栏图标映射：Failed→Error · Opening→Starting · Closing→Closing · Running(Busy→Busy / Active) · 其余→Inactive&lt;br/&gt;· 未绑定 nativeId 的 Codex / Antigravity 临时会话退出时由 DiscardUnboundSession 自动清理，不留脏记录" style="text;html=1;align=left;verticalAlign=middle;whiteSpace=wrap;fontSize=10;fontColor=#166534;" vertex="1" parent="state_box">
+          <mxGeometry x="16" y="106" width="790" height="44" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_st1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#16A34A;" edge="1" parent="state_box" source="st_absent" target="st_opening">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_st2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#16A34A;" edge="1" parent="state_box" source="st_opening" target="st_running">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_st3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#EA580C;" edge="1" parent="state_box" source="st_running" target="st_closing">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_st4" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#DC2626;" edge="1" parent="state_box" source="st_closing" target="st_exited">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_st5" value="CloseCancelled" style="edgeStyle=orthogonalEdgeStyle;rounded=1;dashed=1;strokeColor=#16A34A;fontSize=9;" edge="1" parent="state_box" source="st_closing" target="st_running">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="596" y="102" />
+              <mxPoint x="418" y="102" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- CLI 启动、绑定、恢复与跨窗口路由 -->
+        <mxCell id="cli_launch" value="&lt;b&gt;CLI 启动与 ConPTY 宿主&lt;/b&gt;&lt;br/&gt;DockCliRuntime.prepare() → launch-plan.json&lt;br/&gt;TerminalPage::_DockHostOpen → node runner&lt;br/&gt;ConptyConnection (Codex 过滤 OSC 10/11)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#15803D;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="20" y="320" width="260" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="cli_bind" value="&lt;b&gt;nativeId 捕获与一次绑定&lt;/b&gt;&lt;br/&gt;DockStructuredCapture → ObserveSource&lt;br/&gt;BindNativeSession (不可变) / MergeNativeSession&lt;br/&gt;合并同源非活跃历史，保留最新时间与标题" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#DCFCE7;strokeColor=#15803D;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="305" y="320" width="265" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="cli_resume" value="&lt;b&gt;精确恢复 (PrepareMode::Resume)&lt;/b&gt;&lt;br/&gt;· Codex: codex resume &amp;lt;uuid&amp;gt;&lt;br/&gt;· DSH: dsh --resume &amp;lt;id&amp;gt;&lt;br/&gt;· Antigravity: agy --conversation &amp;lt;uuid&amp;gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#15803D;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="595" y="320" width="245" height="82" as="geometry" />
+        </mxCell>
+        <mxCell id="cli_multiwin" value="&lt;b&gt;多窗口终端所有权与焦点路由 (DockWorkbenchServices)&lt;/b&gt;&lt;br/&gt;DockPageTerminalBackend (Router) + DockTerminalHost + Endpoint{open/focus/close/transfer}&lt;br/&gt;跨窗口激活运行中会话 → 定位属主窗口 Tab/Pane → SummonWindowByIdRequested 置顶聚焦" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#ECFDF5;strokeColor=#059669;fontSize=11;" vertex="1" parent="lane_lifecycle">
+          <mxGeometry x="20" y="428" width="820" height="72" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_lc1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#16A34A;" edge="1" parent="lane_lifecycle" source="sess_cli" target="state_box">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lc2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#16A34A;" edge="1" parent="lane_lifecycle" source="sess_chat" target="state_box">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lc3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#15803D;" edge="1" parent="lane_lifecycle" source="state_box" target="cli_launch">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lc4" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#15803D;" edge="1" parent="lane_lifecycle" source="cli_launch" target="cli_bind">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lc5" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#15803D;" edge="1" parent="lane_lifecycle" source="cli_bind" target="cli_resume">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_lc6" style="edgeStyle=orthogonalEdgeStyle;dashed=1;strokeColor=#059669;" edge="1" parent="lane_lifecycle" source="cli_launch" target="cli_multiwin">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 区域 3：左侧树与会话映射 ==================== -->
+        <mxCell id="lane_tree" value="⑤ 左侧树与会话的映射（单向只读投影 + 稳定键反向定位）" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#F4EFFA;strokeColor=#9333EA;fontColor=#581C87;fontStyle=1;fontSize=13;rounded=1;arcSize=3;" vertex="1" parent="1">
+          <mxGeometry x="1780" y="104" width="780" height="530" as="geometry" />
+        </mxCell>
+
+        <mxCell id="tr_ctrl" value="&lt;b&gt;DockSessionController (权威状态)&lt;/b&gt;&lt;br/&gt;Worker 线程串行变更 → Publish() 生成只读 WorkbenchSnapshot&lt;br/&gt;经 DispatcherQueue 推送到各窗口 TerminalPage::_RefreshDock()" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#9333EA;fontSize=11;" vertex="1" parent="lane_tree">
+          <mxGeometry x="20" y="48" width="740" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="tr_pres" value="&lt;b&gt;DockSidebarPresenter (增量协调器)&lt;/b&gt;&lt;br/&gt;Begin() → Stage(key, candidate) → Render(tree, roots) 增量 _Apply/_Sync 复用节点与展开态 → Resolve() → Select() 业务高亮" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3E8FF;strokeColor=#7E22CE;fontSize=11;" vertex="1" parent="lane_tree">
+          <mxGeometry x="20" y="132" width="740" height="60" as="geometry" />
+        </mxCell>
+        <mxCell id="tr_keys" value="&lt;b&gt;AgentTree 稳定节点键体系 (Stage Key)&lt;/b&gt;&lt;br/&gt;· 最近活跃根：window/recent-active&lt;br/&gt;· 最近活跃项：window/recent-active/&amp;lt;appSessionId&amp;gt;&lt;br/&gt;· Agent 分组：&amp;lt;ws&amp;gt;/agent/&amp;lt;clientId&amp;gt;&lt;br/&gt;· Agent 会话：&amp;lt;ws&amp;gt;/agent/&amp;lt;clientId&amp;gt;/session/&amp;lt;sid&amp;gt;&lt;br/&gt;· 展开更多项：&amp;lt;ws&amp;gt;/agent/&amp;lt;clientId&amp;gt;/expand&lt;br/&gt;· 普通终端/SSH：window/terminal · window/ssh · native/&amp;lt;tabPtr&amp;gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#A855F7;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_tree">
+          <mxGeometry x="20" y="218" width="365" height="148" as="geometry" />
+        </mxCell>
+        <mxCell id="tr_maps" value="&lt;b&gt;TerminalPage 双向定位映射表&lt;/b&gt;&lt;br/&gt;· _dockAgentNodes：TreeViewNode ↔ clientId&lt;br/&gt;· _dockSessionNodes：TreeViewNode ↔ appSessionId&lt;br/&gt;· _dockRecentSessionNodes：Node ↔ SessionKey&lt;br/&gt;· _dockNativeNodes：TreeViewNode ↔ Tab&lt;br/&gt;· _dockHostInstances：control.ContentId() ↔ InstanceKey{id, gen}&lt;br/&gt;· _dockHostTabs / _dockHostPurposes (所有权登记)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#A855F7;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_tree">
+          <mxGeometry x="405" y="218" width="355" height="148" as="geometry" />
+        </mxCell>
+        <mxCell id="tr_ui" value="&lt;b&gt;DockSidebar 交互回流（不直接操作 ConPTY/磁盘）&lt;/b&gt;&lt;br/&gt;· 单击 Agent 行：ItemInvoked → ToggleAgent (12 DIP 手动拖拽阈值 + DoubleTapped 防回弹)&lt;br/&gt;· 单击会话行：_DockSessionInvoked → _DockActivate(SessionKey) / FocusRunning / FocusTab(Native)&lt;br/&gt;· 切原生 Tab：_DockSyncSelectedTab → ObserveFocused → _DockPaintSelectedTab 反向高亮树行" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FAF5FF;strokeColor=#7E22CE;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_tree">
+          <mxGeometry x="20" y="392" width="740" height="108" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_tr1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#7E22CE;" edge="1" parent="lane_tree" source="tr_ctrl" target="tr_pres">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_tr2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#7E22CE;" edge="1" parent="lane_tree" source="tr_pres" target="tr_keys">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_tr3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#7E22CE;" edge="1" parent="lane_tree" source="tr_pres" target="tr_maps">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_tr4" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#9333EA;" edge="1" parent="lane_tree" source="tr_keys" target="tr_ui">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_tr5" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#9333EA;" edge="1" parent="lane_tree" source="tr_maps" target="tr_ui">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 区域 4：CLI Hook 适配器与命名管道信任边界 ==================== -->
+        <mxCell id="lane_hooks" value="⑥ CLI Hook / 插件适配矩阵 &amp; 命名管道信任边界（DockAgentBroker + agent-dock-mcp）" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#FFF8E7;strokeColor=#D97706;fontColor=#78350F;fontStyle=1;fontSize=13;rounded=1;arcSize=3;" vertex="1" parent="1">
+          <mxGeometry x="40" y="660" width="1240" height="500" as="geometry" />
+        </mxCell>
+
+        <!-- 5 个 CLI 适配器卡片 -->
+        <mxCell id="hk_codex" value="&lt;b&gt;Codex CLI&lt;/b&gt; (codex-launch.mjs)&lt;br/&gt;· 参数：--enable hooks + -c mcp_servers.agent_dock_{memory,hook}&lt;br/&gt;· Hook：SessionStart / Stop (只读 hook-mcp.mjs，防伪造捕获)&lt;br/&gt;· 注入：stdout hookSpecificOutput.additionalContext" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F59E0B;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="20" y="48" width="420" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_dsh" value="&lt;b&gt;DeepSeek Harness (DSH)&lt;/b&gt; (dsh-launch.mjs)&lt;br/&gt;· 配置：runtime-merge.mjs 合并 config.yaml&lt;br/&gt;· 插件：Cordis source-plugin.mjs (opening/event/system-prompt/assemble)&lt;br/&gt;· 注入：assembly.sections 追加 agent-dock-memory + MCP" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F59E0B;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="20" y="136" width="420" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_agy" value="&lt;b&gt;Antigravity (agy.exe)&lt;/b&gt; (antigravity-config.mjs)&lt;br/&gt;· 配置：原子合并项目 .agents/hooks.json 与 .agents/mcp_config.json&lt;br/&gt;· 桥接：antigravity-bridge.mjs (SessionStart / PreInvocation)&lt;br/&gt;· 注入：injectSteps[systemMessage] (无变化则跳过)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F59E0B;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="20" y="224" width="420" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_claude" value="&lt;b&gt;Claude Code&lt;/b&gt; (claude-launch.mjs)&lt;br/&gt;· 参数：--plugin-dir + --mcp-config (私有目录生成)&lt;br/&gt;· Hook：forward.cjs (SessionStart / UserPromptSubmit / Stop)&lt;br/&gt;· 注入：stdout additionalContext" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F59E0B;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="20" y="312" width="420" height="76" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_opencode" value="&lt;b&gt;OpenCode&lt;/b&gt; (opencode-launch.mjs)&lt;br/&gt;· 配置：环境变量 OPENCODE_CONFIG_CONTENT 注入 plugin + MCP&lt;br/&gt;· 钩子：experimental.chat.system.transform + event 流&lt;br/&gt;· 注入：每次请求实时压入 output.system (不缓存)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#F59E0B;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="20" y="400" width="420" height="76" as="geometry" />
+        </mxCell>
+
+        <!-- 中间：Broker 信任边界与双命名管道 -->
+        <mxCell id="hk_broker" value="&lt;b&gt;DockAgentBroker (进程树信任边界)&lt;/b&gt;&lt;br/&gt;· 每会话创建独立 Windows 命名管道 \\.\pipe\agent-dock-*&lt;br/&gt;· 内核校验 Peer PID + RootProcessHandle 血缘与创建时间&lt;br/&gt;· 宿主硬绑定 (workspace_id, Actor::Agent)&lt;br/&gt;· 严禁 MCP/Hook 参数指定或越权切换项目作用域" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF3C7;strokeColor=#B45309;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="485" y="60" width="350" height="120" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_event_pipe" value="&lt;b&gt;事件命名管道 (AGENT_DOCK_EVENT_PIPE)&lt;/b&gt;&lt;br/&gt;接收各 CLI Hook/Plugin 上报：&lt;br/&gt;· opening / SessionStart → 触发记忆快照拉取&lt;br/&gt;· nativeId / transcript_path / WorkStarted / Stop&lt;br/&gt;→ 回流 DockStructuredCapture → Controller" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D97706;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="485" y="210" width="350" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="hk_mcp" value="&lt;b&gt;agent-dock-mcp.exe (MCP Bridge · stdio)&lt;/b&gt;&lt;br/&gt;启动参数：--pipe &amp;lt;memoryPipe&amp;gt; --host-pid &amp;lt;pid&amp;gt; --audit-context&lt;br/&gt;审计日志：&amp;lt;exe_dir&amp;gt;\logs\memory-mcp\*.jsonl&lt;br/&gt;暴露工具 (server: agent-dock-memory)：&lt;br/&gt;· memory_contract · memory_list · memory_read&lt;br/&gt;· memory_read_raw · edit_memory (兼容 write/delete)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FEF9C3;strokeColor=#B45309;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="485" y="348" width="350" height="128" as="geometry" />
+        </mxCell>
+
+        <!-- 右侧：本地安全传输层 -->
+        <mxCell id="hk_transport" value="&lt;b&gt;agent-dock-local-transport&lt;/b&gt;&lt;br/&gt;(Windows Named Pipe 传输层)&lt;br/&gt;· 无 HTTP 端口监听&lt;br/&gt;· 32B 随机凭证经匿名 stdin 管道传递&lt;br/&gt;· OS 父进程 PID 校验&lt;br/&gt;· NDJSON 帧 (最大 1 MiB / 10s 超时)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFBEB;strokeColor=#B45309;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_hooks">
+          <mxGeometry x="880" y="180" width="330" height="150" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_hk1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;" edge="1" parent="lane_hooks" source="hk_codex" target="hk_event_pipe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;" edge="1" parent="lane_hooks" source="hk_dsh" target="hk_event_pipe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;" edge="1" parent="lane_hooks" source="hk_agy" target="hk_event_pipe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk4" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;" edge="1" parent="lane_hooks" source="hk_claude" target="hk_mcp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk5" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#D97706;" edge="1" parent="lane_hooks" source="hk_opencode" target="hk_mcp">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk6" value="血缘鉴权" style="edgeStyle=orthogonalEdgeStyle;dashed=1;strokeColor=#B45309;fontSize=10;" edge="1" parent="lane_hooks" source="hk_broker" target="hk_event_pipe">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk7" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#B45309;" edge="1" parent="lane_hooks" source="hk_event_pipe" target="hk_transport">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_hk8" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#B45309;" edge="1" parent="lane_hooks" source="hk_mcp" target="hk_transport">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 区域 5：三层记忆架构、植入方式与存储布局 ==================== -->
+        <mxCell id="lane_memory" value="⑦ 记忆植入方式 · 三层记忆架构（memory-service / history-service）· 共享记忆与项目记忆" style="swimlane;whiteSpace=wrap;html=1;startSize=32;fillColor=#E8F6F5;strokeColor=#0D9488;fontColor=#134E4A;fontStyle=1;fontSize=13;rounded=1;arcSize=3;" vertex="1" parent="1">
+          <mxGeometry x="1310" y="660" width="1250" height="500" as="geometry" />
+        </mxCell>
+
+        <!-- 顶部：两种植入通道 -->
+        <mxCell id="mem_inj_cli" value="&lt;b&gt;植入通道 A：CLI 开场快照注入 (memory.opening)&lt;/b&gt;&lt;br/&gt;memory-context.cjs 组装 ≤256 KiB JSON：&lt;br/&gt;personal_summary + project_summary + notes 索引 + contract + problems&lt;br/&gt;(不含主题正文，不授予权限；运行时按需调 memory_read / edit_memory)" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0D9488;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_memory">
+          <mxGeometry x="20" y="48" width="585" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="mem_inj_chat" value="&lt;b&gt;植入通道 B：Codex 原生 Chat 注入 (DockCodexChatMemory)&lt;/b&gt;&lt;br/&gt;· 首轮 thread/start：将快照写入 developerInstructions&lt;br/&gt;· 后续 turn/start：比对 64 位 SHA-256 memoryReceipt (或 &quot;disabled&quot;)&lt;br/&gt;· 指纹变化时前置注入并调用 DockStore::RecordChatMemory 持久化回执" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0D9488;fontSize=11;align=left;spacingLeft=8;" vertex="1" parent="lane_memory">
+          <mxGeometry x="635" y="48" width="595" height="84" as="geometry" />
+        </mxCell>
+
+        <!-- 中间：memory-service 三层架构 + history-service -->
+        <mxCell id="mem_svc" value="&lt;b&gt;memory-service.exe（Rust 三层记忆架构）&lt;/b&gt;" style="swimlane;whiteSpace=wrap;html=1;startSize=24;fillColor=#CCFBF1;strokeColor=#0F766E;fontColor=#115E59;fontSize=11;rounded=1;" vertex="1" parent="lane_memory">
+          <mxGeometry x="20" y="154" width="880" height="164" as="geometry" />
+        </mxCell>
+        <mxCell id="mem_l1" value="&lt;b&gt;L1 说明适配层&lt;/b&gt;&lt;br/&gt;contract.rs (v20261125.1)&lt;br/&gt;+ instructions.rs&lt;br/&gt;同步 memory-instructions.md&lt;br/&gt;Agent 调 get/set 返回 Forbidden" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;fontSize=11;" vertex="1" parent="mem_svc">
+          <mxGeometry x="16" y="36" width="260" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="mem_l2" value="&lt;b&gt;L2 编辑工具层&lt;/b&gt;&lt;br/&gt;memory.edit / read / read_raw / list&lt;br/&gt;· expected_version 乐观锁防覆盖&lt;br/&gt;· 提交前确定性格式/预算/敏感词校验&lt;br/&gt;· reconcile.rs 日志化原子替换" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;fontSize=11;" vertex="1" parent="mem_svc">
+          <mxGeometry x="304" y="36" width="272" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="mem_l3" value="&lt;b&gt;L3 后台确定性校验层&lt;/b&gt;&lt;br/&gt;runtime.rs (无独立 Organizer 模型)&lt;br/&gt;· 2s 周期扫描已注册工作区 (≤256)&lt;br/&gt;· 坏文件隔离入 problems[]，绝不覆盖有效文件&lt;br/&gt;· 人工受保护前缀不可被 Agent 任意改删" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#0F766E;fontSize=11;" vertex="1" parent="mem_svc">
+          <mxGeometry x="604" y="36" width="260" height="112" as="geometry" />
+        </mxCell>
+
+        <mxCell id="hist_svc" value="&lt;b&gt;history-service.exe (独立历史服务)&lt;/b&gt;&lt;br/&gt;· 与长期记忆严格物理隔离&lt;br/&gt;· 归档原始对话/终端记录 (register/ingest/search)&lt;br/&gt;· 存储：~/.agent-dock/history/history.db&lt;br/&gt;· 支持命名事件实时取消 SQLite 查询" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F0FDFA;strokeColor=#0F766E;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_memory">
+          <mxGeometry x="920" y="154" width="310" height="164" as="geometry" />
+        </mxCell>
+
+        <!-- 底部：共享记忆、项目记忆、全局规则与数据库 -->
+        <mxCell id="store_personal" value="&lt;b&gt;共享记忆（个人作用域 personal）&lt;/b&gt;&lt;br/&gt;~/.agent-dock/shared-memory/&lt;br/&gt;· MEMORY.md（摘要 ≤400 tokens，单行 ≤150）&lt;br/&gt;· notes/*.md（主题正文 ≤2000 tokens，必含 description）&lt;br/&gt;· 跨项目稳定偏好，SQLite bot = NULL" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor=#E0F2FE;strokeColor=#0284C7;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_memory">
+          <mxGeometry x="20" y="344" width="390" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="store_project" value="&lt;b&gt;项目记忆（项目作用域 project）&lt;/b&gt;&lt;br/&gt;~/.agent-dock/workspaces/&amp;lt;workspace-id&amp;gt;/memory/&lt;br/&gt;· MEMORY.md（摘要 ≤1200 tokens，单行 ≤150）&lt;br/&gt;· notes/*.md · adr/*.md（≤2000 tokens，单文件 ≤1 MiB）&lt;br/&gt;· 当前项目规则/决策/经验，SQLite bot = workspace:&amp;lt;id&amp;gt;" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor=#DCFCE7;strokeColor=#16A34A;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_memory">
+          <mxGeometry x="435" y="344" width="420" height="134" as="geometry" />
+        </mxCell>
+        <mxCell id="store_meta" value="&lt;b&gt;全局记忆库与配置 (~/.agent-dock/)&lt;/b&gt;&lt;br/&gt;· memory.sqlite (版本历史 / dock_forgetting / receipts)&lt;br/&gt;· memory-instructions.md (用户可编辑，Agent 只读)&lt;br/&gt;· settings.json (enabled / generation)&lt;br/&gt;· recovery/ (崩溃事务备份恢复目录)" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=10;fillColor=#F1F5F9;strokeColor=#475569;fontSize=11;align=left;spacingLeft=10;" vertex="1" parent="lane_memory">
+          <mxGeometry x="880" y="344" width="350" height="134" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_mem1" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#0F766E;" edge="1" parent="lane_memory" source="mem_svc" target="mem_inj_cli">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mem2" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#0F766E;" edge="1" parent="lane_memory" source="mem_svc" target="mem_inj_chat">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mem3" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#0284C7;" edge="1" parent="lane_memory" source="mem_svc" target="store_personal">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mem4" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#16A34A;" edge="1" parent="lane_memory" source="mem_svc" target="store_project">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mem5" style="edgeStyle=orthogonalEdgeStyle;strokeColor=#475569;" edge="1" parent="lane_memory" source="mem_svc" target="store_meta">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <!-- ==================== 跨区域核心链路连线 ==================== -->
+        <mxCell id="x_e1" value="首次扫描为空 / 选中新建" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#2563EB;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="ag_catalog" target="sess_cli">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="875" y="563" />
+              <mxPoint x="875" y="182" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="x_e2" value="状态变更 Publish()" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#7E22CE;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="state_box" target="tr_ctrl">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="x_e3" value="CLI 进程启动挂载 Hook/MCP" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#D97706;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="cli_launch" target="hk_broker">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1040" y="646" />
+              <mxPoint x="700" y="646" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="x_e4" value="命名管道 RPC (memory.* / history.*)" style="edgeStyle=orthogonalEdgeStyle;rounded=1;strokeColor=#0D9488;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="hk_transport" target="mem_svc">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="x_e5" value="回传 nativeId / WorkPhase" style="edgeStyle=orthogonalEdgeStyle;rounded=1;dashed=1;strokeColor=#15803D;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="hk_event_pipe" target="cli_bind">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="700" y="646" />
+              <mxPoint x="1328" y="646" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="x_e6" value="Codex Chat 记忆回执" style="edgeStyle=orthogonalEdgeStyle;rounded=1;dashed=1;strokeColor=#0D9488;strokeWidth=2;fontSize=10;" edge="1" parent="1" source="mem_inj_chat" target="sess_chat">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="2240" y="646" />
+              <mxPoint x="1765" y="646" />
+              <mxPoint x="1765" y="182" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- ==================== 底部架构不变量与图例 ==================== -->
+        <mxCell id="footer_bar" value="&lt;b&gt;核心架构不变量：&lt;/b&gt;① &lt;b&gt;单向只读投影&lt;/b&gt;：侧栏仅渲染 WorkbenchSnapshot，绝不直接操作 ConPTY 或 CLI 磁盘格式；② &lt;b&gt;进程树零信任隔离&lt;/b&gt;：命名管道按内核 PID + RootProcessHandle 鉴权并硬绑定 (workspace_id, Actor::Agent)；③ &lt;b&gt;三层记忆无独立整理模型&lt;/b&gt;：由当前 Agent 通过 edit_memory 主动维护，后台仅做 2s 周期确定性校验与坏文件隔离；④ &lt;b&gt;记忆与历史物理隔离&lt;/b&gt;：memory.sqlite 与 history/history.db 分库分服务运行。&lt;br/&gt;&lt;span style=&quot;color:#475569;&quot;&gt;图例：实线箭头 = 主控制流 / 数据写入 / RPC 调用　|　虚线箭头 = 状态回流 / 投影刷新 / 血缘约束　|　圆柱体 = 本地磁盘持久化存储（%USERPROFILE%\.agent-dock\）&lt;/span&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F8FAFC;strokeColor=#94A3B8;fontColor=#1E293B;fontSize=11;align=left;spacingLeft=14;spacingRight=14;" vertex="1" parent="1">
+          <mxGeometry x="40" y="1186" width="2520" height="84" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
