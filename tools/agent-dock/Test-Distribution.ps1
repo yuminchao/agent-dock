@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 $ErrorActionPreference = 'Stop'
 $script = Join-Path $PSScriptRoot 'Build-Distribution.ps1'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) ('agent-dock-pack-' + [guid]::NewGuid())
@@ -27,6 +27,7 @@ $noticeManifest=Get-Content $noticeManifestPath -Raw | ConvertFrom-Json
 $unicode=$noticeManifest.packages | Where-Object name -eq 'unicode-ident'
 $crateBase=$unicode.basePath
 Copy-Item -LiteralPath (Join-Path $repository 'src/agent-dock/adapters') -Destination $runtime -Recurse
+Copy-Item -LiteralPath (Join-Path $repository 'src/agent-dock/bootstrap-scripts') -Destination $runtime -Recurse
 & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $runtime | Out-Null
 foreach ($private in @('adapters/codex/history/private.db','adapters/codex/.git/config')) {
     $privatePath = Join-Path $runtime $private
