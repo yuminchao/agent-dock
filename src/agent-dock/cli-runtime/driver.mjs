@@ -20,7 +20,7 @@ export function createClientHandler(adapter, runtime = {}) {
   catch (error) {
     if (!adapter[operations[request.operation]])
       return { ...envelope, ok: false, error: { code: 'UnsupportedCapability', stage: request.operation, message: 'UnsupportedCapability', retryable: false } };
-    const known = ['InvalidConfig', 'UnsupportedMetadataSchema', 'ReadOnlyMetadataUnavailable', 'MetadataMissing','ClientNotFound', 'UnsupportedClientEntry', 'UnsupportedVersion', 'UnsupportedCapability', 'ProbeFailed', 'Timeout', 'MissingHostIntegration', 'InvalidNativeSessionId', 'InvalidProjectPath', 'RuntimeResourceMissing', 'OwnedResourceInvalid', 'SourceRevisionMismatch', 'InvalidCursor', 'Cancelled', 'OutputLimitExceeded'];
+    const known = ['InvalidConfig', 'UnsupportedMetadataSchema', 'ReadOnlyMetadataUnavailable', 'MetadataMissing', 'LinkedMetadata', 'MetadataLimit', 'ReadFailed', 'ClientNotFound', 'UnsupportedClientEntry', 'UnsupportedVersion', 'UnsupportedCapability', 'ProbeFailed', 'Timeout', 'MissingHostIntegration', 'InvalidNativeSessionId', 'InvalidProjectPath', 'RuntimeResourceMissing', 'OwnedResourceInvalid', 'SourceRevisionMismatch', 'InvalidCursor', 'Cancelled', 'OutputLimitExceeded'];
     const code = known.includes(error.code) || ['InvalidSessionTitle', 'SessionRenameFailed', 'NativeSessionNotFound'].includes(error.code) ? error.code : 'AdapterFailed';
     return { ...envelope, ok: false, error: { code, stage: request.operation.startsWith('prepare') ? 'prepare' : request.operation, message: code, retryable: false } };
   }

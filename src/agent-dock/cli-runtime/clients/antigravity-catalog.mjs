@@ -16,22 +16,15 @@ const normalize = value => nativePath(value).replaceAll('\\', '/').replace(/\/$/
  */
 export const antigravityHome = env => env.ANTIGRAVITY_CLI_HOME || path.join(env.USERPROFILE ?? os.homedir(), '.gemini', 'antigravity-cli');
 
-/** 检查所有祖先，防止符号链接将只读查询引导到外部路径。
- * Args: file 为目标绝对路径。
+/** 检查目标元数据文件自身不是符号链接，允许其所在数据目录本身通过软链接或 Junction 迁移。
+ * Args: file 为已解析真实数据目录下的目标绝对路径。
  * Returns: 目标文件自身 stat。
  * Raises: LinkedMetadata 或文件系统错误。
  */
 async function unlinked(file) {
-  let current = path.resolve(file);
-  let leaf;
-  while (true) {
-    const info = await fs.lstat(current);
-    if (info.isSymbolicLink()) throw fail('LinkedMetadata');
-    leaf ??= info;
-    const parent = path.dirname(current);
-    if (parent === current) return leaf;
-    current = parent;
-  }
+  const info = await fs.lstat(path.resolve(file));
+  if (info.isSymbolicLink()) throw fail('LinkedMetadata');
+  return info;
 }
 
 /** 解析 Antigravity 时间戳（兼容空格分隔与超过 3 位的小数秒）。
@@ -86,8 +79,20 @@ export async function listSessions(request, runtime = {}) {
   check();
   const env = runtime.env ?? process.env;
   const home = antigravityHome(env);
-  const file = path.join(home, 'conversation_summaries.db');
   const project = normalize(await fs.realpath(nativePath(request.scope.projectPath)));
+  let realHome;
+  try {
+    realHome = await fs.realpath(home);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') {
+      const sourceRevision = createHash('sha256').update(JSON.stringify([project, []])).digest('hex');
+      if (request.cursor !== undefined) throw fail('InvalidCursor');
+      if (request.sourceRevision && request.sourceRevision !== sourceRevision) throw fail('SourceRevisionMismatch');
+      return { entries: [], complete: true, sourceRevision, errors: [] };
+    }
+    throw fail('ReadFailed');
+  }
+  const file = path.join(realHome, 'conversation_summaries.db');
 
   try {
     await fs.lstat(file);
@@ -121,7 +126,7 @@ export async function listSessions(request, runtime = {}) {
     const { DatabaseSync } = await import('node:sqlite');
     check();
     db = new DatabaseSync(file, { readOnly: true });
-    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=50');
+    db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=500');
     const columns = db.prepare('PRAGMA table_info(conversation_summaries)').all().map(row => row.name);
     const required = ['conversation_id', 'title', 'preview', 'workspace_uris', 'last_modified_time', 'parent_conversation_id', 'nesting_depth'];
     if (!required.every(name => columns.includes(name))) throw fail('UnsupportedMetadataSchema');

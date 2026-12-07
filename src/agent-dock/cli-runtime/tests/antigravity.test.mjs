@@ -207,3 +207,57 @@ test('Antigravity 目录在数据库缺失时返回空页，缺列时报错 Unsu
     );
   } finally { await rm(root, { recursive: true }); }
 });
+
+test('Antigravity 目录允许数据根目录为软链或 Junction，同时保留错误码透传', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdir, symlink } = await import('node:fs/promises');
+  const { pathToFileURL } = await import('node:url');
+  const { createClientHandler, dispatch } = await import('../driver.mjs');
+  const root = await mkdtemp(path.join(tmpdir(), 'ad-agy-link-'));
+  try {
+    const project = path.join(root, 'proj');
+    const realHome = path.join(root, 'real-home');
+    const linkedHome = path.join(root, 'linked-home');
+    await mkdir(project, { recursive: true });
+    await mkdir(realHome, { recursive: true });
+    await symlink(realHome, linkedHome, process.platform === 'win32' ? 'junction' : 'dir');
+
+    const dbPath = path.join(realHome, 'conversation_summaries.db');
+    const db = new DatabaseSync(dbPath);
+    db.exec(`CREATE TABLE conversation_summaries (
+      conversation_id TEXT PRIMARY KEY,
+      title TEXT NOT NULL DEFAULT '',
+      preview TEXT NOT NULL DEFAULT '',
+      workspace_uris TEXT NOT NULL,
+      last_modified_time DATETIME NOT NULL,
+      parent_conversation_id TEXT NOT NULL DEFAULT '',
+      nesting_depth INTEGER NOT NULL DEFAULT 0
+    )`);
+    db.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+      '55555555-5555-4555-8555-555555555555', '软链目录会话', 'preview',
+      JSON.stringify([pathToFileURL(project).href]), '2026-12-07 10:00:00+00:00', '', 0
+    );
+    db.close();
+
+    const request = {
+      protocolVersion: 1,
+      requestId: 'cat-link',
+      operation: 'list-sessions',
+      client: { kind: 'antigravity', configuredPath: path.join(root, 'agy.exe') },
+      scope: { workspaceId: 'w', agentId: 'a', projectPath: project },
+    };
+    const fakeProbe = async () => ({ configuredPath: request.client.configuredPath, resolvedExecutable: request.client.configuredPath, version: '1.5.24', capabilities: { listSessions: true } });
+
+    const page = await listSessions(request, { env: { ...process.env, ANTIGRAVITY_CLI_HOME: linkedHome }, probe: fakeProbe });
+    assert.equal(page.complete, true);
+    assert.equal(page.entries.length, 1);
+    assert.equal(page.entries[0].title, '软链目录会话');
+
+    for (const code of ['LinkedMetadata', 'ReadFailed', 'MetadataLimit']) {
+      const handler = createClientHandler({ listSessions: async () => { throw Object.assign(new Error(code), { code }); } });
+      const reply = await dispatch(request, { antigravity: handler });
+      assert.equal(reply.ok, false);
+      assert.equal(reply.error.code, code);
+    }
+  } finally { await rm(root, { recursive: true }); }
+});
