@@ -905,6 +905,33 @@ class DockSessionControllerTests
         VERIFY_IS_TRUE(r.Row().operationError.has_value());
         VERIFY_IS_TRUE(r.Row().operationError->message == L"客户端启动准备失败，请检查配置");
     }
+    TEST_METHOD(PrepareTimeoutReportsTimeoutErrorCodeAndMessage)
+    {
+        DockSessionTestRig r;
+        auto w = r.AddWorkspace();
+        auto c = r.AddAgent(w);
+        std::deque<std::function<void()>> runtimeQueue;
+        auto queue = [&](auto fn) { r.queue.push_back(fn); };
+        auto runtime = std::make_shared<DockCliRuntime>(L"E:/runtime", [](const CliProcessRequest&, const CancelToken&) {
+            CliProcessReply reply;
+            reply.started = true;
+            reply.timedOut = true;
+            return reply;
+        }, [&](auto fn) { runtimeQueue.push_back(fn); }, queue);
+        auto contexts = std::make_shared<DockTerminalContextRegistry>();
+        auto host = std::make_shared<DockTerminalHost>(runtime, TerminalBackend{}, queue);
+        r.controller = std::make_unique<DockSessionController>(r.store, runtime, host, contexts, (r.root / L"private").wstring(), queue);
+        r.Submit(SessionAction::Create, L"real-timeout", { w.id, c.id, {} });
+        r.Drain();
+        VERIFY_ARE_EQUAL(size_t{ 1 }, runtimeQueue.size());
+        runtimeQueue.front()();
+        runtimeQueue.pop_front();
+        r.Drain();
+        VERIFY_IS_TRUE(r.Row().status.phase == InstancePhase::Failed);
+        VERIFY_IS_TRUE(r.Row().operationError.has_value());
+        VERIFY_IS_TRUE(r.Row().operationError->code == L"prepare_timeout");
+        VERIFY_IS_TRUE(r.Row().operationError->message == L"客户端启动准备超时，请稍后重试");
+    }
     TEST_METHOD(RefreshReadsCatalogWithoutStartingProcess)
     {
         DockSessionTestRig r;

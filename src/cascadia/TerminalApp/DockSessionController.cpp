@@ -340,6 +340,7 @@ namespace agent_dock
         {
             e.row.status.phase = InstancePhase::Failed;
             const auto message=code==L"prepare_identity" ? L"启动准备的会话身份不匹配" :
+                code==L"prepare_timeout" ? L"客户端启动准备超时，请稍后重试" :
                 code==L"open_rejected" ? L"原生终端拒绝打开请求" :
                 code==L"open_failed" ? L"原生终端打开失败" : L"客户端启动准备失败，请检查配置";
             e.row.operationError=OperationError{code,L"controller",message,true};
@@ -372,7 +373,7 @@ namespace agent_dock
             e.preparing = false;
             if (!reply.ok || !reply.launchPlanId || !Same(reply.instance, instance) || !Same(reply.session, key))
             {
-                Fail(e, L"prepare_failed");
+                Fail(e, (!reply.ok && reply.error && reply.error->code == L"Timeout") ? L"prepare_timeout" : L"prepare_failed");
                 return;
             }
             e.plan = reply.launchPlanId;

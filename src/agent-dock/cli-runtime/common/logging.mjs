@@ -55,7 +55,7 @@ export function createLogger({root=applicationRoot,now=()=>new Date(),diagnostic
       if(metadataLocations.has(fields.metadataLocation))safe.metadataLocation=fields.metadataLocation;
       if(typeof fields.version==='string' && /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][A-Za-z0-9.-]{1,24})?$/.test(fields.version))safe.version=fields.version;
       for(const key of ['durationMs','timeoutMs','exitCode','childPid','contextBytes','noteCount','issueCount','sessionCount'])if(Number.isSafeInteger(fields[key]))safe[key]=fields[key];
-      for(const key of ['hasPersonalSummary','hasProjectSummary','newSession','resumeExact','listSessions','complete','hasNextPage'])if(typeof fields[key]==='boolean')safe[key]=fields[key];
+      for(const key of ['hasPersonalSummary','hasProjectSummary','newSession','resumeExact','listSessions','complete','hasNextPage','cached'])if(typeof fields[key]==='boolean')safe[key]=fields[key];
       if(typeof fields.ok==='boolean')safe.ok=fields.ok;
       if(severity==='debug' && event==='codex_session_start_memory' && fields.result==='generated' &&
          typeof fields.memoryContext==='string')safe.memoryContext=fields.memoryContext;

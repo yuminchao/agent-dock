@@ -72,6 +72,8 @@ namespace agent_dock::memory_ui
         TextBox preview;
         Button notepadButton;
         std::string previewContent;
+        std::vector<std::string> noteNames;
+        std::string pendingName;
         std::string workspace;
         std::shared_ptr<MemoryChannel> channel;
         uint64_t channelEpoch{};
@@ -113,10 +115,15 @@ namespace agent_dock::memory_ui
         // Args: self 为详情视图，name 为空时读取清单。Returns: 异步完成。
         static safe_void_coroutine Load(std::shared_ptr<ProjectMemoryDetails> self, std::string name = {})
         {
-            if (self->busy || self->closed) co_return;
+            if (self->closed) co_return;
+            if (self->busy)
+            {
+                if (!name.empty()) self->pendingName = std::move(name);
+                co_return;
+            }
             self->busy = true;
             const bool listing = name.empty();
-            self->notes.IsEnabled(false);
+            if (listing) self->notes.IsEnabled(false);
             self->notepadButton.IsEnabled(false);
             self->previewContent.clear();
             self->preview.Text(L"");
@@ -141,6 +148,13 @@ namespace agent_dock::memory_ui
             if (self->closed) co_return;
             self->busy = false;
             self->notes.IsEnabled(true);
+            if (!listing && !self->pendingName.empty())
+            {
+                auto next = std::move(self->pendingName);
+                self->pendingName.clear();
+                Load(self, std::move(next));
+                co_return;
+            }
             try
             {
                 if (!response.ok() || response.response.isMember("error"))
@@ -150,18 +164,27 @@ namespace agent_dock::memory_ui
                 {
                     const auto& documents = result["documents"];
                     if (!documents.isArray()) throw std::invalid_argument("inventory");
+                    self->noteNames.clear();
+                    self->notes.Items().Clear();
                     for (const auto& document : documents)
                     {
                         if (!document["name"].isString()) throw std::invalid_argument("document name");
-                        ListViewItem item;
-                        item.Tag(box_value(to_hstring(document["name"].asString())));
+                        const auto documentName = document["name"].asString();
+                        self->noteNames.push_back(documentName);
                         TextBlock label;
-                        label.Text(to_hstring(document["name"].asString()));
+                        label.Text(to_hstring(documentName));
                         label.TextWrapping(TextWrapping::Wrap);
-                        item.Content(label);
-                        self->notes.Items().Append(item);
+                        self->notes.Items().Append(label);
                     }
-                    self->status.Text(documents.empty() ? L"该项目暂无记忆" : L"");
+                    if (!self->noteNames.empty())
+                    {
+                        self->status.Text(L"");
+                        self->notes.SelectedIndex(0);
+                    }
+                    else
+                    {
+                        self->status.Text(L"该项目暂无记忆");
+                    }
                 }
                 else
                 {
@@ -196,11 +219,13 @@ namespace agent_dock::memory_ui
             panel.Spacing(8);
             self->notes.MaxHeight(132);
             self->notes.SelectionMode(ListViewSelectionMode::Single);
-            self->notes.IsItemClickEnabled(true);
-            self->notes.ItemClick([weak = std::weak_ptr{self}](const auto&, const ItemClickEventArgs& args) {
+            self->notes.SelectionChanged([weak = std::weak_ptr{self}](const auto&, const SelectionChangedEventArgs&) {
                 if (const auto view = weak.lock())
-                    if (const auto item = args.ClickedItem().try_as<ListViewItem>())
-                        Load(view, to_string(unbox_value<hstring>(item.Tag())));
+                {
+                    const auto index = view->notes.SelectedIndex();
+                    if (index >= 0 && static_cast<size_t>(index) < view->noteNames.size())
+                        Load(view, view->noteNames[static_cast<size_t>(index)]);
+                }
             });
             self->preview.IsReadOnly(true);
             self->preview.AcceptsReturn(true);

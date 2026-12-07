@@ -141,3 +141,57 @@ test('default distribution root and actual staged driver prepare require no root
   assert.ok(plan.argv.some(arg => arg.includes(path.join(root, 'adapters/codex/hook-mcp.mjs').replaceAll('\\', '\\\\'))));
   await cleanupPlan({ ...request, operation: 'cleanup-plan', launchPlanId: reply.result.launchPlanId });
 });
+
+test('probe caches verified capabilities by executable fingerprint and invalidates on binary change or explicit probe', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'codex-probe-cache-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const fakeExe = path.join(root, 'codex.exe');
+  const cachePath = path.join(root, 'probe-cache.json');
+  await fs.writeFile(fakeExe, 'v1');
+  let calls = 0;
+  let inFlight = 0;
+  let maxConcurrency = 0;
+  const runFake = async (_exe, args) => {
+    calls += 1;
+    inFlight += 1;
+    maxConcurrency = Math.max(maxConcurrency, inFlight);
+    await new Promise(resolve => setTimeout(resolve, 25));
+    inFlight -= 1;
+    if (args[0] === '--version') return { code: 0, stdout: 'codex-cli 0.172.0\n' };
+    if (args[0] === '--help') return { code: 0, stdout: 'Commands:\n  exec\n  resume\n' };
+    if (args[0] === 'resume') return { code: 0, stdout: 'Usage: codex resume [SESSION_ID]\n' };
+    throw new Error('unexpected args');
+  };
+  const makeRequest = operation => ({
+    requestId: `req-${operation}-${calls}`,
+    operation,
+    client: { kind: 'codex', configuredPath: fakeExe },
+    cwd: root,
+  });
+  const runtime = { runProcess: runFake, probeCachePath: cachePath, env: {} };
+
+  const first = await codex.probe(makeRequest('prepare-resume'), runtime);
+  assert.equal(first.version, '0.172.0');
+  assert.equal(first.capabilities.resumeExact, true);
+  assert.equal(calls, 3);
+  assert.ok(maxConcurrency >= 2, `expected parallel version/help probe, got maxConcurrency=${maxConcurrency}`);
+
+  const second = await codex.probe(makeRequest('list-sessions'), runtime);
+  assert.equal(second.version, '0.172.0');
+  assert.equal(second.capabilities.resumeExact, true);
+  assert.equal(calls, 3, 'cache hit should skip spawning codex subprocesses');
+
+  const explicit = await codex.probe(makeRequest('probe'), runtime);
+  assert.equal(explicit.version, '0.172.0');
+  assert.equal(calls, 6, 'explicit probe operation must bypass cache');
+
+  await fs.writeFile(fakeExe, 'v2-updated-binary');
+  const afterUpdate = await codex.probe(makeRequest('prepare-resume'), runtime);
+  assert.equal(afterUpdate.version, '0.172.0');
+  assert.equal(calls, 9, 'binary size/mtime change must invalidate cache');
+
+  await fs.writeFile(cachePath, '{corrupted-json');
+  const afterCorrupt = await codex.probe(makeRequest('prepare-resume'), runtime);
+  assert.equal(afterCorrupt.version, '0.172.0');
+  assert.equal(calls, 12, 'corrupted cache should degrade gracefully to live probe');
+});

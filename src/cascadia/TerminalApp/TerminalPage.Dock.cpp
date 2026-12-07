@@ -280,6 +280,7 @@ namespace winrt::TerminalApp::implementation
                 const auto detail = code == L"native_identity_unknown" ? L"无法确认客户端的原生会话，当前会话暂时无法恢复。" :
                                     code == L"instance_stopped" ? L"客户端在终端就绪前退出。" :
                                     code == L"closing" ? L"会话正在关闭，请稍后重试。" :
+                                    code == L"prepare_timeout" ? L"客户端响应超时（系统繁忙或 CLI 启动较慢），请稍后重试。" :
                                     code.starts_with(L"prepare") ? L"客户端启动准备失败，请检查客户端配置。" :
                                     code.starts_with(L"open") ? L"无法打开会话的终端。" :
                                     L"无法打开会话，请检查项目和客户端配置。";
@@ -1041,6 +1042,14 @@ namespace winrt::TerminalApp::implementation
             };
             const auto reuse = std::make_shared<ReuseWait>();
             THROW_LAST_ERROR_IF(!reuse->event);
+            const auto findClientId = [&]() -> std::wstring {
+                if (const auto latest = _DockSnapshot())
+                {
+                    for (const auto& client : latest->Clients(workspaceId))
+                        if (client.kind == kind) return client.id;
+                }
+                return {};
+            };
             _dockProbeRunning = true;
             _dockWorkbench->TryQuickAddAgent(source, kind, [reuse](auto result, auto error) {
                 reuse->result = result;
@@ -1057,17 +1066,31 @@ namespace winrt::TerminalApp::implementation
                     hstring{ L"添加 Agent 未完成：" + (reuse->error ? reuse->error->message : std::wstring{ L"请检查 Agent 和会话状态" }) });
                 co_return;
             }
+            if (reuse->result == agent_dock::BootstrapReuseResult::Submitted)
+            {
+                if (const auto clientId = findClientId(); !clientId.empty())
+                {
+                    _DockNewAgentSession(clientId, {}, workspaceId);
+                }
+                co_return;
+            }
             if (reuse->result != agent_dock::BootstrapReuseResult::MaintenanceRequired) co_return;
 
-            _dockProbeRunning = true;
-            const auto clearProbe = wil::scope_exit([&] {
-                _dockProbeRunning = false;
-                _RefreshDock();
-            });
-            const auto bootstrap = std::make_shared<agent_dock::DockBootstrapView>(_dockWorkbench, source);
-            bootstrap->Begin(kind);
-            co_await presenter.ShowDialog(bootstrap->DialogControl());
-            bootstrap->Close();
+            {
+                _dockProbeRunning = true;
+                const auto clearProbe = wil::scope_exit([&] {
+                    _dockProbeRunning = false;
+                    _RefreshDock();
+                });
+                const auto bootstrap = std::make_shared<agent_dock::DockBootstrapView>(_dockWorkbench, source);
+                bootstrap->Begin(kind);
+                co_await presenter.ShowDialog(bootstrap->DialogControl());
+                bootstrap->Close();
+            }
+            if (const auto clientId = findClientId(); !clientId.empty())
+            {
+                _DockNewAgentSession(clientId, {}, workspaceId);
+            }
         }
         catch (...)
         {

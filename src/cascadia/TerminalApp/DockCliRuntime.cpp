@@ -218,7 +218,7 @@ namespace agent_dock
                     wire["cursor"] = Utf8(*request.cursor);
                 if (request.sourceRevision)
                     wire["sourceRevision"] = Utf8(*request.sourceRevision);
-                const auto value = state->Execute(wire, cancel, 10000);
+                const auto value = state->Execute(wire, cancel, 20000);
                 Keys(value, { "entries", "complete", "sourceRevision", "errors" }, { "nextCursor" });
                 Require(value["entries"].isArray() && value["entries"].size() <= 4096 && value["errors"].isArray() && value["errors"].size() <= 4096 && value["complete"].isBool());
                 reply.complete = value["complete"].asBool();
@@ -330,7 +330,7 @@ namespace agent_dock
                     if (!host.memoryPipe.empty())
                         wire["hostIntegration"]["memoryPipe"] = Utf8(host.memoryPipe);
                 }
-                const auto value = state->Execute(wire, cancel, 10000);
+                const auto value = state->Execute(wire, cancel, 20000);
                 Keys(value, { "launchPlanId", "configuredPath", "resolvedExecutable", "version" });
                 reply.launchPlanId = Text(value, "launchPlanId");
                 Require(reply.launchPlanId->find_first_of(L"/\\:") == std::wstring::npos && *reply.launchPlanId != L"." && *reply.launchPlanId != L"..");

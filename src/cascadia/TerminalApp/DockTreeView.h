@@ -8,6 +8,8 @@
 #include <functional>
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
 #include <winrt/Windows.UI.Xaml.Shapes.h>
@@ -244,20 +246,59 @@ namespace agent_dock
         return CreateDockMenuPathIcon(DockSshMenuPath);
     }
 
+    struct DockAgentIconSpec
+    {
+        std::wstring_view pathData;
+        std::wstring_view brandColor;
+    };
+
+    // 按 Agent 类型查找内置品牌 SVG 路径与品牌原色。
+    // Args: kind 为 Agent 类型。Returns: 匹配到的图标元数据，未知类型返回空。Raises: 无。
+    inline std::optional<DockAgentIconSpec> FindDockAgentIconSpec(AgentKind kind) noexcept
+    {
+        switch (kind)
+        {
+        case AgentKind::Codex: return DockAgentIconSpec{ DockAgentCodexPath, L"#10A37F" };
+        case AgentKind::Dsh: return DockAgentIconSpec{ DockAgentDeepSeekPath, L"#4D6BFE" };
+        case AgentKind::Antigravity: return DockAgentIconSpec{ DockAgentAntigravityPath, L"#4285F4" };
+        case AgentKind::ClaudeCode: return DockAgentIconSpec{ DockAgentClaudePath, L"#D97757" };
+        case AgentKind::OpenCode: return DockAgentIconSpec{ DockAgentOpenCodePath, L"#6E7681" };
+        case AgentKind::Pi: return DockAgentIconSpec{ DockAgentPiPath, L"#3E4D70" };
+        default: return std::nullopt;
+        }
+    }
+
     // 按 Agent 类型创建保留品牌原色的菜单图标。
     // Args: kind 为 Agent 类型。Returns: 对应品牌的 PathIcon。Raises: XAML 解析错误。
     inline winrt::Windows::UI::Xaml::Controls::PathIcon CreateDockAgentMenuIcon(AgentKind kind)
     {
-        switch (kind)
+        if (const auto spec = FindDockAgentIconSpec(kind))
         {
-        case AgentKind::Codex: return CreateDockMenuPathIcon(DockAgentCodexPath, L"#10A37F");
-        case AgentKind::Dsh: return CreateDockMenuPathIcon(DockAgentDeepSeekPath, L"#4D6BFE");
-        case AgentKind::Antigravity: return CreateDockMenuPathIcon(DockAgentAntigravityPath, L"#4285F4");
-        case AgentKind::ClaudeCode: return CreateDockMenuPathIcon(DockAgentClaudePath, L"#D97757");
-        case AgentKind::OpenCode: return CreateDockMenuPathIcon(DockAgentOpenCodePath, L"#6E7681");
-        case AgentKind::Pi: return CreateDockMenuPathIcon(DockAgentPiPath, L"#3E4D70");
-        default: return CreateDockMenuPathIcon(DockTerminalMenuPath);
+            return CreateDockMenuPathIcon(spec->pathData, spec->brandColor);
         }
+        return CreateDockMenuPathIcon(DockTerminalMenuPath);
+    }
+
+    // 按 Agent 类型创建保留品牌原色的侧栏分组图标，高对比度下回退为系统前景色。
+    // Args: kind 为 Agent 类型。Returns: 16x16 Viewbox 图标，未知类型回退通用聊天图标。Raises: XAML 解析错误。
+    inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockAgentHeaderIcon(AgentKind kind)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        const auto spec = FindDockAgentIconSpec(kind);
+        if (!spec)
+        {
+            return CreateDockChatIcon();
+        }
+        std::wstring xaml{
+            LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False" AutomationProperties.AutomationId="DockAgentSvg"><Viewbox.Resources><ResourceDictionary><ResourceDictionary.ThemeDictionaries><ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="AgentBrandBrush" Color=")"
+        };
+        xaml += spec->brandColor;
+        xaml += LR"(" /></ResourceDictionary><ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="AgentBrandBrush" Color=")";
+        xaml += spec->brandColor;
+        xaml += LR"(" /></ResourceDictionary><ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="AgentBrandBrush" Color="{ThemeResource SystemColorWindowTextColor}" /></ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Viewbox.Resources><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource AgentBrandBrush}" Data=")";
+        xaml += spec->pathData;
+        xaml += LR"("/></Canvas></Viewbox>)";
+        return Markup::XamlReader::Load(xaml).as<Controls::Viewbox>();
     }
 
     // 在现有列后追加右对齐的固定图标。Args: row: 项目行。Raises: XAML 或 WinRT 错误。
@@ -351,16 +392,19 @@ namespace agent_dock
         title.VerticalAlignment(VerticalAlignment::Center);
         Grid::SetColumn(title, 1);
         row.Children().Append(title);
-        const auto chat = CreateDockChatIcon();
-        chat.VerticalAlignment(VerticalAlignment::Center);
-        row.Children().Append(chat);
-        // 标题的实际前景色随容器主题更新，聊天图标共用该颜色。
-        for (const auto& element : chat.Child().as<Canvas>().Children())
+        const auto icon = CreateDockAgentHeaderIcon(client.kind);
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        row.Children().Append(icon);
+        // 仅在未知 Agent 回退通用聊天图标时随标题前景色联动，品牌图标保留原色并在高对比度下由主题字典回退。
+        if (!FindDockAgentIconSpec(client.kind))
         {
-            Data::Binding foreground;
-            foreground.Source(title);
-            foreground.Path(PropertyPath{ L"Foreground" });
-            element.as<Shapes::Path>().SetBinding(Shapes::Shape::FillProperty(), foreground);
+            for (const auto& element : icon.Child().as<Canvas>().Children())
+            {
+                Data::Binding foreground;
+                foreground.Source(title);
+                foreground.Path(PropertyPath{ L"Foreground" });
+                element.as<Shapes::Path>().SetBinding(Shapes::Shape::FillProperty(), foreground);
+            }
         }
         // 阻止 TreeViewItem 默认双击再次反转 IsExpanded，确保快速连续点击不会互相抵消。
         row.DoubleTapped([](auto&&, const Input::DoubleTappedRoutedEventArgs& args) { args.Handled(true); });

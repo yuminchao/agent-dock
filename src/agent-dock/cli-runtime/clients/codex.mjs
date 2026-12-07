@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { stat, readFile } from 'node:fs/promises';
+import os from 'node:os';
+import { stat, readFile, mkdir, writeFile, rename, unlink } from 'node:fs/promises';
 import { runProcess } from '../common/process.mjs';
 import { listSessions as readCatalog } from './codex-catalog.mjs';
 import { logger } from '../common/logging.mjs';
@@ -18,6 +19,64 @@ export async function listSessions(request, runtime = {}) {
 
 const failure = code => Object.assign(new Error(code), { code });
 const exists = async file => { try { return (await stat(file)).isFile(); } catch { return false; } };
+const cacheKey = file => path.resolve(file).toLowerCase();
+const defaultProbeCachePath = env => path.join(env?.LOCALAPPDATA || os.tmpdir(), 'AgentDock', 'probe-cache-codex.json');
+
+/** 校验并读取命中可执行文件指纹的 Codex 探测缓存。
+ * Args: cachePath 为缓存文件路径，resolvedExecutable 为入口路径，fileStat 为入口文件元数据。
+ * Returns: 命中时返回 version 与 capabilities，否则返回 null。
+ * Raises: 无（读错或格式异常时静默降级）。
+ */
+async function readProbeCache(cachePath, resolvedExecutable, fileStat) {
+  try {
+    const raw = JSON.parse(await readFile(cachePath, 'utf8'));
+    const entry = raw?.entries?.[cacheKey(resolvedExecutable)];
+    if (!entry || entry.size !== fileStat.size || entry.mtimeMs !== Math.trunc(fileStat.mtimeMs)) return null;
+    if (typeof entry.version !== 'string' || !entry.version) return null;
+    const cap = entry.capabilities;
+    if (!cap || typeof cap.newSession !== 'boolean' || typeof cap.resumeExact !== 'boolean' || typeof cap.listSessions !== 'boolean') return null;
+    return {
+      version: entry.version,
+      capabilities: {
+        listSessions: cap.listSessions,
+        newSession: cap.newSession,
+        resumeExact: cap.resumeExact,
+        identityEvents: false,
+        titleEvents: false,
+        gracefulExit: false,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** 原子写入 Codex 探测缓存，写失败时静默忽略以免阻塞正常流程。
+ * Args: cachePath 为缓存路径，resolvedExecutable/fileStat 为指纹，payload 为探测结果。
+ * Returns: Promise<void>。Raises: 无。
+ */
+async function writeProbeCache(cachePath, resolvedExecutable, fileStat, payload) {
+  const tempPath = `${cachePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    await mkdir(path.dirname(cachePath), { recursive: true });
+    let entries = {};
+    try {
+      const existing = JSON.parse(await readFile(cachePath, 'utf8'));
+      if (existing && typeof existing.entries === 'object' && existing.entries !== null) entries = existing.entries;
+    } catch { /* 损坏或首次写入时覆盖重建 */ }
+    entries[cacheKey(resolvedExecutable)] = {
+      size: fileStat.size,
+      mtimeMs: Math.trunc(fileStat.mtimeMs),
+      version: payload.version,
+      capabilities: payload.capabilities,
+      updatedAt: Date.now(),
+    };
+    await writeFile(tempPath, JSON.stringify({ formatVersion: 1, entries }), 'utf8');
+    await rename(tempPath, cachePath);
+  } catch {
+    try { await unlink(tempPath); } catch { /* 忽略清理错误 */ }
+  }
+}
 
 /** 通过 Codex 原生协议修改已登记会话的名称。
  * Args: request 为固定原生身份与新名称，runtime 提供可注入的进程执行器。
@@ -88,15 +147,16 @@ async function resolveEntry(configuredPath, env, readShim) {
   throw failure('UnsupportedClientEntry');
 }
 
-/** 只读探测 Codex 版本与帮助能力，共享五秒执行期限。
+/** 只读探测 Codex 版本与帮助能力，支持按二进制指纹缓存及并行探测。
  * Args:
  *   request: 客户端配置、工作目录与取消信号。
- *   runtime: 可注入环境及无 shell 进程执行器。
+ *   runtime: 可注入环境、缓存路径、超时与无 shell 进程执行器。
  * Returns: 配置路径、解析路径、版本和有证据的能力。
  * Raises: ClientNotFound、UnsupportedClientEntry、ProbeFailed 或 Timeout。
  */
 export async function probe(request, runtime = {}) {
-  const deadline = performance.now() + 5000;
+  const budgetMs = Number.isFinite(runtime.probeTimeoutMs) && runtime.probeTimeoutMs > 0 ? runtime.probeTimeoutMs : 12000;
+  const deadline = performance.now() + budgetMs;
   const env = runtime.env ?? process.env;
   const configuredPath = request.client.configuredPath;
   const log = runtime.logger ?? logger;
@@ -117,6 +177,19 @@ export async function probe(request, runtime = {}) {
   }
   const entrySource = configuredPath ? 'configured' : 'path';
   const resolvedExecutable = await stage('resolve-entry', () => resolveEntry(configuredPath, env, runtime.readFile ?? readFile), () => ({entrySource}));
+  const useCache = Boolean(runtime.probeCachePath) || !runtime.runProcess;
+  const cachePath = runtime.probeCachePath ?? defaultProbeCachePath(env);
+  let binaryStat = null;
+  if (useCache) {
+    try { binaryStat = await stat(resolvedExecutable); } catch { binaryStat = null; }
+    if (binaryStat && request.operation !== 'probe') {
+      const cached = await readProbeCache(cachePath, resolvedExecutable, binaryStat);
+      if (cached) {
+        log.debug('agent_probe_stage_complete', { ...fields, phase: 'capabilities', version: cached.version, ...cached.capabilities, cached: true, ok: true });
+        return { configuredPath, resolvedExecutable, version: cached.version, capabilities: cached.capabilities };
+      }
+    }
+  }
   const execute = runtime.runProcess ?? runProcess;
   async function command(args) {
     const timeoutMs = Math.floor(deadline - performance.now());
@@ -128,13 +201,15 @@ export async function probe(request, runtime = {}) {
       return result.stdout ?? '';
     } catch (error) { throw failure(error.code === 'Timeout' ? 'Timeout' : 'ProbeFailed'); }
   }
-  const version = await stage('version', async () => {
-    const versionText = await command(['--version']);
-    const value = versionText.match(/\bcodex(?:-cli)?\s+([\w.+-]+)/i)?.[1];
-    if (!value) throw failure('ProbeFailed');
-    return value;
-  }, version => ({version}));
-  const help = await stage('help', () => command(['--help']));
+  const [version, help] = await Promise.all([
+    stage('version', async () => {
+      const versionText = await command(['--version']);
+      const value = versionText.match(/\bcodex(?:-cli)?\s+([\w.+-]+)/i)?.[1];
+      if (!value) throw failure('ProbeFailed');
+      return value;
+    }, version => ({version})),
+    stage('help', () => command(['--help'])),
+  ]);
   const supportsResume = /\bresume\b/.test(help);
   const resumeHelp = supportsResume ? await stage('resume-help', () => command(['resume', '--help'])) : '';
   const capabilities = {
@@ -143,6 +218,9 @@ export async function probe(request, runtime = {}) {
     identityEvents: false, titleEvents: false, gracefulExit: false,
   };
   log.debug('agent_probe_stage_complete', { ...fields, phase: 'capabilities', version, ...capabilities, ok: true });
+  if (useCache && binaryStat) {
+    await writeProbeCache(cachePath, resolvedExecutable, binaryStat, { version, capabilities });
+  }
   return { configuredPath, resolvedExecutable, version, capabilities };
 }
 
