@@ -588,7 +588,7 @@ namespace agent_dock
         CliProcessReply result;
         if ((!request.timeoutMs && (!request.nextInput || !request.onOutput)) || request.input.size() > 1048576 ||
             !std::filesystem::path(request.executable).is_absolute() ||
-            !std::filesystem::path(request.script).is_absolute())
+            (!request.script.empty() && !std::filesystem::path(request.script).is_absolute()))
         {
             result.error = ERROR_INVALID_PARAMETER;
             return result;
@@ -661,7 +661,11 @@ namespace agent_dock
             encoded.push_back(L'"');
             return encoded;
         };
-        auto command = quote(request.executable) + L" " + quote(request.script);
+        auto command = quote(request.executable);
+        if (!request.script.empty())
+        {
+            command += L" " + quote(request.script);
+        }
         for (const auto& argument : request.arguments)
         {
             command += L" " + quote(argument);

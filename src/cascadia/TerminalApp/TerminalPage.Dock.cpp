@@ -98,31 +98,59 @@ namespace winrt::TerminalApp::implementation
                     THROW_HR_IF(E_FAIL, !length || length >= ARRAYSIZE(system));
                     const auto powershell = std::filesystem::path{ system } / L"WindowsPowerShell/v1.0/powershell.exe";
                     const auto mode = download ? L"-Force" : L"-CheckOnly";
+                    const std::wstring modeLabel = download ? L"force" : L"check";
+                    const std::wstring proxyMode = proxy.empty() || proxy == L"system" ? L"system" : L"custom";
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-start",
+                        L"mode=" + modeLabel + L" proxy_mode=" + proxyMode);
                     const agent_dock::CliProcessRequest request{
-                        powershell.wstring(), L"-NoProfile", root.wstring(), {}, download ? 720000u : 45000u, std::nullopt,
-                        { L"-NonInteractive", L"-ExecutionPolicy", L"Bypass", L"-File", script.wstring(), mode, L"-AsJson",
+                        powershell.wstring(), L"", root.wstring(), {}, download ? 720000u : 45000u, std::nullopt,
+                        { L"-NoProfile", L"-NonInteractive", L"-ExecutionPolicy", L"Bypass", L"-File", script.wstring(), mode, L"-AsJson",
                           L"-ProxyEndpoint", proxy, L"-SaveProxy" }
                     };
                     const auto result = agent_dock::RunCliProcess(request, {});
                     Json::Value response;
                     Json::Reader reader;
-                    THROW_HR_IF(E_FAIL, !result.started || result.timedOut || result.exitCode || !reader.parse(result.standardOutput, response) || !response.isObject());
+                    const bool parsed = result.started && !result.timedOut && !result.exitCode &&
+                                        reader.parse(result.standardOutput, response) && response.isObject();
+                    if (!parsed)
+                    {
+                        const auto stderrPreview = til::u8u16(agent_dock::diagnostics::SingleLine(result.standardError, 512));
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-failed",
+                            L"mode=" + modeLabel +
+                            L" started=" + std::to_wstring(result.started ? 1 : 0) +
+                            L" timed_out=" + std::to_wstring(result.timedOut ? 1 : 0) +
+                            L" exit_code=" + std::to_wstring(result.exitCode) +
+                            L" win32_error=" + std::to_wstring(result.error) +
+                            L" stdout_bytes=" + std::to_wstring(result.standardOutput.size()) +
+                            L" stderr_bytes=" + std::to_wstring(result.standardError.size()) +
+                            L" stderr=" + std::wstring{ stderrPreview });
+                        THROW_HR(E_FAIL);
+                    }
                     if (response["InvalidProxy"].asBool())
                     {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                            L"mode=" + modeLabel + L" result=invalid_proxy");
                         message = L"请输入有效的代理 IP 和 1–65535 范围内的端口。";
                     }
                     else if (response["ProxySaveFailed"].asBool())
                     {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-complete",
+                            L"mode=" + modeLabel + L" result=proxy_save_failed");
                         message = L"无法保存代理设置。";
                     }
                     else if (response["NoRelease"].asBool())
                     {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                            L"mode=" + modeLabel + L" result=no_release");
                         message = L"GitHub 暂无稳定版。";
                     }
                     else if (download)
                     {
                         const auto executable = to_hstring(response["Executable"].asString());
                         THROW_HR_IF(E_FAIL, executable.empty());
+                        const auto latest = to_hstring(response["Version"].asString());
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                            L"mode=" + modeLabel + L" result=updated latest=" + std::wstring{ latest });
                         message = L"新版已下载并校验。\n" + std::wstring{ executable };
                     }
                     else
@@ -130,9 +158,13 @@ namespace winrt::TerminalApp::implementation
                         const auto current = to_hstring(response["CurrentVersion"].asString());
                         const auto latest = to_hstring(response["Version"].asString());
                         THROW_HR_IF(E_FAIL, latest.empty());
+                        const bool updateAvailable = response["UpdateAvailable"].asBool();
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                            L"mode=" + modeLabel + L" result=" + (updateAvailable ? L"update_available" : L"up_to_date") +
+                            L" current=" + std::wstring{ current } + L" latest=" + std::wstring{ latest });
                         message = current.empty() ? L"当前版本未知，GitHub 最新版本：" + std::wstring{ latest } :
-                                  response["UpdateAvailable"].asBool() ? L"当前版本：" + std::wstring{ current } + L" · 可更新到 " + std::wstring{ latest } :
-                                                                        L"已是最新版本：" + std::wstring{ current };
+                                  updateAvailable ? L"当前版本：" + std::wstring{ current } + L" · 可更新到 " + std::wstring{ latest } :
+                                                    L"已是最新版本：" + std::wstring{ current };
                     }
                 }
             }

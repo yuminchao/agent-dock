@@ -96,6 +96,7 @@ namespace agent_dock
     };
     struct CliProcessRequest
     {
+        // executable 必须为绝对路径；script 可选，非空时必须为绝对路径，为空时仅拼接 executable 与 arguments。
         std::wstring executable, script, workingDirectory;
         std::string input;
         uint32_t timeoutMs{};

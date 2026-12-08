@@ -631,6 +631,41 @@ namespace TerminalAppLocalTests
                 runtime.Probe({}, {}, [](auto reply) { VERIFY_IS_FALSE(reply.ok); VERIFY_ARE_EQUAL(std::wstring{L"InvalidResponse"},reply.error->code); });
             }
         }
+        TEST_METHOD(RunCliProcessAllowsEmptyScriptWithArguments)
+        {
+            wchar_t system[MAX_PATH]{};
+            const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
+            VERIFY_IS_TRUE(length > 0 && length < ARRAYSIZE(system));
+            const auto powershell = std::filesystem::path{ system } / L"WindowsPowerShell/v1.0/powershell.exe";
+            const CliProcessRequest request{
+                powershell.wstring(), L"", {}, {}, 15000, std::nullopt,
+                { L"-NoProfile", L"-NonInteractive", L"-Command", L"[Console]::Out.Write('update-ok')" }
+            };
+            const auto reply = RunCliProcess(request, {});
+            VERIFY_IS_TRUE(reply.started);
+            VERIFY_IS_FALSE(reply.timedOut);
+            VERIFY_ARE_EQUAL(uint32_t{ 0 }, reply.exitCode);
+            VERIFY_ARE_EQUAL(std::string{ "update-ok" }, reply.standardOutput);
+        }
+        TEST_METHOD(RunCliProcessRejectsRelativeExecutableOrNonEmptyRelativeScript)
+        {
+            wchar_t system[MAX_PATH]{};
+            const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
+            VERIFY_IS_TRUE(length > 0 && length < ARRAYSIZE(system));
+            const auto powershell = std::filesystem::path{ system } / L"WindowsPowerShell/v1.0/powershell.exe";
+            {
+                const CliProcessRequest request{ powershell.wstring(), L"-NoProfile", {}, {}, 5000 };
+                const auto reply = RunCliProcess(request, {});
+                VERIFY_IS_FALSE(reply.started);
+                VERIFY_ARE_EQUAL(static_cast<uint32_t>(ERROR_INVALID_PARAMETER), reply.error);
+            }
+            {
+                const CliProcessRequest request{ L"powershell.exe", L"", {}, {}, 5000, std::nullopt, { L"-NoProfile" } };
+                const auto reply = RunCliProcess(request, {});
+                VERIFY_IS_FALSE(reply.started);
+                VERIFY_ARE_EQUAL(static_cast<uint32_t>(ERROR_INVALID_PARAMETER), reply.error);
+            }
+        }
     };
 }
 
