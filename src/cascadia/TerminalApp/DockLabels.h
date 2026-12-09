@@ -29,4 +29,31 @@ namespace agent_dock
         if (current == DockNewSessionName && (title.empty() || title == nativeId)) return current;
         return title.empty() ? nativeId : title;
     }
+
+    // 清理重命名输入中的换行、控制字符与首尾空白。
+    // Args: rawName 为用户输入的原始名称。Returns: 规范化后的单行名称，无效时返回空串。Raises: 内存分配失败。
+    inline std::wstring SanitizeDockRenameTitle(std::wstring_view rawName)
+    {
+        std::wstring cleaned;
+        cleaned.reserve(rawName.size());
+        for (const wchar_t ch : rawName)
+        {
+            if (ch == L'\r' || ch == L'\n' || ch == 0x2028 || ch == 0x2029) continue;
+            if (ch < 0x20 || ch == 0x7f) continue;
+            cleaned.push_back(ch);
+        }
+        const auto start = cleaned.find_first_not_of(L" \t\u3000");
+        if (start == std::wstring::npos) return {};
+        const auto end = cleaned.find_last_not_of(L" \t\u3000");
+        return cleaned.substr(start, end - start + 1);
+    }
+
+    // 为活跃 Agent 会话构造发送至交互终端的 /rename 指令。
+    // Args: rawName 为用户输入的原始名称。Returns: 形如 "/rename <名称>\r" 的指令，无效时返回空串。Raises: 内存分配失败。
+    inline std::wstring BuildDockRenameCommand(std::wstring_view rawName)
+    {
+        const auto title = SanitizeDockRenameTitle(rawName);
+        if (title.empty()) return {};
+        return L"/rename " + title + L"\r";
+    }
 }

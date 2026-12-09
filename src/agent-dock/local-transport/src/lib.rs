@@ -219,6 +219,16 @@ pub fn dispatch_authenticated_request(
     } else {
         handler.dispatch_bytes(request)
     };
+    let result_label = if let Some(err) = response.get("error") {
+        let code = err
+            .get("code")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'))
+            .unwrap_or("unknown");
+        format!("service_error code={code}")
+    } else {
+        "ok".to_string()
+    };
     logging::event(
         if response.get("error").is_some() {
             logging::Level::Warn
@@ -226,11 +236,7 @@ pub fn dispatch_authenticated_request(
             logging::Level::Debug
         },
         "request_completed",
-        if response.get("error").is_some() {
-            "service_error"
-        } else {
-            "ok"
-        },
+        &result_label,
     );
     state.complete();
     let _ = done_tx.send(());

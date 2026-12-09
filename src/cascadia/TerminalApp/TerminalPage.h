@@ -374,8 +374,6 @@ namespace winrt::TerminalApp::implementation
         Windows::UI::Xaml::Controls::MenuFlyout _DockAgentMenu(std::wstring workspaceId, std::wstring clientId);
         // 打开固定项目和 Agent 的详情。Args: workspaceId/clientId 为菜单捕获的身份。Returns: 异步完成。
         safe_void_coroutine _DockShowAgentDetails(std::wstring workspaceId, std::wstring clientId);
-        // 打开原生 Codex 对话。Args: key 为项目、Agent 与可选会话。Returns: 异步完成。
-        safe_void_coroutine _DockShowCodexChat(agent_dock::SessionKey key);
         // 选择配置并为当前项目打开原生终端。Returns: 异步完成，取消无变更。
         safe_void_coroutine _DockNewTerminal();
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
@@ -424,6 +422,9 @@ namespace winrt::TerminalApp::implementation
         // 生成元数据菜单。Args: workspaceId: 项目；sessionId: 会话。
         // Returns: 菜单。Raises: XAML 创建错误。
         Windows::UI::Xaml::Controls::MenuFlyout _DockMetadataMenu(std::wstring workspaceId, std::wstring sessionId);
+        // 在当前窗口查找处于运行状态的会话终端控件。
+        // Args: sessionId: 应用会话身份。Returns: 匹配且未关闭的 TermControl，未找到时返回 nullptr。Raises: 无。
+        winrt::Microsoft::Terminal::Control::TermControl _DockFindRunningControl(const std::wstring& sessionId) noexcept;
 
         friend struct TerminalPageT<TerminalPage>; // for Xaml to bind events
         std::optional<HWND> _hostingHwnd;

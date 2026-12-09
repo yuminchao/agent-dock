@@ -4,8 +4,6 @@ import { stat, readFile, mkdir, writeFile, rename, unlink } from 'node:fs/promis
 import { runProcess } from '../common/process.mjs';
 import { listSessions as readCatalog } from './codex-catalog.mjs';
 import { logger } from '../common/logging.mjs';
-export { connectCodexAppServer } from './codex-app-server.mjs';
-export { openCodexChat } from './codex-chat.mjs';
 
 /** 探测已验证入口后只读列出本机目录。
  * Args: request 为标准请求；runtime 提供可测试探测器与读取环境。

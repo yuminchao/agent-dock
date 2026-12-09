@@ -139,12 +139,34 @@ namespace agent_dock
             .as<winrt::Windows::UI::Xaml::Style>());
     }
 
+    inline constexpr wchar_t DockClosePath[] =
+        L"F1 M572.330667 512l265.130666-265.130667a42.666667 42.666667 0 1 0-60.330666-60.330666L512 451.669333 246.869333 186.538667a42.666667 42.666667 0 1 0-60.330666 60.330666L451.669333 512 186.538667 777.130667a42.666667 42.666667 0 1 0 60.330666 60.330666L512 572.330667l265.130667 265.130666a42.666667 42.666667 0 1 0 60.330666-60.330666L572.330667 512z";
+
+    // 创建统一尺寸（16x16 Viewbox，1024x1024 Canvas，0.875 居中缩放，净视觉 14x14 DIP）的界面 SVG 图标。
+    // Args: pathData 为 1024x1024 坐标系路径；automationId 为可选自动化标识。
+    // Returns: 标准 16x16 Viewbox 图标。Raises: XAML 解析错误。
+    inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockStandardSvgIcon(std::wstring_view pathData, std::wstring_view automationId = {})
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        std::wstring xaml{ LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" FlowDirection="LeftToRight" IsHitTestVisible="False")" };
+        if (!automationId.empty())
+        {
+            xaml += L" AutomationProperties.AutomationId=\"";
+            xaml += automationId;
+            xaml += L"\"";
+        }
+        xaml += LR"(><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data=")";
+        xaml += pathData;
+        xaml += LR"("/></Canvas></Viewbox>)";
+        return Markup::XamlReader::Load(xaml).as<Controls::Viewbox>();
+    }
+
     // 创建项目和终端分组共用的文件夹图标。
     // Args: 无。Returns: 文件夹视图。Raises: XAML 解析错误。
     inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockFolderIcon()
     {
         using namespace winrt::Windows::UI::Xaml;
-        return Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M895.8 592.1a32.2 32.1 0 1 0 64.4 0 32.2 32.1 0 1 0-64.4 0Z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M928 687.9c-17.8 0-32.2 14.4-32.2 32.1v80.7c0 35.3-28.7 64-64 64H192.5c-35.3 0-64-28.7-64-64V225c0-35.3 28.7-64 64-64H415l82.7 143.3c6.6 11.4 19.2 17.2 31.5 15.8h302.5c35.3 0 64 28.7 64 64v80c0 17.7 14.4 32.1 32.2 32.1s32.2-14.4 32.2-32.1c0-0.8 0-1.6-0.1-2.4v-77.5C960 329 925.1 282 876.1 264v-1c0-68.2-55.8-124-124-124H476.2l-14.8-25.7c-7.4-12.9-18-16.2-27.3-16l-0.1-0.1H192.1c-70.7 0-128 57.3-128 128v574.1c0 70.7 57.3 128 128 128h640c70.7 0 128-57.3 128-128v-76.9c0.1-0.8 0.1-1.6 0.1-2.4 0-17.7-14.4-32.1-32.2-32.1zM747.1 202.8c31.6 0 58 23.2 63.1 53.4H543.9l-30.8-53.4h234z"/></Canvas></Viewbox>)").as<Controls::Viewbox>();
+        return Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M895.8 592.1a32.2 32.1 0 1 0 64.4 0 32.2 32.1 0 1 0-64.4 0Z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M928 687.9c-17.8 0-32.2 14.4-32.2 32.1v80.7c0 35.3-28.7 64-64 64H192.5c-35.3 0-64-28.7-64-64V225c0-35.3 28.7-64 64-64H415l82.7 143.3c6.6 11.4 19.2 17.2 31.5 15.8h302.5c35.3 0 64 28.7 64 64v80c0 17.7 14.4 32.1 32.2 32.1s32.2-14.4 32.2-32.1c0-0.8 0-1.6-0.1-2.4v-77.5C960 329 925.1 282 876.1 264v-1c0-68.2-55.8-124-124-124H476.2l-14.8-25.7c-7.4-12.9-18-16.2-27.3-16l-0.1-0.1H192.1c-70.7 0-128 57.3-128 128v574.1c0 70.7 57.3 128 128 128h640c70.7 0 128-57.3 128-128v-76.9c0.1-0.8 0.1-1.6 0.1-2.4 0-17.7-14.4-32.1-32.2-32.1zM747.1 202.8c31.6 0 58 23.2 63.1 53.4H543.9l-30.8-53.4h234z"/></Canvas></Viewbox>)").as<Controls::Viewbox>();
     }
 
     // 根据上传 SVG 的路径创建适配主题的 Agent 聊天图标。
@@ -310,13 +332,9 @@ namespace agent_dock
         ColumnDefinition pinColumn;
         pinColumn.Width(GridLengthHelper::FromPixels(24));
         row.ColumnDefinitions().Append(pinColumn);
-        const auto pin = Markup::XamlReader::Load(
-            std::wstring{ LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="14" Height="14" FlowDirection="LeftToRight"><Canvas Width="1024" Height="1024"><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data=")" }
-            + DockPinPath + LR"("/></Canvas></Viewbox>)").as<Viewbox>();
+        const auto pin = CreateDockStandardSvgIcon(DockPinPath, L"DockWorkspacePin");
         pin.HorizontalAlignment(HorizontalAlignment::Right);
         pin.VerticalAlignment(VerticalAlignment::Center);
-        pin.IsHitTestVisible(false);
-        Automation::AutomationProperties::SetAutomationId(pin, L"DockWorkspacePin");
         Grid::SetColumn(pin, static_cast<int>(column));
         row.Children().Append(pin);
     }
@@ -475,8 +493,9 @@ namespace agent_dock
                     Height="24" Padding="0" BorderThickness="0" Background="{ThemeResource SystemControlHighlightListLowBrush}"
                     HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
                     AutomationProperties.AutomationId="DockExpandSessions">
-                <Viewbox Width="14" Height="14" IsHitTestVisible="False">
+                <Viewbox Width="16" Height="16" IsHitTestVisible="False">
                     <Canvas Width="1024" Height="1024">
+                        <Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform>
                         <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M512 461.54l-360.6-360.66000001a45.66 45.66 0 0 0-64.5-0.95999999 45.66 45.66 0 0 0 0.90000001 64.5L478.93999999 555.74a46.8 46.8 0 0 0 16.32000001 10.44c1.98 0.84 4.2 0.84000001 6.3 1.38 3.42 0.72 6.84 1.86 10.44 1.86000001s6.96-1.08 10.44-1.86000001c2.04-0.54 4.32-0.54 6.3-1.38a46.2 46.2 0 0 0 16.32000001-10.44l391.19999999-391.26a45.6 45.6 0 0 0 0.96-64.5 45.6 45.6 0 0 0-64.44 0.96L512 461.54z" />
                         <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M512 829.09999999l-360.6-360.65999999a45.66 45.66 0 0 0-64.5-0.96 45.6 45.6 0 0 0 0.84 64.56L478.88 923.24a46.8 46.8 0 0 0 16.32000001 10.44c1.98 0.84 4.2 0.84000001 6.35999999 1.32 3.42 0.78 6.84 1.92 10.44 1.92s6.96-1.14 10.38-1.92c2.1-0.54 4.32-0.54 6.36-1.32a46.2 46.2 0 0 0 16.32-10.44l391.13999999-391.2a45.6 45.6 0 0 0 1.02000001-64.56 45.66 45.66 0 0 0-64.50000001 0.9L512 829.09999999z" />
                     </Canvas>

@@ -14,6 +14,8 @@ const hookResults=new Set(['generated','no-context','empty','rejected','unavaila
 const probePhases=new Set(['resolve-entry','version','help','resume-help','capabilities']);
 const entrySources=new Set(['configured','path']);
 const metadataLocations=new Set(['title-index','sessions-root','sessions-entry']);
+const syscalls=new Set(['unlink','rmdir','lstat','stat','open','read','write','rename','mkdir','realpath','spawn']);
+const timeoutStages=new Set(['probe','realpath','sqlite-read']);
 const codes=new Set(['InvalidConfig','UnsupportedMetadataSchema','ReadOnlyMetadataUnavailable','MetadataMissing','ClientNotFound','UnsupportedClientEntry','UnsupportedVersion','UnsupportedCapability','ProbeFailed','Timeout','MissingHostIntegration','InvalidNativeSessionId','InvalidProjectPath','RuntimeResourceMissing','OwnedResourceInvalid','SourceRevisionMismatch','InvalidCursor','Cancelled','OutputLimitExceeded','AdapterFailed','UnsupportedClient','InvalidAdapterResponse','InputLimitExceeded','InvalidUtf8','InvalidRequest','InstallerFailed','BootstrapFailed']);
 for(const code of ['LinkedMetadata','MetadataLimit','InvalidIndex','InvalidMetadata','UnsupportedSource','ReadFailed','ERR_ENCODING_INVALID_ENCODED_DATA','EACCES','EPERM','ENOENT','ENOTDIR','EBUSY','EIO'])codes.add(code);
 
@@ -53,6 +55,9 @@ export function createLogger({root=applicationRoot,now=()=>new Date(),diagnostic
       if(probePhases.has(fields.phase))safe.phase=fields.phase;
       if(entrySources.has(fields.entrySource))safe.entrySource=fields.entrySource;
       if(metadataLocations.has(fields.metadataLocation))safe.metadataLocation=fields.metadataLocation;
+      if(typeof fields.cause==='string' && /^[A-Z0-9_]{1,32}$/.test(fields.cause))safe.cause=fields.cause;
+      if(syscalls.has(fields.syscall))safe.syscall=fields.syscall;
+      if(timeoutStages.has(fields.stage))safe.stage=fields.stage;
       if(typeof fields.version==='string' && /^\d{1,8}\.\d{1,8}\.\d{1,8}(?:[-+][A-Za-z0-9.-]{1,24})?$/.test(fields.version))safe.version=fields.version;
       for(const key of ['durationMs','timeoutMs','exitCode','childPid','contextBytes','noteCount','issueCount','sessionCount'])if(Number.isSafeInteger(fields[key]))safe[key]=fields[key];
       for(const key of ['hasPersonalSummary','hasProjectSummary','newSession','resumeExact','listSessions','complete','hasNextPage','cached'])if(typeof fields[key]==='boolean')safe[key]=fields[key];

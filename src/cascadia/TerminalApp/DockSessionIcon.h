@@ -144,17 +144,61 @@ namespace agent_dock
         return icon;
     }
 
-    // 替换生产导航标题的整个前导区域，原生标题/重命名控件保持同一实例。
-    // Args: header: 实际标题；session: 只读状态。Returns: 无。Raises: WinRT 错误。
-    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header,const SessionView& session, std::shared_ptr<DockIconHost> host={})
+    // 替换生产导航标题的整个前导区域，并为活跃会话在右侧挂载悬停可见的快速关闭按钮。
+    // Args: header: 实际标题；session: 只读状态；host: 共享动画宿主；onClose: 可选关闭回调。Returns: 无。Raises: WinRT 错误。
+    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header, const SessionView& session, std::shared_ptr<DockIconHost> host = {}, std::function<void()> onClose = {})
     {
         using namespace winrt::Windows::UI::Xaml;
-        const auto grid=header.Content().as<Controls::Grid>();
-        const auto left=grid.Children().GetAt(0).as<Controls::StackPanel>();
+        const auto grid = header.Content().as<Controls::Grid>();
+        const auto left = grid.Children().GetAt(0).as<Controls::StackPanel>();
         left.Children().Clear();
-        auto icon=CreateDockSessionIcon(session,{},std::move(host));left.Children().Append(icon);
-        header.BorderThickness({2,0,0,0});
-        Automation::AutomationProperties::SetName(header,session.name+L"，"+std::wstring{Automation::AutomationProperties::GetName(icon)});
-        Controls::ToolTipService::SetToolTip(header,Controls::ToolTipService::GetToolTip(icon));
+        auto icon = CreateDockSessionIcon(session, {}, std::move(host));
+        left.Children().Append(icon);
+        header.BorderThickness({ 2, 0, 0, 0 });
+        Automation::AutomationProperties::SetName(header, session.name + L"，" + std::wstring{ Automation::AutomationProperties::GetName(icon) });
+        Controls::ToolTipService::SetToolTip(header, Controls::ToolTipService::GetToolTip(icon));
+        const bool showClose = onClose &&
+            (session.status.phase == InstancePhase::Running ||
+             session.status.phase == InstancePhase::Opening ||
+             session.status.phase == InstancePhase::Closing);
+        if (showClose)
+        {
+            const auto closeCol = grid.ColumnDefinitions().Size();
+            Controls::ColumnDefinition column;
+            column.Width(GridLengthHelper::FromPixels(24));
+            grid.ColumnDefinitions().Append(column);
+            const auto closeButton = Markup::XamlReader::Load(LR"(
+                <Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                        Width="24" Height="24" MinWidth="24" MinHeight="24" Padding="0" BorderThickness="0"
+                        Background="Transparent" CornerRadius="4" HorizontalAlignment="Right" VerticalAlignment="Center"
+                        HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                        Opacity="0" IsHitTestVisible="False"
+                        AutomationProperties.AutomationId="DockSessionCloseButton"
+                        AutomationProperties.Name="结束此会话">
+                    <Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" FlowDirection="LeftToRight" IsHitTestVisible="False">
+                        <Canvas Width="1024" Height="1024">
+                            <Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform>
+                            <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="F1 M572.330667 512l265.130666-265.130667a42.666667 42.666667 0 1 0-60.330666-60.330666L512 451.669333 246.869333 186.538667a42.666667 42.666667 0 1 0-60.330666 60.330666L451.669333 512 186.538667 777.130667a42.666667 42.666667 0 1 0 60.330666 60.330666L512 572.330667l265.130667 265.130666a42.666667 42.666667 0 1 0 60.330666-60.330666L572.330667 512z"/>
+                        </Canvas>
+                    </Viewbox>
+                </Button>)").as<Controls::Button>();
+            Controls::ToolTipService::SetToolTip(closeButton, winrt::box_value(L"结束此会话"));
+            closeButton.IsEnabled(session.status.phase != InstancePhase::Closing);
+            const auto setVisible = [weakButton = winrt::make_weak(closeButton)](bool visible) {
+                if (const auto button = weakButton.get())
+                {
+                    button.Opacity(visible ? 1.0 : 0.0);
+                    button.IsHitTestVisible(visible);
+                }
+            };
+            header.PointerEntered([setVisible](auto&&, auto&&) { setVisible(true); });
+            header.PointerExited([setVisible](auto&&, auto&&) { setVisible(false); });
+            closeButton.GotFocus([setVisible](auto&&, auto&&) { setVisible(true); });
+            closeButton.LostFocus([setVisible](auto&&, auto&&) { setVisible(false); });
+            closeButton.PointerPressed([](auto&&, const Input::PointerRoutedEventArgs& args) { args.Handled(true); });
+            closeButton.Click([onClose = std::move(onClose)](auto&&, auto&&) { onClose(); });
+            Controls::Grid::SetColumn(closeButton, static_cast<int>(closeCol));
+            grid.Children().Append(closeButton);
+        }
     }
 }

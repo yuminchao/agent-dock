@@ -14,7 +14,6 @@
 #include "DockSsh.h"
 #include "DockActiveSessions.h"
 #include "DockCliRuntime.h"
-#include "DockCodexChatHost.h"
 #include "DockServiceHosts.h"
 #include <filesystem>
 #include <cwctype>
@@ -341,11 +340,6 @@ namespace winrt::TerminalApp::implementation
             for (const auto& agent : workspace.agents)
                 for (const auto& session : agent.sessions)
                 {
-                    if (session.key.appSessionId == key.appSessionId && session.surface == agent_dock::SessionSurface::CodexChat)
-                    {
-                        _DockShowCodexChat(std::move(key));
-                        return;
-                    }
                     if (session.key.appSessionId == key.appSessionId && session.status.phase == agent_dock::InstancePhase::Running)
                     {
                         _DockDismissSessionOpening();
@@ -910,6 +904,45 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    winrt::Microsoft::Terminal::Control::TermControl TerminalPage::_DockFindRunningControl(const std::wstring& sessionId) noexcept
+    {
+        try
+        {
+            std::optional<agent_dock::InstanceKey> targetInstance;
+            for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
+                for (const auto& agent : workspace.agents)
+                    for (const auto& session : agent.sessions)
+                        if (session.key.appSessionId == sessionId &&
+                            session.status.phase == agent_dock::InstancePhase::Running &&
+                            session.instance)
+                        {
+                            targetInstance = *session.instance;
+                            break;
+                        }
+            if (!targetInstance) return nullptr;
+            for (const auto& [contentId, instance] : _dockHostInstances)
+            {
+                if (instance.id != targetInstance->id || instance.generation != targetInstance->generation) continue;
+                const auto tabEntry = _dockHostTabs.find(contentId);
+                if (tabEntry == _dockHostTabs.end() || !tabEntry->second) continue;
+                const auto impl = _GetTabImpl(tabEntry->second);
+                if (!impl) continue;
+                winrt::Microsoft::Terminal::Control::TermControl matched{ nullptr };
+                if (const auto rootPane = impl->GetRootPane())
+                {
+                    rootPane->WalkTree([&](const auto& pane) {
+                        if (matched || pane->IsConnectionClosed()) return;
+                        if (const auto control = pane->GetTerminalControl(); control && control.ContentId() == contentId)
+                            matched = control;
+                    });
+                }
+                if (matched) return matched;
+            }
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
+        return nullptr;
+    }
+
     // 对捕获的身份执行元数据操作；取消及失败不发布候选。
     // Args: workspaceId: 项目；sessionId: 历史会话；remove: 移除或归档。
     // Returns: 异步完成。Raises: 异常显示在侧栏。
@@ -923,6 +956,9 @@ namespace winrt::TerminalApp::implementation
             if (!presenter || !initial) co_return;
             std::wstring name;
             std::wstring agentId;
+            agent_dock::AgentKind agentKind{ agent_dock::AgentKind::Codex };
+            bool nativeRename = false;
+            bool commandRename = false;
             bool found = false;
             if (sessionId.empty())
             {
@@ -930,17 +966,34 @@ namespace winrt::TerminalApp::implementation
                     if (workspace.id == workspaceId) { name = workspace.name; found = true; }
             }
             else
-                for (const auto& session : initial->Sessions(workspaceId))
-                    if (session.id == sessionId && !session.archived && !session.nativeId.empty())
-                    {
-                        name = session.name;
-                        agentId = session.clientId;
-                        found = true;
-                    }
+            {
+                for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
+                    if (workspace.id == workspaceId)
+                        for (const auto& agent : workspace.agents)
+                            for (const auto& session : agent.sessions)
+                                if (session.key.appSessionId == sessionId)
+                                {
+                                    const bool canNative = agent.kind == agent_dock::AgentKind::Codex && !session.nativeId.empty();
+                                    const bool canCommand = agent.kind != agent_dock::AgentKind::Codex && session.status.phase == agent_dock::InstancePhase::Running;
+                                    if (remove || canNative || canCommand)
+                                    {
+                                        name = session.name;
+                                        agentId = agent.agentId;
+                                        agentKind = agent.kind;
+                                        nativeRename = canNative;
+                                        commandRename = canCommand;
+                                        found = true;
+                                    }
+                                }
+            }
             if (!found) co_return;
+            using namespace Windows::UI::Xaml;
             using namespace Windows::UI::Xaml::Controls;
             TextBox nameBox;
             nameBox.Text(name);
+            nameBox.IsTabStop(true);
+            nameBox.IsReadOnly(false);
+            nameBox.AcceptsReturn(false);
             if (!sessionId.empty()) nameBox.MaxLength(512);
             ContentDialog dialog;
             dialog.Title(box_value(remove ? L"确认移除登记" : sessionId.empty() ? L"重命名" : L"重命名会话"));
@@ -948,22 +1001,60 @@ namespace winrt::TerminalApp::implementation
             else dialog.Content(nameBox);
             dialog.PrimaryButtonText(remove ? L"确认" : L"保存");
             dialog.CloseButtonText(L"取消");
-            if (!sessionId.empty())
+            if (!remove)
             {
-                dialog.DefaultButton(ContentDialogButton::Primary);
+                dialog.IsPrimaryButtonEnabled(!agent_dock::SanitizeDockRenameTitle(name).empty());
                 nameBox.TextChanged([dialog = make_weak(dialog)](const auto& sender, auto&&) {
                     if (const auto target = dialog.get())
-                        target.IsPrimaryButtonEnabled(std::wstring_view{sender.template as<TextBox>().Text()}.find_first_not_of(L" \t\r\n\u3000") != std::wstring_view::npos);
+                        target.IsPrimaryButtonEnabled(!agent_dock::SanitizeDockRenameTitle(std::wstring_view{ sender.template as<TextBox>().Text() }).empty());
+                });
+                dialog.Opened([box = make_weak(nameBox)](auto&&, auto&&) {
+                    if (const auto target = box.get())
+                    {
+                        target.Focus(FocusState::Programmatic);
+                        target.SelectAll();
+                    }
                 });
             }
+            if (!sessionId.empty() && !remove)
+            {
+                dialog.DefaultButton(ContentDialogButton::Primary);
+            }
             if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
-            const std::wstring editedName{ nameBox.Text() };
+            const std::wstring editedName = agent_dock::SanitizeDockRenameTitle(std::wstring_view{ nameBox.Text() });
             if (!sessionId.empty())
             {
-                if (editedName != name)
+                if (editedName.empty() || editedName == name) co_return;
+                if (nativeRename)
+                {
                     _DockSubmit({agent_dock::SessionAction::RenameSession, {{}, {workspaceId, agentId, sessionId}, 0}, {}, {}, editedName});
+                    co_return;
+                }
+                if (commandRename)
+                {
+                    const auto command = agent_dock::BuildDockRenameCommand(editedName);
+                    const auto control = _DockFindRunningControl(sessionId);
+                    if (command.empty() || !control)
+                    {
+                        get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"会话已结束或不在当前窗口，无法发送重命名指令。");
+                        co_return;
+                    }
+                    control.SendInput(winrt::hstring{ command });
+                    get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"已向会话发送 /rename 指令");
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "sidebar", "session-rename-command",
+                        L"session=" + sessionId + L" kind=" + std::wstring{ agent_dock::DockAgentName(agentKind) } + L" len=" + std::to_wstring(editedName.size()));
+                    if (!agentId.empty())
+                    {
+                        const apartment_context ui;
+                        co_await resume_after(std::chrono::milliseconds{ 1500 });
+                        co_await ui;
+                        _DockSubmit({agent_dock::SessionAction::Refresh, {{}, {workspaceId, agentId, {}}, 0}});
+                    }
+                    co_return;
+                }
                 co_return;
             }
+            if (!remove && editedName.empty()) co_return;
             _DockSubmit({remove ? agent_dock::SessionAction::RemoveWorkspace : agent_dock::SessionAction::RenameWorkspace,
                 {{}, {workspaceId, {}, {}}, 0}, {}, agent_dock::WorkspaceRegistration{{}, editedName}});
         }
@@ -981,6 +1072,18 @@ namespace winrt::TerminalApp::implementation
     {
         using namespace Windows::UI::Xaml::Controls;
         MenuFlyout menu;
+        const auto deferEdit = [weak = get_weak()](std::wstring wsId, std::wstring sessId, bool removeFlag) {
+            if (const auto queue = Windows::System::DispatcherQueue::GetForCurrentThread())
+            {
+                queue.TryEnqueue([weak, wsId = std::move(wsId), sessId = std::move(sessId), removeFlag] {
+                    if (const auto self = weak.get()) self->_DockEditMetadata(wsId, sessId, removeFlag);
+                });
+            }
+            else if (const auto self = weak.get())
+            {
+                self->_DockEditMetadata(std::move(wsId), std::move(sessId), removeFlag);
+            }
+        };
         if (!sessionId.empty()) {
             for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
                 if (workspace.id == workspaceId) for (const auto& agent : workspace.agents)
@@ -996,13 +1099,15 @@ namespace winrt::TerminalApp::implementation
                             }
                         });
                         if (!active) menu.Items().Append(action);
-                        if (agent.kind == agent_dock::AgentKind::Codex && !session.nativeId.empty())
+                        const bool canNativeRename = agent.kind == agent_dock::AgentKind::Codex && !session.nativeId.empty();
+                        const bool canCommandRename = agent.kind != agent_dock::AgentKind::Codex && session.status.phase == agent_dock::InstancePhase::Running;
+                        if (canNativeRename || canCommandRename)
                         {
                             MenuFlyoutItem rename;
                             rename.Text(L"重命名…");
                             rename.Icon(SymbolIcon{ Symbol::Rename });
-                            rename.Click([weak = get_weak(), workspaceId, sessionId](auto&&, auto&&) {
-                                if (const auto self = weak.get()) self->_DockEditMetadata(workspaceId, sessionId, false);
+                            rename.Click([deferEdit, workspaceId, sessionId](auto&&, auto&&) {
+                                deferEdit(workspaceId, sessionId, false);
                             });
                             menu.Items().Append(rename);
                         }
@@ -1030,8 +1135,8 @@ namespace winrt::TerminalApp::implementation
         for (const bool remove : {false, true}) {
             MenuFlyoutItem action; action.Text(remove ? L"移除项目登记…" : L"重命名…");
             action.Icon(SymbolIcon{ remove ? Symbol::Delete : Symbol::Rename });
-            action.Click([weak = get_weak(), workspaceId, remove](auto&&, auto&&) {
-                if (const auto self = weak.get()) self->_DockEditMetadata(workspaceId, {}, remove);
+            action.Click([deferEdit, workspaceId, remove](auto&&, auto&&) {
+                deferEdit(workspaceId, {}, remove);
             });
             if (remove) menu.Items().Append(MenuFlyoutSeparator{});
             menu.Items().Append(action);
@@ -1137,21 +1242,6 @@ namespace winrt::TerminalApp::implementation
     Windows::UI::Xaml::Controls::MenuFlyout TerminalPage::_DockAgentMenu(std::wstring workspaceId, std::wstring clientId)
     {
         Windows::UI::Xaml::Controls::MenuFlyout menu;
-        const auto workspace = std::ranges::find(_dockWorkbenchSnapshot.workspaces, workspaceId, &agent_dock::WorkspaceView::id);
-        if (workspace != _dockWorkbenchSnapshot.workspaces.end())
-        {
-            const auto agent = std::ranges::find(workspace->agents, clientId, &agent_dock::AgentView::agentId);
-            if (agent != workspace->agents.end() && agent->kind == agent_dock::AgentKind::Codex)
-            {
-                Windows::UI::Xaml::Controls::MenuFlyoutItem chat;
-                chat.Text(L"新建 Codex 对话");
-                chat.Icon(Windows::UI::Xaml::Controls::SymbolIcon{ Windows::UI::Xaml::Controls::Symbol::Add });
-                chat.Click([weak = get_weak(), workspaceId, clientId](auto&&, auto&&) {
-                    if (const auto self = weak.get()) self->_DockShowCodexChat({ workspaceId, clientId, {} });
-                });
-                menu.Items().Append(chat);
-            }
-        }
         Windows::UI::Xaml::Controls::MenuFlyoutItem refresh;
         refresh.Text(L"同步会话");
         refresh.Icon(Windows::UI::Xaml::Controls::SymbolIcon{ Windows::UI::Xaml::Controls::Symbol::Refresh });
@@ -1179,269 +1269,6 @@ namespace winrt::TerminalApp::implementation
         menu.Items().Append(Windows::UI::Xaml::Controls::MenuFlyoutSeparator{});
         menu.Items().Append(remove);
         return menu;
-    }
-
-    safe_void_coroutine TerminalPage::_DockShowCodexChat(agent_dock::SessionKey key)
-    {
-        using namespace agent_dock;
-        using namespace Windows::UI::Xaml::Controls;
-        const auto lifetime = get_strong();
-        const auto presenter = _dialogPresenter.get();
-        const auto workbench = _dockWorkbench;
-        if (!presenter || !workbench) co_return;
-        const apartment_context ui;
-        const auto registration = std::make_shared<std::optional<CodexChatRegistration>>();
-        wil::unique_handle prepared{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
-        if (!prepared) co_return;
-        workbench->ReserveCodexChat(std::move(key), [registration, signal = prepared.get()](auto result) {
-            *registration = std::move(result);
-            SetEvent(signal);
-        });
-        co_await resume_on_signal(prepared.get());
-        co_await ui;
-        if (!*registration)
-        {
-            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法打开 Codex 对话");
-            co_return;
-        }
-        auto host = std::make_shared<DockCodexChatHost>();
-        const auto cleanup = wil::scope_exit([&] { host->Stop(); });
-        ContentDialog dialog;
-        dialog.Title(box_value(L"Codex 对话"));
-        dialog.CloseButtonText(L"关闭");
-        StackPanel layout;
-        layout.Spacing(8);
-        TextBlock status;
-        status.Text(L"正在启动 Codex…");
-        TextBox transcript;
-        transcript.IsReadOnly(true);
-        transcript.AcceptsReturn(true);
-        transcript.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
-        transcript.Height(300);
-        TextBox input;
-        input.PlaceholderText(L"输入消息");
-        StackPanel controls;
-        controls.Orientation(Orientation::Horizontal);
-        controls.Spacing(8);
-        Button send, stop;
-        send.Content(box_value(L"发送"));
-        send.IsEnabled(false);
-        stop.Content(box_value(L"停止"));
-        stop.IsEnabled(false);
-        controls.Children().Append(send);
-        controls.Children().Append(stop);
-        StackPanel approval;
-        approval.Spacing(8);
-        layout.Children().Append(status);
-        layout.Children().Append(transcript);
-        layout.Children().Append(input);
-        layout.Children().Append(controls);
-        layout.Children().Append(approval);
-        dialog.Content(layout);
-
-        const auto commandId = std::make_shared<int>(1);
-        const auto post = [host, commandId](const char* method, Json::Value params) {
-            Json::Value command;
-            command["id"] = (*commandId)++;
-            command["method"] = method;
-            command["params"] = std::move(params);
-            return host->Send(command);
-        };
-        const auto pendingSend = std::make_shared<std::optional<int>>();
-        const auto disconnected = std::make_shared<bool>(false);
-        send.Click([post, commandId, input, transcript, weakSend = make_weak(send), status, pendingSend, disconnected](auto&&, auto&&) {
-            const auto sendButton = weakSend.get();
-            if (!sendButton || *pendingSend || *disconnected) return;
-            const auto value = input.Text();
-            if (value.empty()) return;
-            Json::Value params;
-            params["text"] = to_string(value);
-            const auto requestId = *commandId;
-            if (!post("send", std::move(params))) return;
-            auto text = std::wstring{ transcript.Text() };
-            text.append(L"\n你： ").append(value.c_str()).append(L"\nCodex： ");
-            transcript.Text(hstring{ text });
-            input.Text(L"");
-            *pendingSend = requestId;
-            sendButton.IsEnabled(false);
-            status.Text(L"正在等待 Codex…");
-        });
-        stop.Click([post](auto&&, auto&&) { post("interrupt", Json::Value{ Json::objectValue }); });
-        Json::Value options{ Json::objectValue };
-        const auto info = registration->value();
-        options["configuredPath"] = to_string(hstring{ info.client.executable });
-        options["cwd"] = to_string(hstring{ info.workspace.path });
-        options["hostIntegration"] = true;
-        if (!info.session.nativeId.empty()) options["threadId"] = to_string(hstring{ info.session.nativeId });
-        if (!info.session.memoryReceipt.empty()) options["fingerprint"] = info.session.memoryReceipt;
-        post("open", std::move(options));
-
-        const auto run = [](std::shared_ptr<DockCodexChatHost> host, std::shared_ptr<DockWorkbenchServices> workbench,
-                            CodexChatRegistration info, Windows::UI::Core::CoreDispatcher dispatcher,
-                            weak_ref<TextBox> transcript, weak_ref<TextBlock> status,
-                            weak_ref<Button> send, weak_ref<Button> stop, weak_ref<StackPanel> approval,
-                            std::function<bool(const char*, Json::Value)> post,
-                            std::shared_ptr<std::optional<int>> pendingSend, std::shared_ptr<bool> disconnected) -> fire_and_forget {
-            co_await resume_background();
-            bool failed = true;
-            try
-            {
-                auto& services = DockServiceHosts::Shared();
-                {
-                    std::lock_guard lock{ services.gate };
-                    services.Ensure();
-                }
-                const auto root = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path();
-                const auto save = [workbench, info](const std::wstring& thread, const std::string& receipt) {
-                    const auto result = std::make_shared<std::atomic_bool>();
-                    auto event = std::make_shared<wil::unique_handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
-                    if (!*event) throw std::runtime_error("Chat save event");
-                    workbench->SaveCodexChat(info, thread, receipt, [event, result](bool ok) { *result = ok; SetEvent(event->get()); });
-                    if (WaitForSingleObject(event->get(), 5000) != WAIT_OBJECT_0 || !*result)
-                        throw std::runtime_error("Chat session save failed");
-                };
-                const auto enabled = [memory = services.host, workspace = to_string(hstring{ info.workspace.id })] {
-                    const auto binding = memory->Bind(workspace, MemoryActor::User);
-                    if (!binding.result.ok() || !binding.channel) throw std::runtime_error("Memory status unavailable");
-                    const auto release = wil::scope_exit([&] { memory->Release(binding.channel); });
-                    Json::Value request;
-                    request["id"] = "chat-status";
-                    request["method"] = "memory.status";
-                    request["params"] = Json::Value{ Json::objectValue };
-                    const auto reply = memory->Call(binding.channel, request, 1500);
-                    const auto& value = reply.response["result"]["enabled"];
-                    if (!reply.ok() || !value.isBool()) throw std::runtime_error("Memory status unavailable");
-                    return value.asBool();
-                };
-                auto thread = info.session.nativeId;
-                bool durable = !thread.empty();
-                std::string pendingReceipt;
-                const auto record = [&](const std::wstring& id, const std::string& receipt) {
-                    if (durable) save(id, receipt);
-                    else pendingReceipt = receipt;
-                };
-                DockCodexChatMemory memory{ services.host, to_string(hstring{ info.workspace.id }), root / L"agent-dock-mcp.exe", enabled, record };
-                const auto result = host->Run(root.wstring(), info.workspace.path, memory, [&](Json::Value frame) {
-                    if (frame["id"] == 1 && frame["result"]["thread"]["id"].isString())
-                    {
-                        thread = to_hstring(frame["result"]["thread"]["id"].asString()).c_str();
-                        if (durable) save(thread, {});
-                    }
-                    const auto& event = frame["payload"];
-                    const auto isNotification = frame["event"] == "notification";
-                    const auto recordedUserMessage = isNotification && event["method"] == "item/completed" &&
-                                                     event["params"]["item"]["type"] == "userMessage";
-                    if (!durable && !thread.empty() && isNotification &&
-                        (recordedUserMessage || event["method"] == "turn/completed"))
-                    {
-                        // 用户消息已记录，保存线程以便首轮中断后恢复。
-                        save(thread, pendingReceipt);
-                        durable = true;
-                    }
-                    dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
-                        [frame = std::move(frame), transcript, status, send, stop, approval, post, pendingSend, disconnected] {
-                        const auto text = transcript.get();
-                        const auto state = status.get();
-                        const auto sendButton = send.get();
-                        const auto stopButton = stop.get();
-                        if (!text || !state || !sendButton || !stopButton) return;
-                        const auto& message = frame["payload"];
-                        if (frame["id"] == 1 && frame["result"].isObject())
-                        {
-                            std::wstring history;
-                            for (const auto& row : frame["result"]["thread"]["history"])
-                            {
-                                if (!history.empty()) history.append(L"\n\n");
-                                history.append(row["role"] == "user" ? L"你： " : L"Codex： ");
-                                history.append(to_hstring(row["text"].asString()).c_str());
-                            }
-                            text.Text(hstring{ history });
-                            state.Text(L"已连接");
-                            sendButton.IsEnabled(true);
-                        }
-                        else if (frame["error"].isObject())
-                        {
-                            if (*disconnected) return;
-                            state.Text(to_hstring(frame["error"]["code"].asString()));
-                            if (frame["id"].isInt() && *pendingSend == frame["id"].asInt())
-                            {
-                                pendingSend->reset();
-                                sendButton.IsEnabled(true);
-                            }
-                        }
-                        else if (frame["event"] == "serverRequest")
-                        {
-                            const auto panel = approval.get();
-                            if (!panel) return;
-                            const auto method = message["method"].asString();
-                            const auto requestId = message["id"];
-                            const auto answer = [post, requestId](const char* decision) {
-                                Json::Value params;
-                                params["requestId"] = requestId;
-                                params["result"]["decision"] = decision;
-                                return post("respond", std::move(params));
-                            };
-                            if (method != "item/commandExecution/requestApproval" && method != "item/fileChange/requestApproval")
-                            {
-                                Json::Value params;
-                                params["requestId"] = requestId;
-                                post("reject", std::move(params));
-                                return;
-                            }
-                            StackPanel card;
-                            card.Spacing(6);
-                            TextBlock label;
-                            label.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
-                            const auto& command = message["params"]["command"];
-                            label.Text(command.isString() ? to_hstring(command.asString()) : hstring{ L"Codex 请求修改文件" });
-                            card.Children().Append(label);
-                            for (const auto& [title, decision] : { std::pair{ L"允许本次", "accept" }, std::pair{ L"拒绝", "decline" } })
-                            {
-                                Button button;
-                                button.Content(box_value(title));
-                                button.Click([answer, weak = make_weak(card), decision](auto&&, auto&&) {
-                                    if (answer(decision))
-                                        if (const auto current = weak.get()) current.Visibility(Windows::UI::Xaml::Visibility::Collapsed);
-                                });
-                                card.Children().Append(button);
-                            }
-                            panel.Children().Append(card);
-                        }
-                        else if (frame["event"] == "memoryStatus")
-                            state.Text(L"记忆服务暂不可用");
-                        else if (frame["event"] == "closed")
-                        {
-                            *disconnected = true;
-                            state.Text(*pendingSend ? L"连接已断开，发送结果未知。请重新打开会话查看历史" :
-                                                     L"Codex 已断开，请关闭窗口后重新打开会话");
-                            sendButton.IsEnabled(false);
-                            stopButton.IsEnabled(false);
-                        }
-                        else if (message["method"] == "item/agentMessage/delta")
-                        {
-                            auto contents = std::wstring{ text.Text() };
-                            contents.append(to_hstring(message["params"]["delta"].asString()).c_str());
-                            text.Text(hstring{ contents });
-                        }
-                        else if (message["method"] == "turn/started")
-                            stopButton.IsEnabled(true);
-                        else if (message["method"] == "turn/completed")
-                        {
-                            pendingSend->reset();
-                            state.Text(L"回合结束");
-                            stopButton.IsEnabled(false);
-                            sendButton.IsEnabled(true);
-                        }
-                    });
-                });
-                failed = !result.cancelled && (!result.started || result.exitCode != 0 || result.error != 0);
-            }
-            CATCH_LOG()
-            workbench->FinishCodexChat(std::move(info), failed);
-        };
-        run(host, workbench, info, Dispatcher(), make_weak(transcript), make_weak(status), make_weak(send), make_weak(stop),
-            make_weak(approval), post, pendingSend, disconnected);
-        co_await presenter.ShowDialog(dialog);
     }
 
     safe_void_coroutine TerminalPage::_DockShowAgentDetails(std::wstring workspaceId, std::wstring clientId)
@@ -2201,7 +2028,11 @@ namespace winrt::TerminalApp::implementation
                 const auto label = _DockTabLabel(title, nullptr, L"", false).as<Windows::UI::Xaml::Controls::UserControl>();
                 auto display = *session;
                 display.name = title;
-                agent_dock::SetDockSessionHeader(label, display, _dockSidebarPresenter.IconHost);
+                agent_dock::SetDockSessionHeader(label, display, _dockSidebarPresenter.IconHost,
+                    [weak = get_weak(), key = session->key] {
+                        if (const auto self = weak.get())
+                            self->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
+                    });
                 const auto menu = _DockMetadataMenu(workspace->id, session->key.appSessionId);
                 label.ContextFlyout(menu);
                 label.ContextRequested([menu](auto&& sender, auto&& args) {
@@ -2225,7 +2056,11 @@ namespace winrt::TerminalApp::implementation
                     for(const auto& agent:project.agents)
                         for(const auto& item:agent.sessions)
                             if(item.key.appSessionId==session.id) view=item;
-                agent_dock::SetDockSessionHeader(label.as<Windows::UI::Xaml::Controls::UserControl>(),view,_dockSidebarPresenter.IconHost);
+                agent_dock::SetDockSessionHeader(label.as<Windows::UI::Xaml::Controls::UserControl>(), view, _dockSidebarPresenter.IconHost,
+                    [weak = get_weak(), key = view.key] {
+                        if (const auto self = weak.get(); self && !key.appSessionId.empty())
+                            self->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
+                    });
                 return label;
             };
             for (const auto& client : snapshot->Clients(_dockActiveWorkspace))

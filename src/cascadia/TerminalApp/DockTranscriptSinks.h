@@ -1,4 +1,5 @@
 #pragma once
+#include <AgentDockLog.h>
 #include "DockCapturedEvent.h"
 #include "DockAdapters/DockAdapterRegistry.h"
 #include "DockMemoryHost.h"
@@ -183,7 +184,12 @@ namespace agent_dock
                 metadata["agent_kind"]=_kind==AgentKind::Codex?"codex":"claude-code";metadata["session_id"]=_binding.sessionId;metadata["session_name"]=_binding.sessionName.empty()?_binding.sessionId:_binding.sessionName;metadata["native_session_id"]=_binding.nativeSessionId;
                 if(!_binding.clientVersion.empty())metadata["client_version"]=_binding.clientVersion;
                 const auto registered=Exchange("ensure_registered",metadata);
-                if(!registered.ok()||registered.response.isMember("error")){if(_status)_status("HistoryRegisterFailed");response["capture_error"]="HistoryRegisterFailed";return response;}
+                if(!registered.ok()||registered.response.isMember("error")){
+                    const auto rpcErr = registered.response.isMember("error") && registered.response["error"].isMember("code") && registered.response["error"]["code"].isString() ? registered.response["error"]["code"].asString() : "none";
+                    diagnostics::Log(diagnostics::Level::Warn, "source-adapter", "history-register-failed",
+                        winrt::to_hstring("session=" + _binding.sessionId + " transport_ok=" + (registered.ok() ? "1" : "0") + " rpc_error=" + rpcErr));
+                    if(_status)_status("HistoryRegisterFailed");response["capture_error"]="HistoryRegisterFailed";return response;
+                }
                 Json::Value binding;binding["workspace_id"]=_binding.workspaceId;binding["client_id"]=_binding.clientId;binding["session_id"]=_binding.sessionId;binding["pane_id"]=_binding.paneId;binding["native_session_id"]=_binding.nativeSessionId;
                 const auto authorization=Exchange("capture_session",binding);
                 if(authorization.response["error"]["code"]=="Disabled"){_historyCursor.DiscardToEnd();if(_status)_status("HistoryDisabledQuotedUnknown");return response;}

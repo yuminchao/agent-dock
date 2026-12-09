@@ -1,7 +1,6 @@
 ﻿#include "precomp.h"
 #include "../TerminalApp/DockCliRuntime.h"
 #include "../TerminalApp/DockAgentLaunch.h"
-#include "../TerminalApp/DockCodexChatHost.h"
 #include <json/json.h>
 using namespace agent_dock;
 namespace TerminalAppLocalTests
@@ -88,44 +87,6 @@ namespace TerminalAppLocalTests
             VERIFY_IS_FALSE(reply.timedOut);
             VERIFY_ARE_EQUAL(uint32_t{ 0 }, reply.exitCode);
             VERIFY_ARE_EQUAL(std::string{ "FIRST\nSECOND\n" }, responses);
-        }
-        TEST_METHOD(ChatHostRoutesDriverErrorsAndStops)
-        {
-            const auto root = IntegrationRoot();
-            if (root.empty())
-            {
-                WEX::Logging::Log::Comment(L"SKIP: AGENT_DOCK_CLI_TEST_RUNTIME 未设置");
-                return;
-            }
-            DockCodexChatHost host;
-            DockCodexChatMemory memory{ {}, "workspace", {}, [] { return false; }, {} };
-            Json::Value command;
-            command["id"] = 1;
-            command["method"] = "interrupt";
-            command["params"] = Json::Value{ Json::objectValue };
-            VERIFY_IS_TRUE(host.Send(command));
-            Json::Value received;
-            const auto stop = CreateThreadpoolTimer([](PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER) noexcept {
-                static_cast<DockCodexChatHost*>(context)->Stop();
-            }, &host, nullptr);
-            VERIFY_IS_NOT_NULL(stop);
-            if (!stop) return;
-            const auto cleanup = wil::scope_exit([&] {
-                SetThreadpoolTimer(stop, nullptr, 0, 0);
-                WaitForThreadpoolTimerCallbacks(stop, TRUE);
-                CloseThreadpoolTimer(stop);
-            });
-            ULARGE_INTEGER relative{};
-            relative.QuadPart = static_cast<ULONGLONG>(-50'000'000LL);
-            FILETIME due{ relative.LowPart, relative.HighPart };
-            SetThreadpoolTimer(stop, &due, 0, 0);
-            const auto reply = host.Run(root, root, memory, [&](auto message) {
-                received = std::move(message);
-                host.Stop();
-            });
-            VERIFY_IS_TRUE(reply.started);
-            VERIFY_ARE_EQUAL(1, received["id"].asInt());
-            VERIFY_ARE_EQUAL(std::string{ "CodexChatNotOpen" }, received["error"]["code"].asString());
         }
         static Json::Value Read(const CliProcessRequest& request)
         {

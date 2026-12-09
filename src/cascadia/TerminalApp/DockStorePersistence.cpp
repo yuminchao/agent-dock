@@ -81,8 +81,6 @@ void agent_dock::DockStore::Save() const
         if (session.catalogHidden) item["catalogHidden"] = true;
         if (session.createdAt) item["createdAt"] = Json::UInt64{session.createdAt};
         if (session.updatedAt) item["updatedAt"] = Json::UInt64{session.updatedAt};
-        if (session.surface == SessionSurface::CodexChat) item["surface"] = "codexChat";
-        if (!session.memoryReceipt.empty()) item["memoryReceipt"] = session.memoryReceipt;
         snapshot["sessions"].append(std::move(item));
     }
     Json::StreamWriterBuilder writer;
@@ -224,20 +222,7 @@ void agent_dock::DockStore::Load()
         const auto hidden = item.get("catalogHidden", false);
         require(hidden.isBool() && (!hidden.asBool() || session.archived));
         session.catalogHidden = hidden.asBool();
-        if (item.isMember("surface"))
-        {
-            require(item["surface"].isString() && item["surface"].asString() == "codexChat");
-            require(std::any_of(clients.begin(), clients.end(), [&](const auto& client) {
-                return client.id == session.clientId && client.workspaceId == session.workspaceId && client.kind == AgentKind::Codex;
-            }));
-            session.surface = SessionSurface::CodexChat;
-        }
-        if (item.isMember("memoryReceipt"))
-        {
-            require(session.surface == SessionSurface::CodexChat && !session.nativeId.empty() && item["memoryReceipt"].isString());
-            session.memoryReceipt = item["memoryReceipt"].asString();
-            require(IsChatMemoryReceipt(session.memoryReceipt));
-        }
+        // 向后兼容旧版持久化文件中可能残留的 surface / memoryReceipt 字段：静默忽略并按普通终端会话加载。
         unique(session.id);
         require(workspaceExists(session.workspaceId));
         require(session.clientId.empty() || std::any_of(clients.begin(), clients.end(), [&](const auto& client) { return client.id == session.clientId && client.workspaceId == session.workspaceId; }));

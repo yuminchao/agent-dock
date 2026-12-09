@@ -180,7 +180,6 @@ namespace agent_dock
                     e.row.key = { s.workspaceId, s.clientId, s.id };
                     e.row.name = s.name;
                     e.row.nativeId = s.nativeId;
-                    e.row.surface = s.surface;
                     e.row.status.phase = s.state == SessionState::Failed ? InstancePhase::Failed : InstancePhase::Exited;
                     // v1 登记没有明确未启动证明；装载后保守恢复为不确定，不能伪造已确认启动。
                     e.row.status.startup = NativeStartup::Attempted;
@@ -933,11 +932,6 @@ namespace agent_dock
                     Finish(id, false, L"会话已结束或正在关闭");
                     return;
                 }
-                if (e.row.surface == SessionSurface::CodexChat)
-                {
-                    Finish(id, false, L"chat_surface_required");
-                    return;
-                }
                 if (command.action != SessionAction::Create && command.action != SessionAction::Activate && command.action != SessionAction::FocusRunning)
                 {
                     Finish(id, false, L"unsupported");
@@ -1125,93 +1119,6 @@ namespace agent_dock
     void DockSessionController::Submit(SessionCommand c, std::function<void(OperationResult)> done)
     {
         _state->Post([c = std::move(c), done = std::move(done)](State& s) mutable { s.Submit(std::move(c), std::move(done)); });
-    }
-    void DockSessionController::ReserveCodexChat(SessionKey key, std::function<void(std::optional<CodexChatRegistration>)> done)
-    {
-        _state->Post([key = std::move(key), done = std::move(done)](State& s) {
-            std::optional<CodexChatRegistration> result;
-            try
-            {
-                const auto [workspace, client] = s.Source(key);
-                if (client.kind != AgentKind::Codex) throw std::invalid_argument("Codex required");
-                s.Load();
-                Session session;
-                if (key.appSessionId.empty())
-                {
-                    Session draft{ {}, workspace.id, client.id, L"新建 Codex 对话", {}, SessionState::Starting, false };
-                    draft.surface = SessionSurface::CodexChat;
-                    session = s.store->AddSession(std::move(draft));
-                    auto& row = s.entries[session.id].row;
-                    row.key = { workspace.id, client.id, session.id };
-                    row.name = session.name;
-                    row.surface = session.surface;
-                }
-                else
-                {
-                    const auto sessions = s.store->Sessions(workspace.id);
-                    const auto stored = std::ranges::find(sessions, key.appSessionId, &Session::id);
-                    if (stored == sessions.end() || stored->clientId != client.id ||
-                        stored->surface != SessionSurface::CodexChat || stored->archived || stored->nativeId.empty())
-                        throw std::invalid_argument("Unknown Codex Chat");
-                    session = *stored;
-                }
-                auto& row = s.entries.at(session.id).row;
-                if (row.status.phase == InstancePhase::Opening || row.status.phase == InstancePhase::Running ||
-                    row.status.phase == InstancePhase::Closing)
-                    throw std::logic_error("Chat already active");
-                row.instance = InstanceKey{ session.id, row.instance ? row.instance->generation + 1 : 1 };
-                row.status.phase = InstancePhase::Opening;
-                result = CodexChatRegistration{ workspace, client, session, *row.instance };
-                s.Publish();
-            }
-            catch (...) { LOG_CAUGHT_EXCEPTION(); }
-            done(std::move(result));
-        });
-    }
-    void DockSessionController::SaveCodexChat(CodexChatRegistration registration, std::wstring nativeId, std::string receipt, std::function<void(bool)> done)
-    {
-        _state->Post([registration = std::move(registration), nativeId = std::move(nativeId), receipt = std::move(receipt), done = std::move(done)](State& s) {
-            bool saved{};
-            try
-            {
-                auto& row = s.entries.at(registration.session.id).row;
-                if (!row.instance || !Same(*row.instance, registration.instance) ||
-                    (row.status.phase != InstancePhase::Opening && row.status.phase != InstancePhase::Running))
-                    throw std::logic_error("Retired Chat generation");
-                auto candidate = *s.store;
-                candidate.BindNativeSession(row.key.appSessionId, row.key.workspaceId, row.key.agentId, nativeId);
-                if (!receipt.empty()) candidate.RecordChatMemory(row.key.appSessionId, nativeId, receipt);
-                candidate.SetState(row.key.appSessionId, SessionState::Running);
-                s.ports.save(candidate);
-                *s.store = std::move(candidate);
-                row.nativeId = nativeId;
-                row.status.nativeBound = true;
-                row.status.everOpened = true;
-                row.status.phase = InstancePhase::Running;
-                saved = true;
-                s.Publish();
-            }
-            catch (...) { LOG_CAUGHT_EXCEPTION(); }
-            if (done) done(saved);
-        });
-    }
-    void DockSessionController::FinishCodexChat(CodexChatRegistration registration, bool failed)
-    {
-        _state->Post([registration = std::move(registration), failed](State& s) {
-            const auto entry = s.entries.find(registration.session.id);
-            if (entry == s.entries.end()) return;
-            auto& row = entry->second.row;
-            if (!row.instance || !Same(*row.instance, registration.instance)) return;
-            if (row.nativeId.empty() && s.store->DiscardUnboundSession(registration.session.id))
-            {
-                s.entries.erase(entry);
-                s.Publish();
-                return;
-            }
-            row.status.phase = failed ? InstancePhase::Failed : InstancePhase::Exited;
-            s.Persist(entry->second);
-            s.Publish();
-        });
     }
     WorkbenchSnapshot DockSessionController::ReadSnapshot(uint64_t window) const
     {

@@ -1738,6 +1738,7 @@ namespace winrt::TerminalApp::implementation
 
             chooseColorMenuItem.Click({ get_weak(), &Tab::_chooseColorClicked });
             chooseColorMenuItem.Text(RS_(L"TabColorChoose"));
+            if (const auto data = colorPickSymbol.Data()) { WUX::Media::ScaleTransform scale; scale.ScaleX(16.0 / 1024.0); scale.ScaleY(16.0 / 1024.0); data.Transform(scale); }
             chooseColorMenuItem.Icon(colorPickSymbol);
 
             const auto chooseColorToolTip = RS_(L"ChooseColorToolTip");

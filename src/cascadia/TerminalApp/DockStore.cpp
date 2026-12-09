@@ -66,15 +66,6 @@ Session DockStore::AddSession(Session session)
     {
         throw std::invalid_argument("Session name must not be empty");
     }
-    if ((session.surface == SessionSurface::CodexChat &&
-         std::none_of(clients.begin(), clients.end(), [&](const auto& client) {
-             return client.id == session.clientId && client.kind == AgentKind::Codex;
-         })) ||
-        (!session.memoryReceipt.empty() &&
-         (session.surface != SessionSurface::CodexChat || session.nativeId.empty() || !IsChatMemoryReceipt(session.memoryReceipt))))
-    {
-        throw std::invalid_argument("Invalid Codex Chat session");
-    }
     switch (session.state)
     {
     case SessionState::Starting:
@@ -136,16 +127,6 @@ void DockStore::BindNativeSession(const std::wstring& id, const std::wstring& wo
     if (nativeId.empty() || nativeId.size() > 128 || session == _sessions.end() || session->workspaceId != workspaceId || session->clientId != clientId ||
         (!session->nativeId.empty() && session->nativeId != nativeId)) throw std::invalid_argument{"Native session binding mismatch"};
     session->nativeId = nativeId;
-}
-void DockStore::RecordChatMemory(const std::wstring& id, const std::wstring& nativeId, const std::string& receipt)
-{
-    const auto session = std::ranges::find(_sessions, id, &Session::id);
-    if (session == _sessions.end() || session->surface != SessionSurface::CodexChat ||
-        nativeId.empty() || session->nativeId != nativeId || !IsChatMemoryReceipt(receipt))
-    {
-        throw std::invalid_argument("Invalid Codex Chat memory receipt");
-    }
-    session->memoryReceipt = receipt;
 }
 std::vector<std::wstring> DockStore::MergeNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId)
 {

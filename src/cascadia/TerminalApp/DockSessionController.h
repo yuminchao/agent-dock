@@ -3,13 +3,6 @@
 #include "DockTerminalHost.h"
 namespace agent_dock
 {
-    struct CodexChatRegistration
-    {
-        Workspace workspace;
-        Client client;
-        Session session;
-        InstanceKey instance;
-    };
     class DockTerminalContextRegistry;
     struct TerminalCaptureCallbacks;
     struct SessionControllerPorts
@@ -43,12 +36,6 @@ namespace agent_dock
         DockSessionController& operator=(const DockSessionController&) = delete;
         // 异步提交固定来源。Args: command 请求，done 至多一次完成回调。Returns: 立即返回。
         void Submit(SessionCommand command, std::function<void(OperationResult)> done = {});
-        // 预留 Codex Chat 的新一代实例。Args: key 为会话来源，done 接收登记或失败。Returns: 立即返回。
-        void ReserveCodexChat(SessionKey key, std::function<void(std::optional<CodexChatRegistration>)> done);
-        // 保存该代次的原生线程和记忆收据。Args: registration 为预留实例，nativeId 和 receipt 为确认事实，done 接收保存状态。Returns: 立即返回。
-        void SaveCodexChat(CodexChatRegistration registration, std::wstring nativeId, std::string receipt, std::function<void(bool)> done);
-        // 结束该代次并发布状态。Args: registration 为预留实例，failed 表示驱动失败。Returns: 立即返回。
-        void FinishCodexChat(CodexChatRegistration registration, bool failed);
         // 查询窗口内存快照。Args: window 窗口。Returns: 快照，无磁盘副作用。
         WorkbenchSnapshot ReadSnapshot(uint64_t window) const;
         // 在服务启动队列读取已保存的项目和会话。Returns: 目录扫描前的登记快照。

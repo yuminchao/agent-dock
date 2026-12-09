@@ -283,6 +283,27 @@ export async function readOwnedPlan(request) {
   return (await validate(request)).plan;
 }
 
+const RETRYABLE_FS_CODES = new Set(['EBUSY', 'EPERM', 'EACCES']);
+
+/** 针对 Windows 子进程退出后的短暂句柄占用，对文件或目录删除执行有限退避重试。
+ * Args: action 为删除回调；ignoreCodes 为可视为幂等成功的错误码。
+ * Returns: 删除完成后的 Promise。
+ * Raises: 非可重试或重试耗尽后的原始文件系统错误。
+ */
+async function removeWithRetry(action, ignoreCodes = new Set()) {
+  const delays = [50, 100, 200, 400];
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await action();
+      return;
+    } catch (error) {
+      if (ignoreCodes.has(error?.code)) return;
+      if (!RETRYABLE_FS_CODES.has(error?.code) || attempt >= delays.length) throw error;
+      await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+    }
+  }
+}
+
 /** 全量验证后仅删除登记文件，保留额外文件。
  * Args: request 为含原请求归属和计划 ID 的请求。
  * Returns: 空对象。
@@ -290,9 +311,13 @@ export async function readOwnedPlan(request) {
  */
 export async function cleanupOwnedPlan(request) {
   const { root, manifest, receiptExists } = await validate(request);
-  for (const item of manifest.files) await fs.unlink(path.join(root, relative(item.path)));
-  await fs.unlink(path.join(root, MANIFEST));
-  if (receiptExists) await fs.unlink(path.join(root, RECEIPT));
+  for (const item of manifest.files) {
+    await removeWithRetry(() => fs.unlink(path.join(root, relative(item.path))), new Set(['ENOENT']));
+  }
+  await removeWithRetry(() => fs.unlink(path.join(root, MANIFEST)), new Set(['ENOENT']));
+  if (receiptExists) {
+    await removeWithRetry(() => fs.unlink(path.join(root, RECEIPT)), new Set(['ENOENT']));
+  }
   const dirs = new Set(manifest.files.flatMap(file => {
     let parent = path.dirname(relative(file.path));
     const result = [];
@@ -302,14 +327,11 @@ export async function cleanupOwnedPlan(request) {
     }
     return result;
   }));
+  const ignoredDirCodes = new Set(['ENOTEMPTY', 'ENOENT']);
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
-    await fs.rmdir(path.join(root, dir)).catch(error => {
-      if (error.code !== 'ENOTEMPTY') throw error;
-    });
+    await removeWithRetry(() => fs.rmdir(path.join(root, dir)), ignoredDirCodes);
   }
-  await fs.rmdir(root).catch(error => {
-    if (error.code !== 'ENOTEMPTY') throw error;
-  });
+  await removeWithRetry(() => fs.rmdir(root), ignoredDirCodes);
   return {};
 }
 

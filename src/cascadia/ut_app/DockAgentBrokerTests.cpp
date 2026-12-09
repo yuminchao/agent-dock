@@ -2,7 +2,6 @@
 #include "DockLegacyTestLaunch.h"
 #include <tuple>
 #include "../TerminalApp/DockAgentBroker.h"
-#include "../TerminalApp/DockCodexChatMemory.h"
 #include "../TerminalApp/DockAgentLaunch.h"
 #include "../TerminalApp/DockClientProbe.h"
 #include "../TerminalApp/DockCliRuntime.h"
@@ -13,118 +12,6 @@ using namespace WEX::TestExecution;
 class DockAgentBrokerTests
 {
     TEST_CLASS(DockAgentBrokerTests);
-    TEST_METHOD(ChatMemoryReadsOnlyItsBoundProject)
-    {
-        using namespace agent_dock;
-        GUID guid{};
-        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
-        const auto data = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
-        std::filesystem::create_directories(data);
-        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(data); });
-        const auto service = std::filesystem::current_path() / L"src/agent-dock/memory-service/target/release";
-        auto host = std::make_shared<DockMemoryHost>();
-        VERIFY_IS_TRUE(host->Start(service.wstring(), data.wstring()).ok());
-        const auto write = [&](const std::string& project, const char* content) {
-            auto binding = host->Bind(project, MemoryActor::User);
-            VERIFY_IS_TRUE(binding.result.ok());
-            const auto release = wil::scope_exit([&] { host->Release(binding.channel); });
-            Json::Value request;
-            request["id"] = project;
-            request["method"] = "memory.write";
-            request["params"]["scope"] = "project";
-            request["params"]["name"] = "MEMORY.md";
-            request["params"]["expected"] = 0;
-            request["params"]["content"] = content;
-            VERIFY_IS_TRUE(host->Call(binding.channel, request).response.isMember("result"));
-        };
-        write("chat-project-a", "CHAT_ISOLATION_A");
-        write("chat-project-b", "CHAT_ISOLATION_B");
-        DockCodexChatMemory first{ host, "chat-project-a", {}, [] { return true; }, {} };
-        DockCodexChatMemory second{ host, "chat-project-b", {}, [] { return true; }, {} };
-        Json::Value request;
-        request["id"] = 1;
-        request["method"] = "readMemory";
-        auto readFirst = std::async(std::launch::async, [&] { return first.Reply(nullptr, request); });
-        auto readSecond = std::async(std::launch::async, [&] { return second.Reply(nullptr, request); });
-        const auto firstReply = readFirst.get();
-        const auto secondReply = readSecond.get();
-        VERIFY_IS_FALSE(firstReply.isMember("error"));
-        VERIFY_IS_FALSE(secondReply.isMember("error"));
-        VERIFY_IS_TRUE(firstReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_A") != std::string::npos);
-        VERIFY_IS_TRUE(firstReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_B") == std::string::npos);
-        VERIFY_IS_TRUE(secondReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_B") != std::string::npos);
-        VERIFY_IS_TRUE(secondReply["result"]["opening"]["project_summary"].asString().find("CHAT_ISOLATION_A") == std::string::npos);
-
-        wchar_t runtimeValue[32768]{};
-        const auto runtimeLength = GetEnvironmentVariableW(L"AGENT_DOCK_CLI_TEST_RUNTIME", runtimeValue, ARRAYSIZE(runtimeValue));
-        if (!runtimeLength || runtimeLength >= ARRAYSIZE(runtimeValue)) return;
-        const std::filesystem::path runtime{ runtimeValue };
-        const auto fixture = std::filesystem::current_path() / L"src/agent-dock/cli-runtime/tests/fixtures/chat-memory-app-server.mjs";
-        const auto readThroughCodex = [&](const char* project) {
-            const auto working = data / winrt::to_hstring(project).c_str();
-            std::filesystem::create_directories(working);
-            DockCodexChatMemory memory{ host, project, runtime / L"agent-dock-mcp.exe", [] { return true; }, {} };
-            CliProcessRequest process{ (runtime / L"runtime/node/node.exe").wstring(), fixture.wstring(), working.wstring(), {}, 30000 };
-            std::promise<std::string> reply;
-            auto queued = reply.get_future();
-            process.nextInput = [&]() -> std::optional<std::string> {
-                if (!queued.valid()) return std::nullopt;
-                if (queued.wait_for(std::chrono::milliseconds{ 0 }) != std::future_status::ready) return std::string{};
-                return queued.get();
-            };
-            Json::Value toolResult;
-            process.onOutput = [&](HANDLE driver, std::string_view frame) {
-                Json::Reader reader;
-                Json::Value message;
-                if (!reader.parse(std::string{ frame }, message)) throw std::runtime_error("Invalid Chat fixture frame");
-                if (message["event"] == "hostRequest")
-                {
-                    Json::Value response;
-                    response["params"] = memory.Reply(driver, message["payload"]);
-                    Json::StreamWriterBuilder writer;
-                    writer["indentation"] = "";
-                    reply.set_value(Json::writeString(writer, response) + '\n');
-                }
-                else
-                {
-                    toolResult = std::move(message);
-                }
-            };
-            const auto result = RunCliProcess(process, {});
-            if (!result.started || result.timedOut || result.error || result.exitCode || !toolResult["result"].isObject())
-                throw std::runtime_error("Codex memory tool failed: " + toolResult["error"].asString());
-            return toolResult.toStyledString();
-        };
-        auto toolFirst = std::async(std::launch::async, [&] { return readThroughCodex("chat-project-a"); });
-        auto toolSecond = std::async(std::launch::async, [&] { return readThroughCodex("chat-project-b"); });
-        const auto firstToolResult = toolFirst.get();
-        const auto secondToolResult = toolSecond.get();
-        VERIFY_IS_TRUE(firstToolResult.find("CHAT_ISOLATION_A") != std::string::npos);
-        VERIFY_IS_TRUE(firstToolResult.find("CHAT_ISOLATION_B") == std::string::npos);
-        VERIFY_IS_TRUE(secondToolResult.find("CHAT_ISOLATION_B") != std::string::npos);
-        VERIFY_IS_TRUE(secondToolResult.find("CHAT_ISOLATION_A") == std::string::npos);
-    }
-    TEST_METHOD(ChatMemoryDisabledAvoidsOpeningAndRejectsInvalidReceipt)
-    {
-        using namespace agent_dock;
-        std::wstring thread;
-        DockCodexChatMemory memory{ {}, "workspace", {}, [] { return false; },
-                                    [&](const auto& id, const auto&) { thread = id; } };
-        Json::Value request;
-        request["id"] = 2;
-        request["method"] = "readMemory";
-        const auto read = memory.Reply(nullptr, request);
-        VERIFY_IS_FALSE(read["result"]["enabled"].asBool());
-        VERIFY_IS_FALSE(read.isMember("error"));
-        request["method"] = "saveMemory";
-        request["params"]["threadId"] = "thread";
-        request["params"]["fingerprint"] = "invalid";
-        VERIFY_IS_TRUE(memory.Reply(nullptr, request).isMember("error"));
-        VERIFY_IS_TRUE(thread.empty());
-        request["params"]["fingerprint"] = "disabled";
-        VERIFY_IS_FALSE(memory.Reply(nullptr, request).isMember("error"));
-        VERIFY_IS_TRUE(thread == L"thread");
-    }
     TEST_METHOD(ChatBindingRejectsUnrelatedProcessBeforeOpeningMemory)
     {
         using namespace agent_dock;

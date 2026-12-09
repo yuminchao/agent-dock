@@ -143,7 +143,6 @@ namespace agent_dock
         std::optional<OperationError> operationError;
         uint64_t openedOrder{};
         std::wstring openingOperationId;
-        SessionSurface surface{ SessionSurface::Terminal };
     };
     struct AgentView
     {

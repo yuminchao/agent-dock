@@ -57,12 +57,6 @@ namespace agent_dock
         void Activate(SessionKey key, uint64_t window, std::wstring operation, std::function<void(OperationResult)> done = {});
         // 提交 Agent 新建意图。Args: key 不要求 appSessionId；其余为来源身份。
         void CreateSession(SessionKey key, uint64_t window, std::wstring operation, std::function<void(OperationResult)> done = {});
-        // 在工作台的控制队列预留 Codex Chat 会话。Args: key 为已登记来源，done 接收结果。Returns: 立即返回。
-        void ReserveCodexChat(SessionKey key, std::function<void(std::optional<CodexChatRegistration>)> done);
-        // 在控制队列记录绑定和记忆收据。Args: registration 为实例，nativeId/receipt 为确认值，done 接收结果。Returns: 立即返回。
-        void SaveCodexChat(CodexChatRegistration registration, std::wstring nativeId, std::string receipt, std::function<void(bool)> done);
-        // 在控制队列发布实例终态。Args: registration 为实例，failed 为异常退出标志。Returns: 立即返回。
-        void FinishCodexChat(CodexChatRegistration registration, bool failed);
         // 提交明确命令；结果不会触发隐式导航。Args: command/done 为请求和完成通知。
         void Submit(SessionCommand command, std::function<void(OperationResult)> done = {});
         // 只切换项目视图，不打开终端。Args: window/workspace 为视图身份。

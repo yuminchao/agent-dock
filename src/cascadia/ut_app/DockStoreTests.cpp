@@ -77,9 +77,8 @@ class DockStoreTests
         VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,c.id,s.nativeId),std::logic_error);
         store.SetState(s.id,SessionState::Running);VERIFY_THROWS(store.RestoreCatalogSession(s.id,w.id,c.id,s.nativeId),std::logic_error);
     }
-    // 原生身份绑定和无标题目录刷新不能覆盖新建名称，有真实标题时才更新。
-    // Args: 无。Returns: 验证原生身份和标题的独立持久化。Raises: 文件或断言错误。
-    TEST_METHOD(CodexChatModeAndMemoryReceiptSurviveReload)
+    // 向后兼容：旧版持久化文件中残留的 surface=codexChat 与 memoryReceipt 字段应平滑忽略并加载为普通会话。
+    TEST_METHOD(LegacyCodexChatFieldsLoadAsTerminalSession)
     {
         using namespace agent_dock;
         GUID guid{};
@@ -92,19 +91,39 @@ class DockStoreTests
         const auto workspace = store.AddWorkspace(root.wstring(), L"项目");
         const auto client = store.AddClient({ {}, workspace.id, L"codex", {}, AgentKind::Codex });
         store.AddSession({ {}, workspace.id, client.id, L"终端", L"terminal-id", SessionState::Exited, false });
-        Session chat{ {}, workspace.id, client.id, L"对话", L"chat-id", SessionState::Exited, false };
-        chat.surface = SessionSurface::CodexChat;
-        const auto created = store.AddSession(chat);
-        const auto receipt = std::string(64, 'a');
-        VERIFY_THROWS(store.RecordChatMemory(created.id, L"other-id", receipt), std::invalid_argument);
-        store.RecordChatMemory(created.id, L"chat-id", receipt);
         store.Save();
-        const DockStore restored{ state };
+        // 往持久化 JSON 中注入旧版 codexChat 与 memoryReceipt 字段模拟历史文件升级。
+        {
+            std::ifstream input{ state, std::ios::binary };
+            Json::Value rootJson;
+            Json::CharReaderBuilder reader;
+            std::string errs;
+            VERIFY_IS_TRUE(Json::parseFromStream(reader, input, &rootJson, &errs));
+            rootJson["sessions"][0]["surface"] = "codexChat";
+            rootJson["sessions"][0]["memoryReceipt"] = std::string(64, 'a');
+            std::ofstream output{ state, std::ios::binary | std::ios::trunc };
+            Json::StreamWriterBuilder writer;
+            writer["indentation"] = "";
+            output << Json::writeString(writer, rootJson);
+        }
+        DockStore restored{ state };
         const auto sessions = restored.Sessions(workspace.id);
-        VERIFY_IS_TRUE(sessions.at(0).surface == SessionSurface::Terminal);
-        VERIFY_IS_TRUE(sessions.at(0).memoryReceipt.empty());
-        VERIFY_IS_TRUE(sessions.at(1).surface == SessionSurface::CodexChat);
-        VERIFY_IS_TRUE(sessions.at(1).memoryReceipt == receipt);
+        VERIFY_ARE_EQUAL(size_t{ 1 }, sessions.size());
+        VERIFY_ARE_EQUAL(std::wstring{ L"终端" }, sessions.at(0).name);
+        VERIFY_ARE_EQUAL(std::wstring{ L"terminal-id" }, sessions.at(0).nativeId);
+        restored.Save();
+        std::ifstream verifyInput{ state, std::ios::binary };
+        std::string savedText{ std::istreambuf_iterator<char>(verifyInput), {} };
+        VERIFY_IS_TRUE(savedText.find("codexChat") == std::string::npos);
+        VERIFY_IS_TRUE(savedText.find("memoryReceipt") == std::string::npos);
+    }
+    TEST_METHOD(RenameCommandSanitizesControlCharsAndWhitespace)
+    {
+        using namespace agent_dock;
+        VERIFY_ARE_EQUAL(std::wstring{ L"修复测试" }, SanitizeDockRenameTitle(L"  修复测试\r\n\t "));
+        VERIFY_ARE_EQUAL(std::wstring{ L"/rename 修复测试\r" }, BuildDockRenameCommand(L" 修复\r\n测试 "));
+        VERIFY_IS_TRUE(BuildDockRenameCommand(L" \t\r\n\u3000").empty());
+        VERIFY_ARE_EQUAL(std::wstring{ L"/rename abc\r" }, BuildDockRenameCommand(L"\x01" L"abc\x7f"));
     }
     TEST_METHOD(NativeIdentityPreservesNewSessionNameUntilTitleExists)
     {

@@ -71,10 +71,15 @@ function normalizePreview(preview) {
  * Raises: Cancelled、Timeout、LinkedMetadata、ReadOnlyMetadataUnavailable、UnsupportedMetadataSchema、MetadataLimit、InvalidCursor、SourceRevisionMismatch。
  */
 export async function listSessions(request, runtime = {}) {
-  const deadline = performance.now() + 5000;
+  const deadline = performance.now() + 15000;
+  let stage = 'realpath';
   const check = () => {
     if ((runtime.signal ?? request.signal)?.aborted) throw fail('Cancelled');
-    if (performance.now() > deadline) throw fail('Timeout');
+    if (performance.now() > deadline) {
+      const err = fail('Timeout');
+      err.stage = stage;
+      throw err;
+    }
   };
   check();
   const env = runtime.env ?? process.env;

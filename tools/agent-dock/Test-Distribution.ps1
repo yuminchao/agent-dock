@@ -138,18 +138,6 @@ $rejected=$false
 try { & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null } catch { $rejected=$true }
 Assert $rejected '最终发行脚本篡改没有被拒绝'
 [IO.File]::WriteAllBytes($outputDriver,$savedDriver)
-foreach ($scriptName in 'codex-chat-driver.mjs','clients/codex-chat.mjs','clients/codex-app-server.mjs') {
-    $chatScript = Join-Path $out "cli-runtime/$scriptName"
-    $original = [IO.File]::ReadAllBytes($chatScript)
-    Remove-Item -LiteralPath $chatScript
-    try {
-        $rejected = $false
-        try { & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null } catch { $rejected = $_.Exception.Message -like '*RuntimeScriptMissing*' }
-        Assert $rejected "发行校验接受了缺失的 Codex Chat 脚本 $scriptName"
-    } finally {
-        [IO.File]::WriteAllBytes($chatScript, $original)
-    }
-}
 Reject @{SkipBuild=$true;RuntimeDirectory=$runtime;OutputDirectory=$out}
 Assert (Test-Path (Join-Path $out 'WindowsTerminal.exe')) '拒绝覆盖时破坏已有文件'
 foreach ($markup in @('Microsoft.Terminal.Control/TermControl.xaml','Microsoft.Terminal.Settings.Editor/Actions.xaml','Microsoft.Terminal.UI.Markdown/CodeBlock.xaml')) {

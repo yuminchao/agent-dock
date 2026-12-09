@@ -237,16 +237,65 @@ namespace agent_dock
                     if (!_closed) { _organizerHost = host; _openingChannel = opening.channel; openingPublished = true; }
                 }
                 if (!openingPublished && opening.channel) host->Release(opening.channel);
-                if (openingPublished) _openingRead = [host, channel = opening.channel, workspace] {
+                if (openingPublished) _openingRead = [this, host, workspace] {
                     diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "opening_requested", winrt::to_hstring("workspace=" + workspace));
                     Json::Value request;
                     request["id"] = "source-opening"; request["method"] = "memory.opening"; request["params"] = Json::Value{Json::objectValue};
-                    const auto result = host->Call(channel, request, 1500);
+                    std::shared_ptr<MemoryChannel> currentChannel;
+                    {
+                        std::lock_guard lock{_gate};
+                        if (_closed) return Json::Value{};
+                        currentChannel = _openingChannel;
+                    }
+                    auto result = host->Call(currentChannel, request, 1500);
+                    auto extractError = [](const auto& callResult) -> std::string {
+                        if (callResult.response.isMember("error") && callResult.response["error"].isMember("code") &&
+                            callResult.response["error"]["code"].isString())
+                            return callResult.response["error"]["code"].asString();
+                        return "none";
+                    };
+                    std::string rpcError = extractError(result);
+                    // 通道因记忆开关切换或服务重建失效时，单次重新绑定后重试，避免单个会话永久丢失开场记忆。
+                    if (!result.ok() || rpcError == "Disabled" || rpcError == "Unauthorized" || rpcError == "InvalidChannel")
+                    {
+                        const auto rebound = host->Bind(workspace, MemoryActor::Agent);
+                        if (rebound.result.ok() && rebound.channel)
+                        {
+                            std::shared_ptr<MemoryChannel> staleChannel;
+                            bool swapped{};
+                            {
+                                std::lock_guard lock{_gate};
+                                if (!_closed)
+                                {
+                                    staleChannel = std::move(_openingChannel);
+                                    _openingChannel = rebound.channel;
+                                    currentChannel = rebound.channel;
+                                    swapped = true;
+                                }
+                            }
+                            if (swapped)
+                            {
+                                if (staleChannel) host->Release(staleChannel);
+                                result = host->Call(currentChannel, request, 1500);
+                                rpcError = extractError(result);
+                                diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "opening_rebound",
+                                    winrt::to_hstring("workspace=" + workspace + " transport_ok=" + (result.ok() ? "1" : "0") + " rpc_error=" + rpcError));
+                            }
+                            else
+                            {
+                                host->Release(rebound.channel);
+                            }
+                        }
+                    }
                     auto opening = result.ok() && result.response.isMember("result") ? result.response["result"] : Json::Value{};
                     const auto available = opening.isObject() && opening["contract"]["version"].isString();
                     diagnostics::Log(available ? diagnostics::Level::Debug : diagnostics::Level::Warn, "memory-adapter",
                         available ? "opening_available" : "opening_unavailable",
-                        winrt::to_hstring("workspace=" + workspace + (available ? " contract=" + opening["contract"]["version"].asString() : "")));
+                        winrt::to_hstring("workspace=" + workspace +
+                            (available ? " contract=" + opening["contract"]["version"].asString() :
+                                         " transport_ok=" + std::string{result.ok() ? "1" : "0"} +
+                                         " rpc_error=" + rpcError +
+                                         " has_result=" + (result.response.isMember("result") ? "1" : "0"))));
                     return opening;
                 };
                 _capture->RestoreKnownResume();

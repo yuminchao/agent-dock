@@ -533,8 +533,6 @@
     <ClInclude Include="DockProcessRunner.h" />
     <ClInclude Include="DockMemoryHost.h" />
     <ClInclude Include="DockAgentBroker.h" />
-    <ClInclude Include="DockCodexChatMemory.h" />
-    <ClInclude Include="DockCodexChatHost.h" />
     <ClInclude Include="DockAgentLaunch.h" />
     <ClInclude Include="DockServiceHosts.h" />
     <ClCompile Include="DockAgentBroker.cpp" />

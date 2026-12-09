@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 <#
 .SYNOPSIS
 核验并复制固定 Windows x64 Node 和完整许可，不执行全局安装。
@@ -50,7 +50,6 @@ if(!$VerifyOnly){
         if($actual.$field -cne $lock.$field){throw 'RuntimeManifestMismatch'}
     }
     foreach($file in 'driver.mjs','protocol.mjs','protocol-v1.schema.json','common/process.mjs','common/strict-json.mjs',
-        'codex-chat-driver.mjs','clients/codex-chat.mjs','clients/codex-app-server.mjs',
         'clients/antigravity.mjs','clients/antigravity-config.mjs','clients/antigravity-bridge.mjs'){
         $packaged=Join-Path $OutputDirectory "cli-runtime/$file"
         if(!(Test-Path -LiteralPath $packaged -PathType Leaf)){throw "RuntimeScriptMissing: $file"}

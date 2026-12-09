@@ -1,4 +1,5 @@
 #pragma once
+#include <AgentDockLog.h>
 #include "DockAdapters/DockAdapterRegistry.h"
 #include "DockHistoryRuntime.h"
 #include "DockSourceMetadata.h"
@@ -187,17 +188,29 @@ namespace agent_dock
                 const bool discovery = event["request"] == "discovery";
                 if(event["source_version"]!="0.157.1"||(!opening&&!discovery)||!event["native_event"].isObject())return fail("ReadonlyDiscoveryOnly");
                 const auto& input=event["native_event"];
+                const auto logMismatch = [&](const char* reason, bool hasPath) {
+                    const auto hookName = input["hook_event_name"].isString() ? input["hook_event_name"].asString() : "";
+                    const auto sourceVal = input["source"].isString() ? input["source"].asString() : "";
+                    diagnostics::Log(diagnostics::Level::Warn, "source-adapter", "binding-mismatch",
+                        winrt::to_hstring("kind=codex reason=" + std::string{reason} +
+                            " hook_event=" + hookName + " source=" + sourceVal +
+                            " prebound=" + (_preboundNative ? "1" : "0") +
+                            " has_bound_native=" + (!_binding.nativeSessionId.empty() ? "1" : "0") +
+                            " has_bound_transcript=" + (!_boundTranscript.empty() ? "1" : "0") +
+                            " has_path=" + (hasPath ? "1" : "0")));
+                    return fail("NativeBindingMismatch");
+                };
                 if(input["hook_event_name"]!=(opening?"SessionStart":"Stop")||!input["session_id"].isString()||input["session_id"].asString().empty()||!input["cwd"].isString()||
-                    !CodexProjectPathMatches(winrt::to_hstring(input["cwd"].asString()).c_str(),_cwd))return fail("NativeBindingMismatch");
+                    !CodexProjectPathMatches(winrt::to_hstring(input["cwd"].asString()).c_str(),_cwd))return logMismatch("event_or_cwd", input["transcript_path"].isString());
                 const auto native=input["session_id"].asString();
-                if(!_binding.nativeSessionId.empty()&&_binding.nativeSessionId!=native)return fail("NativeBindingMismatch");
+                if(!_binding.nativeSessionId.empty()&&_binding.nativeSessionId!=native)return logMismatch("session_id", input["transcript_path"].isString());
                 if (opening && _boundTranscript.empty() && input["source"] != "startup" &&
-                    !(input["source"] == "resume" && _preboundNative)) return fail("NativeBindingMismatch");
+                    !(input["source"] == "resume" && _preboundNative)) return logMismatch("source", input["transcript_path"].isString());
                 if (discovery && !_boundTranscript.empty()) return response;
                 const auto path = input["transcript_path"].isString() ?
                     std::filesystem::path{winrt::to_hstring(input["transcript_path"].asString()).c_str()} : std::filesystem::path{};
                 if (discovery && path.empty()) return fail("SourceMetadataUnavailable");
-                if(!_boundTranscript.empty()&&_boundTranscript!=path)return fail("NativeBindingMismatch");
+                if(!_boundTranscript.empty()&&!path.empty()&&_boundTranscript!=path)return logMismatch("transcript_path", true);
                 if(_boundTranscript.empty() && !path.empty())try{
                     DockNativeTranscript::FirstRecord(path,[&](const Json::Value& header){
                         const bool resume=(discovery||input["source"]=="resume")&&_preboundNative;

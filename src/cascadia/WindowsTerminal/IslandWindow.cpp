@@ -1494,11 +1494,17 @@ void IslandWindow::_globalActivateWindow(const uint32_t dropdownDuration,
         {
             const auto windowThreadProcessId = GetWindowThreadProcessId(oldForegroundWindow, nullptr);
             const auto currentThreadId = GetCurrentThreadId();
-
-            LOG_IF_WIN32_BOOL_FALSE(AttachThreadInput(windowThreadProcessId, currentThreadId, true));
+            const bool shouldAttach = windowThreadProcessId != 0 && windowThreadProcessId != currentThreadId;
+            if (shouldAttach)
+            {
+                LOG_IF_WIN32_BOOL_FALSE(AttachThreadInput(windowThreadProcessId, currentThreadId, true));
+            }
             // Just in case, add the thread detach as a scope_exit, to make _sure_ we do it.
-            auto detachThread = wil::scope_exit([windowThreadProcessId, currentThreadId]() {
-                LOG_IF_WIN32_BOOL_FALSE(AttachThreadInput(windowThreadProcessId, currentThreadId, false));
+            auto detachThread = wil::scope_exit([shouldAttach, windowThreadProcessId, currentThreadId]() {
+                if (shouldAttach)
+                {
+                    LOG_IF_WIN32_BOOL_FALSE(AttachThreadInput(windowThreadProcessId, currentThreadId, false));
+                }
             });
             LOG_IF_WIN32_BOOL_FALSE(BringWindowToTop(_window.get()));
             ShowWindow(_window.get(), SW_SHOW);

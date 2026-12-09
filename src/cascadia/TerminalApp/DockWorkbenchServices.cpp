@@ -86,8 +86,10 @@ namespace agent_dock
         winrt::Windows::System::Threading::ThreadPoolTimer catalogTimer{ nullptr };
         winrt::Windows::System::Threading::ThreadPoolTimer activeSessionsTimer{ nullptr };
         ActiveSessionSnapshotGuard activeSessionsGuard;
+        std::atomic_bool shuttingDown{ false };
         ~State()
         {
+            shuttingDown.store(true);
             try
             {
                 if (catalogTimer) catalogTimer.Cancel();
@@ -241,15 +243,15 @@ namespace agent_dock
                     try
                     {
                         s->catalogTimer = winrt::Windows::System::Threading::ThreadPoolTimer::CreatePeriodicTimer([weak](const auto&) {
-                            if (const auto state = weak.lock())
+                            if (const auto state = weak.lock(); state && !state->shuttingDown.load())
                             {
                                 state->post([weak] {
-                                    if (const auto state = weak.lock())
+                                    if (const auto state = weak.lock(); state && !state->shuttingDown.load())
                                     {
                                         const auto window = state->CurrentWindow();
                                         if (window) state->controller->RefreshSelectedCatalog(window, [weak, window] {
                                             const auto state = weak.lock();
-                                            return state && state->CurrentWindow() == window;
+                                            return state && !state->shuttingDown.load() && state->CurrentWindow() == window;
                                         });
                                     }
                                 });
@@ -481,29 +483,6 @@ namespace agent_dock
     }
     void DockWorkbenchServices::Activate(SessionKey key,uint64_t window,std::wstring operation,std::function<void(OperationResult)> done)
     {Submit({SessionAction::Activate,{std::move(operation),std::move(key),window}},std::move(done));}
-    void DockWorkbenchServices::ReserveCodexChat(SessionKey key, std::function<void(std::optional<CodexChatRegistration>)> done)
-    {
-        auto state = _state;
-        state->post([state, key = std::move(key), done = std::move(done)]() mutable {
-            if (state->controller) state->controller->ReserveCodexChat(std::move(key), std::move(done));
-            else done(std::nullopt);
-        });
-    }
-    void DockWorkbenchServices::SaveCodexChat(CodexChatRegistration registration, std::wstring nativeId, std::string receipt, std::function<void(bool)> done)
-    {
-        auto state = _state;
-        state->post([state, registration = std::move(registration), nativeId = std::move(nativeId), receipt = std::move(receipt), done = std::move(done)]() mutable {
-            if (state->controller) state->controller->SaveCodexChat(std::move(registration), std::move(nativeId), std::move(receipt), std::move(done));
-            else if (done) done(false);
-        });
-    }
-    void DockWorkbenchServices::FinishCodexChat(CodexChatRegistration registration, bool failed)
-    {
-        auto state = _state;
-        state->post([state, registration = std::move(registration), failed]() mutable {
-            if (state->controller) state->controller->FinishCodexChat(std::move(registration), failed);
-        });
-    }
     void DockWorkbenchServices::CreateSession(SessionKey key,uint64_t window,std::wstring operation,std::function<void(OperationResult)> done)
     {Submit({SessionAction::Create,{std::move(operation),std::move(key),window}},std::move(done));}
     void DockWorkbenchServices::SelectWorkspaceView(uint64_t window,std::wstring workspace)

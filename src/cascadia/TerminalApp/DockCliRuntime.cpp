@@ -132,8 +132,15 @@ namespace agent_dock
             if (process.input.size() > 1048576)
                 throw Failure(L"InputLimitExceeded");
             const auto reply = adapter(process, cancel);
+            std::wstring exitHex;
+            if (reply.exitCode >= 0x80000000u)
+            {
+                wchar_t hexBuf[24]{};
+                swprintf_s(hexBuf, L" exit_hex=0x%08x", reply.exitCode);
+                exitHex = hexBuf;
+            }
             diagnostics::Log((reply.error || reply.exitCode || !reply.started) ? diagnostics::Level::Error : (reply.timedOut || reply.cancelled || reply.truncated) ? diagnostics::Level::Warn : diagnostics::Level::Debug,
-                "cli", "process-complete", logContext + L" duration_ms=" + std::to_wstring(GetTickCount64() - started) + L" started=" + std::to_wstring(reply.started) + L" exit=" + std::to_wstring(reply.exitCode) + L" win32=" + std::to_wstring(reply.error) + L" timeout=" + std::to_wstring(reply.timedOut) + L" cancelled=" + std::to_wstring(reply.cancelled) + L" truncated=" + std::to_wstring(reply.truncated) + L" response_bytes=" + std::to_wstring(reply.standardOutput.size()));
+                "cli", "process-complete", logContext + L" duration_ms=" + std::to_wstring(GetTickCount64() - started) + L" started=" + std::to_wstring(reply.started) + L" exit=" + std::to_wstring(reply.exitCode) + exitHex + L" win32=" + std::to_wstring(reply.error) + L" timeout=" + std::to_wstring(reply.timedOut) + L" cancelled=" + std::to_wstring(reply.cancelled) + L" truncated=" + std::to_wstring(reply.truncated) + L" response_bytes=" + std::to_wstring(reply.standardOutput.size()));
             const auto operation = request["operation"].asString();
             const bool completedPrepare = (operation == "prepare-new" || operation == "prepare-resume") &&
                                           reply.started && !reply.timedOut && !reply.truncated && !reply.error && !reply.exitCode && !reply.standardOutput.empty();

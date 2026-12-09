@@ -22,6 +22,16 @@ export function createClientHandler(adapter, runtime = {}) {
       return { ...envelope, ok: false, error: { code: 'UnsupportedCapability', stage: request.operation, message: 'UnsupportedCapability', retryable: false } };
     const known = ['InvalidConfig', 'UnsupportedMetadataSchema', 'ReadOnlyMetadataUnavailable', 'MetadataMissing', 'LinkedMetadata', 'MetadataLimit', 'ReadFailed', 'ClientNotFound', 'UnsupportedClientEntry', 'UnsupportedVersion', 'UnsupportedCapability', 'ProbeFailed', 'Timeout', 'MissingHostIntegration', 'InvalidNativeSessionId', 'InvalidProjectPath', 'RuntimeResourceMissing', 'OwnedResourceInvalid', 'SourceRevisionMismatch', 'InvalidCursor', 'Cancelled', 'OutputLimitExceeded'];
     const code = known.includes(error.code) || ['InvalidSessionTitle', 'SessionRenameFailed', 'NativeSessionNotFound'].includes(error.code) ? error.code : 'AdapterFailed';
+    if (code === 'AdapterFailed') {
+      logger.warn('catalog_issue', {
+        operation: request.operation,
+        clientKind: request.client?.kind,
+        requestId: request.requestId,
+        code,
+        cause: typeof error?.code === 'string' ? error.code : undefined,
+        syscall: typeof error?.syscall === 'string' ? error.syscall : undefined,
+      });
+    }
     return { ...envelope, ok: false, error: { code, stage: request.operation.startsWith('prepare') ? 'prepare' : request.operation, message: code, retryable: false } };
   }
 };

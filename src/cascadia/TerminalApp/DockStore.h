@@ -70,8 +70,6 @@ namespace agent_dock
         // 将正式 source 身份一次绑定到固定应用会话；拒绝跨项目、客户端或重新绑定。
         // Args: id/workspaceId/clientId: 原绑定；nativeId: 正式来源 ID。 Returns: 无。 Raises: invalid_argument 身份不符。
         void BindNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
-        // 保存 Codex 已接收的记忆指纹。Args: id/nativeId 为应用会话和原生线程身份；receipt 为指纹。Returns: 无。Raises: 身份或指纹无效。
-        void RecordChatMemory(const std::wstring& id, const std::wstring& nativeId, const std::string& receipt);
         // 原子合并同来源非活动历史，保留原创建身份。Args: 参数为精确绑定。Returns: 被合并 ID。Raises: 身份错误或活动冲突，失败不修改。
         std::vector<std::wstring> MergeNativeSession(const std::wstring& id, const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& nativeId);
         // 更新会话状态，归档会话不可恢复活动状态。

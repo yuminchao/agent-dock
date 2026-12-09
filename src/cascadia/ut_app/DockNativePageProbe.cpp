@@ -514,52 +514,6 @@ namespace TerminalAppLocalTests
             }
             if (chat)
             {
-                const auto menu = page->_DockAgentMenu(project.id, client.id);
-                if (menu.Items().Size() == 0 ||
-                    menu.Items().GetAt(0).as<Controls::MenuFlyoutItem>().Text() != L"新建 Codex 对话") return 240;
-                auto empty = make_self<CodexChatProbeDialog>();
-                empty->closeEmpty = true;
-                page->_dialogPresenter = make_weak(empty.as<winrt::TerminalApp::IDialogPresenter>());
-                page->_DockShowCodexChat({ project.id, client.id, {} });
-                for (int i = 0; i < 6 && !empty->completed; ++i) servicePump();
-                if (!empty->passed) return 244;
-                servicePump();
-                {
-                    agent_dock::DockStore afterClose{ (root / L"new-workbench/workbench.json").wstring() };
-                    const auto sessions = afterClose.Sessions(project.id);
-                    if (std::ranges::any_of(sessions, [](const auto& entry) {
-                        return entry.surface == agent_dock::SessionSurface::CodexChat;
-                    })) return 245;
-                }
-                auto first = make_self<CodexChatProbeDialog>();
-                first->closeDuringTurn = true;
-                page->_dialogPresenter = make_weak(first.as<winrt::TerminalApp::IDialogPresenter>());
-                page->_DockShowCodexChat({ project.id, client.id, {} });
-                for (int i = 0; i < 6 && !first->completed; ++i) servicePump();
-                if (!first->passed) return 241;
-                agent_dock::DockStore stored{ (root / L"new-workbench/workbench.json").wstring() };
-                const auto sessions = stored.Sessions(project.id);
-                const auto session = std::find_if(sessions.begin(), sessions.end(), [](const auto& entry) {
-                    return entry.surface == agent_dock::SessionSurface::CodexChat;
-                });
-                if (session == sessions.end() || session->nativeId != L"fixture-chat") return 242;
-                servicePump();
-                auto restored = make_self<CodexChatProbeDialog>();
-                restored->restore = true;
-                page->_dialogPresenter = make_weak(restored.as<winrt::TerminalApp::IDialogPresenter>());
-                page->_DockActivate({ project.id, client.id, session->id });
-                for (int i = 0; i < 6 && !restored->completed; ++i) servicePump();
-                if (!restored->passed) return 243;
-                servicePump();
-                auto disconnected = make_self<CodexChatProbeDialog>();
-                disconnected->disconnectDuringSend = true;
-                page->_dialogPresenter = make_weak(disconnected.as<winrt::TerminalApp::IDialogPresenter>());
-                page->_DockShowCodexChat({ project.id, client.id, {} });
-                for (int i = 0; i < 6 && !disconnected->completed; ++i) servicePump();
-                if (!disconnected->passed) return 246;
-                servicePump();
-                std::printf("CodexChatUnknownDelivery=PASS\n");
-                std::printf("CodexChatPageSendStreamAndRestore=PASS\n");
                 island.Content(nullptr);
                 DestroyWindow(hwnd);
                 return 0;
