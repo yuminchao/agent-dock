@@ -381,8 +381,10 @@ namespace winrt::TerminalApp::implementation
         Windows::UI::Xaml::Controls::MenuFlyout _DockAgentMenu(std::wstring workspaceId, std::wstring clientId);
         // 打开固定项目和 Agent 的详情。Args: workspaceId/clientId 为菜单捕获的身份。Returns: 异步完成。
         safe_void_coroutine _DockShowAgentDetails(std::wstring workspaceId, std::wstring clientId);
-        // 选择配置并为当前项目打开原生终端。Returns: 异步完成，取消无变更。
-        safe_void_coroutine _DockNewTerminal();
+        // 打开内嵌交互终端将对应 Agent CLI 更新到最新版本。Args: workspaceId/clientId 为菜单捕获的身份。Returns: 异步完成。
+        safe_void_coroutine _DockUpgradeAgent(std::wstring workspaceId, std::wstring clientId);
+        // 按默认终端配置直接为当前项目打开原生终端。Returns: 无；错误显示在侧栏。
+        void _DockNewTerminal();
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
         void _DockInitializeSsh();
         // 从已保存的名称中选择连接。Returns: 异步完成。
@@ -417,6 +419,7 @@ namespace winrt::TerminalApp::implementation
         // 打开本地聊天历史。Args: 无。 Returns: 异步完成。 Raises: 错误显示于侧栏。
         safe_void_coroutine _DockShowSettings();
         bool _dockSettingsOpen{};
+        bool _dockRenameOpen{};
         safe_void_coroutine _DockShowMemory();
         safe_void_coroutine _DockShowHistory();
         // 定位本窗口运行会话。Args: workspace: 项目；session: 会话。 Returns: 是否找到。 Raises: 无。

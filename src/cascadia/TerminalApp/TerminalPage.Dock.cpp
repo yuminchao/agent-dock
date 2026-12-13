@@ -1134,7 +1134,7 @@ namespace winrt::TerminalApp::implementation
         {
             const auto presenter = _dialogPresenter.get();
             const auto initial = _DockSnapshot();
-            if (!presenter || !initial) co_return;
+            if (!initial || (remove && !presenter)) co_return;
             std::wstring name;
             std::wstring agentId;
             agent_dock::AgentKind agentKind{ agent_dock::AgentKind::Codex };
@@ -1170,39 +1170,146 @@ namespace winrt::TerminalApp::implementation
             if (!found) co_return;
             using namespace Windows::UI::Xaml;
             using namespace Windows::UI::Xaml::Controls;
-            TextBox nameBox;
-            nameBox.Text(name);
-            nameBox.IsTabStop(true);
-            nameBox.IsReadOnly(false);
-            nameBox.AcceptsReturn(false);
-            if (!sessionId.empty()) nameBox.MaxLength(512);
-            ContentDialog dialog;
-            dialog.Title(box_value(remove ? L"确认移除登记" : sessionId.empty() ? L"重命名" : L"重命名会话"));
-            if (remove) dialog.Content(box_value(sessionId.empty() ? L"移除项目登记和下属会话列表，磁盘、记忆与聊天历史保留。运行中的会话不会自动结束。" : L"归档后隐藏会话列表项，保留聊天历史。"));
-            else dialog.Content(nameBox);
-            dialog.PrimaryButtonText(remove ? L"确认" : L"保存");
-            dialog.CloseButtonText(L"取消");
-            if (!remove)
+            std::wstring editedName;
+            if (remove)
             {
-                dialog.IsPrimaryButtonEnabled(!agent_dock::SanitizeDockRenameTitle(name).empty());
-                nameBox.TextChanged([dialog = make_weak(dialog)](const auto& sender, auto&&) {
-                    if (const auto target = dialog.get())
-                        target.IsPrimaryButtonEnabled(!agent_dock::SanitizeDockRenameTitle(std::wstring_view{ sender.template as<TextBox>().Text() }).empty());
+                ContentDialog dialog;
+                dialog.Title(box_value(L"确认移除登记"));
+                dialog.Content(box_value(sessionId.empty() ? L"移除项目登记和下属会话列表，磁盘、记忆与聊天历史保留。运行中的会话不会自动结束。" : L"归档后隐藏会话列表项，保留聊天历史。"));
+                dialog.PrimaryButtonText(L"确认");
+                dialog.CloseButtonText(L"取消");
+                if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
+            }
+            else
+            {
+                const auto rootGrid = Content().try_as<Controls::Grid>();
+                if (!rootGrid || _dockRenameOpen) co_return;
+                _dockRenameOpen = true;
+                const auto dispatcher = Dispatcher();
+
+                // 使用主视觉树内的模态遮罩卡片承载重命名输入框，避开 Win11 XAML Islands 下 ContentDialog 丢失 WM_CHAR 的平台缺陷。
+                const auto overlay = Markup::XamlReader::Load(LR"(
+                    <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                          Background="#80000000"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Stretch"
+                          AutomationProperties.AutomationId="DockRenameOverlay">
+                        <Border HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                MinWidth="360"
+                                MaxWidth="480"
+                                Padding="24,20,24,20"
+                                CornerRadius="8"
+                                BorderThickness="1"
+                                Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+                                BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}">
+                            <StackPanel Spacing="16">
+                                <TextBlock x:Name="RenameTitle" FontSize="18" FontWeight="SemiBold" />
+                                <TextBox x:Name="RenameInput"
+                                         IsTabStop="True"
+                                         IsReadOnly="False"
+                                         AcceptsReturn="False"
+                                         AutomationProperties.AutomationId="DockRenameTextBox" />
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button x:Name="RenameSaveButton"
+                                            Grid.Column="0"
+                                            Content="保存"
+                                            HorizontalAlignment="Stretch"
+                                            Style="{ThemeResource AccentButtonStyle}"
+                                            AutomationProperties.AutomationId="DockRenameSaveButton" />
+                                    <Button x:Name="RenameCancelButton"
+                                            Grid.Column="1"
+                                            Content="取消"
+                                            HorizontalAlignment="Stretch"
+                                            AutomationProperties.AutomationId="DockRenameCancelButton" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                    </Grid>)").as<Controls::Grid>();
+                Controls::Grid::SetColumnSpan(overlay, (std::max)(1, static_cast<int32_t>(rootGrid.ColumnDefinitions().Size())));
+
+                const auto titleBlock = overlay.FindName(L"RenameTitle").as<TextBlock>();
+                const auto nameBox = overlay.FindName(L"RenameInput").as<TextBox>();
+                const auto saveButton = overlay.FindName(L"RenameSaveButton").as<Button>();
+                const auto cancelButton = overlay.FindName(L"RenameCancelButton").as<Button>();
+
+                titleBlock.Text(sessionId.empty() ? L"重命名" : L"重命名会话");
+                nameBox.Text(name);
+                if (!sessionId.empty()) nameBox.MaxLength(512);
+                saveButton.IsEnabled(!agent_dock::SanitizeDockRenameTitle(name).empty());
+                nameBox.TextChanged([save = make_weak(saveButton)](const auto& sender, auto&&) {
+                    if (const auto target = save.get())
+                        target.IsEnabled(!agent_dock::SanitizeDockRenameTitle(std::wstring_view{ sender.template as<TextBox>().Text() }).empty());
                 });
-                dialog.Opened([box = make_weak(nameBox)](auto&&, auto&&) {
+
+                struct RenameWait
+                {
+                    wil::unique_handle done{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+                    std::atomic_bool completed{};
+                    bool confirmed{};
+                };
+                const auto wait = std::make_shared<RenameWait>();
+                THROW_LAST_ERROR_IF(!wait->done);
+                const auto finish = [wait](bool confirmed) {
+                    if (!wait->completed.exchange(true))
+                    {
+                        wait->confirmed = confirmed;
+                        SetEvent(wait->done.get());
+                    }
+                };
+                saveButton.Click([finish](auto&&, auto&&) { finish(true); });
+                cancelButton.Click([finish](auto&&, auto&&) { finish(false); });
+                overlay.Tapped([](auto&&, const Input::TappedRoutedEventArgs& args) { args.Handled(true); });
+                overlay.KeyDown([finish](auto&&, const Input::KeyRoutedEventArgs& args) {
+                    if (args.Key() == Windows::System::VirtualKey::Escape)
+                    {
+                        args.Handled(true);
+                        finish(false);
+                    }
+                });
+                nameBox.KeyDown([finish, save = make_weak(saveButton)](auto&&, const Input::KeyRoutedEventArgs& args) {
+                    if (args.Key() == Windows::System::VirtualKey::Enter)
+                    {
+                        if (const auto target = save.get(); target && target.IsEnabled())
+                        {
+                            args.Handled(true);
+                            finish(true);
+                        }
+                    }
+                    else if (args.Key() == Windows::System::VirtualKey::Escape)
+                    {
+                        args.Handled(true);
+                        finish(false);
+                    }
+                });
+                nameBox.Loaded([box = make_weak(nameBox)](auto&&, auto&&) {
                     if (const auto target = box.get())
                     {
                         target.Focus(FocusState::Programmatic);
                         target.SelectAll();
                     }
                 });
+
+                rootGrid.Children().Append(overlay);
+                const auto cleanupOverlay = wil::scope_exit([this, rootGrid, overlay] {
+                    _dockRenameOpen = false;
+                    uint32_t idx{};
+                    if (rootGrid.Children().IndexOf(overlay, idx))
+                    {
+                        rootGrid.Children().RemoveAt(idx);
+                    }
+                });
+
+                co_await winrt::resume_on_signal(wait->done.get());
+                co_await wil::resume_foreground(dispatcher);
+                if (!wait->confirmed) co_return;
+                editedName = agent_dock::SanitizeDockRenameTitle(std::wstring_view{ nameBox.Text() });
             }
-            if (!sessionId.empty() && !remove)
-            {
-                dialog.DefaultButton(ContentDialogButton::Primary);
-            }
-            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
-            const std::wstring editedName = agent_dock::SanitizeDockRenameTitle(std::wstring_view{ nameBox.Text() });
             if (!sessionId.empty())
             {
                 if (editedName.empty() || editedName == name) co_return;
@@ -1439,6 +1546,15 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get()) self->_DockShowAgentDetails(workspaceId, clientId);
         });
         menu.Items().Append(details);
+        Windows::UI::Xaml::Controls::MenuFlyoutItem upgrade;
+        upgrade.Text(L"更新最新版本");
+        upgrade.Icon(Windows::UI::Xaml::Controls::SymbolIcon{ Windows::UI::Xaml::Controls::Symbol::Download });
+        upgrade.IsEnabled(!_dockProbeRunning);
+        Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(upgrade, L"DockUpgradeAgent");
+        upgrade.Click([weak = get_weak(), workspaceId, clientId](auto&&, auto&&) {
+            if (const auto self = weak.get()) self->_DockUpgradeAgent(workspaceId, clientId);
+        });
+        menu.Items().Append(upgrade);
         Windows::UI::Xaml::Controls::MenuFlyoutItem remove;
         remove.Text(L"删除 Agent");
         remove.Icon(Windows::UI::Xaml::Controls::SymbolIcon{ Windows::UI::Xaml::Controls::Symbol::Delete });
@@ -1475,6 +1591,44 @@ namespace winrt::TerminalApp::implementation
         if (view) agent_dock::memory_ui::ProjectMemoryDetails::Close(std::move(view));
     }
 
+    // 复用对应 Agent 的 bootstrap-<id>.bat（upgrade 模式）在内嵌交互终端中升级 CLI 到最新版本。
+    // Args: workspaceId/clientId 为菜单捕获的稳定身份。Returns: 异步完成。Raises: 错误显示在侧栏。
+    safe_void_coroutine TerminalPage::_DockUpgradeAgent(std::wstring workspaceId, std::wstring clientId)
+    {
+        const auto lifetime = get_strong();
+        const auto dispatcher = Dispatcher();
+        if (_dockProbeRunning || !_dockWorkbench) co_return;
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            const auto workspace = std::ranges::find(_dockWorkbenchSnapshot.workspaces, workspaceId, &agent_dock::WorkspaceView::id);
+            if (workspace == _dockWorkbenchSnapshot.workspaces.end()) co_return;
+            const auto agent = std::ranges::find(workspace->agents, clientId, &agent_dock::AgentView::agentId);
+            if (agent == workspace->agents.end() || !agent_dock::IsDockAgentEnabled(agent->kind)) co_return;
+
+            GUID requestId{};
+            THROW_IF_FAILED(CoCreateGuid(&requestId));
+            const auto source = agent_dock::OperationContext{ winrt::to_hstring(requestId).c_str(), { workspaceId, clientId, {} }, WindowProperties().WindowId() };
+            _dockProbeRunning = true;
+            const auto clearProbe = wil::scope_exit([&] {
+                _dockProbeRunning = false;
+                _RefreshDock();
+            });
+            const auto upgradeView = std::make_shared<agent_dock::DockBootstrapView>(_dockWorkbench, source);
+            upgradeView->Begin(agent->kind, agent_dock::DockBootstrapView::Mode::Upgrade);
+            co_await presenter.ShowDialog(upgradeView->DialogControl());
+            upgradeView->Close();
+        }
+        catch (...)
+        {
+            if (!dispatcher.HasThreadAccess()) co_return;
+            _dockProbeRunning = false;
+            _RefreshDock();
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法启动 Agent 更新，请检查脚本与环境后重试");
+        }
+    }
+
     // 确认后事务删除 Agent 登记，并将已退出的缓冲保留为普通终端。
     // Args: workspaceId/clientId: 捕获的稳定身份。Returns: 异步完成。Raises: 错误显示在侧栏。
     safe_void_coroutine TerminalPage::_DockDeleteAgent(std::wstring workspaceId, std::wstring clientId)
@@ -1490,67 +1644,45 @@ namespace winrt::TerminalApp::implementation
             _DockSubmit({agent_dock::SessionAction::RemoveAgent, {{}, {workspaceId, clientId, {}}, 0}});
     }
 
-    // 为对话框打开时的项目选择配置并调用原生终端创建流程。
-    // Returns: 异步完成；取消无变更，错误在侧栏显示。
-    safe_void_coroutine TerminalPage::_DockNewTerminal()
+    // 按默认终端配置直接为当前项目调用原生终端创建流程，不弹出配置选择框。
+    // Returns: 无；错误显示在侧栏状态栏。
+    void TerminalPage::_DockNewTerminal()
     {
-        const auto lifetime = get_strong();
         try
         {
-            const auto presenter = _dialogPresenter.get();
-            if (!presenter) co_return;
-            const auto workspaceId = _dockActiveWorkspace;
-            std::wstring workspacePath;
-            for (const auto& workspace : _DockSnapshot()->Workspaces())
-                if (workspace.id == workspaceId) workspacePath = workspace.path;
-            using namespace Windows::UI::Xaml::Controls;
             const auto profiles = _settings.ActiveProfiles();
-            ComboBox profileBox;
-            profileBox.Header(box_value(L"终端配置"));
-            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(profileBox, L"DockTerminalProfile");
-            int32_t selected = 0;
+            if (profiles.Size() == 0)
+            {
+                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端配置不可用，请检查配置后重试");
+                return;
+            }
+            auto selectedProfileId = profiles.GetAt(0).Guid();
+            const auto defaultProfileId = _currentWindowSettings().DefaultProfile();
             for (uint32_t index = 0; index < profiles.Size(); ++index)
             {
                 const auto profile = profiles.GetAt(index);
-                profileBox.Items().Append(box_value(profile.Name()));
-                if (profile.Guid() == _currentWindowSettings().DefaultProfile()) selected = static_cast<int32_t>(index);
-            }
-            if (profiles.Size() == 0) co_return;
-            profileBox.SelectedIndex(selected);
-            ContentDialog dialog;
-            dialog.Title(box_value(L"新建终端"));
-            dialog.Content(profileBox);
-            dialog.PrimaryButtonText(L"打开终端");
-            dialog.CloseButtonText(L"取消");
-            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
-            bool found = workspaceId.empty();
-            for (const auto& workspace : _DockSnapshot()->Workspaces())
-            {
-                if (workspace.id == workspaceId)
+                if (profile.Guid() == defaultProfileId)
                 {
-                    found = true;
-                    workspacePath = workspace.path;
+                    selectedProfileId = profile.Guid();
                     break;
+                }
+            }
+            const auto workspaceId = _dockActiveWorkspace;
+            std::wstring workspacePath;
+            bool found = workspaceId.empty();
+            if (const auto snapshot = _DockSnapshot())
+            {
+                for (const auto& workspace : snapshot->Workspaces())
+                {
+                    if (workspace.id == workspaceId)
+                    {
+                        found = true;
+                        workspacePath = workspace.path;
+                        break;
+                    }
                 }
             }
             if (!found) throw hresult_error(E_FAIL);
-            const auto index = profileBox.SelectedIndex();
-            if (index < 0 || static_cast<uint32_t>(index) >= profiles.Size()) co_return;
-            const auto selectedProfileId = profiles.GetAt(index).Guid();
-            bool profileStillExists = false;
-            for (const auto& currentProfile : _settings.ActiveProfiles())
-            {
-                if (currentProfile.Guid() == selectedProfileId)
-                {
-                    profileStillExists = true;
-                    break;
-                }
-            }
-            if (!profileStillExists)
-            {
-                get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"所选终端配置已被移除，请重新选择");
-                co_return;
-            }
             Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
             args.Profile(winrt::to_hstring(selectedProfileId));
             // 将存储使用的 Win32 命名空间路径还原为 shell 可识别的启动目录。
@@ -1565,12 +1697,12 @@ namespace winrt::TerminalApp::implementation
             if (openResult == S_FALSE)
             {
                 get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端配置不可用，请检查配置后重试");
-                co_return;
+                return;
             }
             if (!created)
             {
                 get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"终端请求已交由原生流程处理（提权或其他窗口）");
-                co_return;
+                return;
             }
             _RefreshDock();
         }
@@ -2188,32 +2320,40 @@ namespace winrt::TerminalApp::implementation
             recent.Content(agent_dock::CreateDockFolderHeader(L"最近活跃会话", agent_dock::DockHeaderIcon::Chat));
             recent.IsExpanded(true);
             _dockSidebarPresenter.Stage(L"window/recent-active", recent);
-            using ActiveRow = std::pair<const agent_dock::SessionView*, const agent_dock::WorkspaceView*>;
+            struct ActiveRow
+            {
+                const agent_dock::SessionView* session{};
+                const agent_dock::WorkspaceView* workspace{};
+                agent_dock::AgentKind agentKind{ agent_dock::AgentKind::Codex };
+            };
             std::vector<ActiveRow> active;
             for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
                 for (const auto& agent : workspace.agents)
                     for (const auto& session : agent.sessions)
                         if (session.status.phase == agent_dock::InstancePhase::Running)
-                            active.emplace_back(&session, &workspace);
+                            active.push_back({ &session, &workspace, agent.kind });
             std::ranges::stable_sort(active, [](const ActiveRow& left, const ActiveRow& right) {
-                if (left.second->name != right.second->name)
-                    return left.second->name < right.second->name;
-                if (left.second->id != right.second->id)
-                    return left.second->id < right.second->id;
-                return left.first->openedOrder < right.first->openedOrder;
+                if (left.workspace->name != right.workspace->name)
+                    return left.workspace->name < right.workspace->name;
+                if (left.workspace->id != right.workspace->id)
+                    return left.workspace->id < right.workspace->id;
+                return left.session->openedOrder < right.session->openedOrder;
             });
-            for (const auto& [session, workspace] : active)
+            for (const auto& row : active)
             {
+                const auto* session = row.session;
+                const auto* workspace = row.workspace;
                 TreeViewNode child;
                 const auto title = hstring{ workspace->name + L" · " + session->name };
                 const auto label = _DockTabLabel(title, nullptr, L"", false).as<Windows::UI::Xaml::Controls::UserControl>();
                 auto display = *session;
                 display.name = title;
-                agent_dock::SetDockSessionHeader(label, display, _dockSidebarPresenter.IconHost,
+                agent_dock::SetDockSessionHeader(label, display, {},
                     [weak = get_weak(), key = session->key] {
                         if (const auto self = weak.get())
                             self->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
-                    });
+                    },
+                    agent_dock::CreateDockRecentSessionAgentIcon(row.agentKind));
                 const auto menu = _DockMetadataMenu(workspace->id, session->key.appSessionId);
                 label.ContextFlyout(menu);
                 label.ContextRequested([menu](auto&& sender, auto&& args) {

@@ -145,17 +145,19 @@ namespace agent_dock
     }
 
     // 替换生产导航标题的整个前导区域，并为活跃会话在右侧挂载悬停可见的快速关闭按钮。
-    // Args: header: 实际标题；session: 只读状态；host: 共享动画宿主；onClose: 可选关闭回调。Returns: 无。Raises: WinRT 错误。
-    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header, const SessionView& session, std::shared_ptr<DockIconHost> host = {}, std::function<void()> onClose = {})
+    // Args: header: 实际标题；session: 只读状态；host: 共享动画宿主；onClose: 可选关闭回调；leadingIcon: 可选自定义前导图标（非空时跳过状态图标与动画）。
+    // Returns: 无。Raises: WinRT 错误。
+    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header, const SessionView& session, std::shared_ptr<DockIconHost> host = {}, std::function<void()> onClose = {}, winrt::Windows::UI::Xaml::FrameworkElement leadingIcon = nullptr)
     {
         using namespace winrt::Windows::UI::Xaml;
         const auto grid = header.Content().as<Controls::Grid>();
         const auto left = grid.Children().GetAt(0).as<Controls::StackPanel>();
         left.Children().Clear();
-        auto icon = CreateDockSessionIcon(session, {}, std::move(host));
+        const auto icon = leadingIcon ? leadingIcon : CreateDockSessionIcon(session, {}, std::move(host)).as<FrameworkElement>();
         left.Children().Append(icon);
         header.BorderThickness({ 2, 0, 0, 0 });
-        Automation::AutomationProperties::SetName(header, session.name + L"，" + std::wstring{ Automation::AutomationProperties::GetName(icon) });
+        const std::wstring iconLabel{ Automation::AutomationProperties::GetName(icon) };
+        Automation::AutomationProperties::SetName(header, iconLabel.empty() ? session.name : (session.name + L"，" + iconLabel));
         Controls::ToolTipService::SetToolTip(header, Controls::ToolTipService::GetToolTip(icon));
         const bool showClose = onClose &&
             (session.status.phase == InstancePhase::Running ||

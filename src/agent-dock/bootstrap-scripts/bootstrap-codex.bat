@@ -3,6 +3,9 @@ chcp 65001 >nul
 setlocal EnableExtensions EnableDelayedExpansion
 
 set "RESULT_FILE=%~1"
+set "MODE=%~2"
+
+if /i "%MODE%"=="upgrade" goto do_upgrade
 
 echo ==================================================
 echo  Codex CLI 检测与安装引导
@@ -59,6 +62,40 @@ if errorlevel 1 (
 )
 echo.
 echo 安装完成，正在重新检测 Codex CLI...
+goto check_codex
+
+:do_upgrade
+echo ==================================================
+echo  Codex CLI 更新到最新版本
+echo ==================================================
+echo.
+set "CUR_EXE="
+for /f "delims=" %%I in ('where codex 2^>nul') do (
+    if not defined CUR_EXE set "CUR_EXE=%%~fI"
+)
+if defined CUR_EXE (
+    set "CUR_VER="
+    for /f "delims=" %%V in ('call "!CUR_EXE!" --version 2^>nul') do (
+        if not defined CUR_VER set "CUR_VER=%%V"
+    )
+    if defined CUR_VER echo 当前版本: !CUR_VER!
+)
+set "FOUND_NPM="
+for /f "delims=" %%N in ('where npm 2^>nul') do (
+    if not defined FOUND_NPM set "FOUND_NPM=%%~fN"
+)
+if not defined FOUND_NPM (
+    echo [错误] 未检测到 npm，请先安装 Node.js 与 npm 后重试。
+    exit /b 1
+)
+echo 正在执行: npm install -g @openai/codex@latest
+call "!FOUND_NPM!" install -g @openai/codex@latest
+if errorlevel 1 (
+    echo [失败] npm 更新返回非零退出码，请检查网络或权限后重试。
+    exit /b 1
+)
+echo.
+echo 更新完成，正在重新检测 Codex CLI 版本...
 goto check_codex
 
 :write_result

@@ -323,6 +323,25 @@ namespace agent_dock
         return Markup::XamlReader::Load(xaml).as<Controls::Viewbox>();
     }
 
+    // 创建用于「最近活跃会话」行头的 24x24 Agent 品牌图标槽（内置 16x16 居中品牌 SVG，不含状态文本与动画）。
+    // Args: kind 为 Agent 类型。Returns: 24x24 居中图标槽。Raises: XAML 解析或 WinRT 错误。
+    inline winrt::Windows::UI::Xaml::Controls::Grid CreateDockRecentSessionAgentIcon(AgentKind kind)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        using namespace winrt::Windows::UI::Xaml::Controls;
+        Grid slot;
+        slot.Width(24);
+        slot.Height(24);
+        const auto icon = CreateDockAgentHeaderIcon(kind);
+        icon.HorizontalAlignment(HorizontalAlignment::Center);
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        slot.Children().Append(icon);
+        const winrt::hstring label{ DockAgentName(kind) };
+        Automation::AutomationProperties::SetName(slot, label);
+        ToolTipService::SetToolTip(slot, winrt::box_value(label));
+        return slot;
+    }
+
     // 在现有列后追加右对齐的固定图标。Args: row: 项目行。Raises: XAML 或 WinRT 错误。
     inline void AppendDockWorkspacePin(const winrt::Windows::UI::Xaml::Controls::Grid& row)
     {

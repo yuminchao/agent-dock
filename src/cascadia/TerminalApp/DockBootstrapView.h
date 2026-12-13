@@ -11,6 +11,10 @@ namespace agent_dock
     // 交互式终端首次检测弹窗：按 DockAgentPolicy 注册表查找对应 .bat 并内嵌原生 TermControl 运行。
     class DockBootstrapView : public std::enable_shared_from_this<DockBootstrapView>
     {
+    public:
+        enum class Mode { Bootstrap, Upgrade };
+
+    private:
         using Dialog = winrt::Windows::UI::Xaml::Controls::ContentDialog;
         using Control = winrt::Microsoft::Terminal::Control::TermControl;
         Dialog _dialog;
@@ -20,6 +24,7 @@ namespace agent_dock
         std::shared_ptr<DockWorkbenchServices> _services;
         OperationContext _source;
         AgentKind _kind{ AgentKind::Codex };
+        Mode _mode{ Mode::Bootstrap };
         CancelToken _cancel;
         uint64_t _runGeneration{};
         bool _closed{}, _shuttingDown{}, _submitted{};
@@ -49,13 +54,29 @@ namespace agent_dock
             _dialog.Content(content);
         }
 
-        // 按声明式注册表启动对应 Agent 的 .bat 交互式检测脚本。Args: kind 为目标 Agent 类型。Returns: 无。
-        void Begin(AgentKind kind, std::wstring = {})
+        // 兼容既有探针的双参签名，默认进入检测安装模式。
+        void Begin(AgentKind kind, std::wstring)
+        {
+            Begin(kind, Mode::Bootstrap);
+        }
+
+        // 按声明式注册表启动对应 Agent 的 .bat 交互式检测或升级脚本。
+        // Args: kind 为目标 Agent 类型；mode 为检测安装或升级模式。Returns: 无。
+        void Begin(AgentKind kind, Mode mode = Mode::Bootstrap)
         {
             _kind = kind;
+            _mode = mode;
             const auto* option = FindDockAgentOption(kind);
             if (option)
-                _dialog.Title(winrt::box_value(std::wstring{ L"检测与安装 " } + option->name));
+            {
+                _dialog.Title(winrt::box_value(
+                    (mode == Mode::Upgrade ? std::wstring{ L"更新 " } + option->name + L" 到最新版本"
+                                           : std::wstring{ L"检测与安装 " } + option->name)));
+            }
+            if (mode == Mode::Upgrade)
+            {
+                _dialog.SecondaryButtonText(L"重新更新");
+            }
 
             const auto weak = weak_from_this();
             const auto queue = winrt::make_weak(winrt::Windows::System::DispatcherQueue::GetForCurrentThread());
@@ -89,13 +110,13 @@ namespace agent_dock
 
         Dialog DialogControl() const { return _dialog; }
 
-        // 关闭弹窗并终止当前检测终端进程树。Returns: 无。
+        // 关闭弹窗并终止当前检测/更新终端进程树。Returns: 无。
         void Close()
         {
             if (_closed) return;
             _closed = true;
             _cancel.Cancel();
-            if (!_submitted) _services->CancelBootstrap(_source.operationId);
+            if (_mode == Mode::Bootstrap && !_submitted) _services->CancelBootstrap(_source.operationId);
         }
 
     private:
@@ -125,7 +146,9 @@ namespace agent_dock
             const auto generation = ++_runGeneration;
             _ClearTerminal();
             _dialog.IsSecondaryButtonEnabled(false);
-            _status.Text(L"正在运行检测脚本，可在下方终端直接输入 Y/N 进行交互。");
+            _status.Text(_mode == Mode::Upgrade
+                ? L"正在运行更新脚本，可在下方终端查看进度或交互。"
+                : L"正在运行检测脚本，可在下方终端直接输入 Y/N 进行交互。");
             _RunBat(shared_from_this(), generation, _cancel);
         }
 
@@ -165,10 +188,13 @@ namespace agent_dock
                 if (cancel.IsCancelled() || self->_closed) co_return;
                 connection = TerminalConnection::ConptyConnection{};
                 winrt::Windows::Foundation::Collections::ValueSet settings;
-                const auto cmdLine = L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\"\"";
+                const bool isUpgrade = self->_mode == Mode::Upgrade;
+                const auto cmdLine = isUpgrade
+                    ? (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\" upgrade\"")
+                    : (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\"\"");
                 settings.Insert(L"commandline", winrt::box_value(cmdLine));
                 settings.Insert(L"startingDirectory", winrt::box_value(self->_services->RuntimeRoot()));
-                settings.Insert(L"startingTitle", winrt::box_value(L"Agent 检测与安装"));
+                settings.Insert(L"startingTitle", winrt::box_value(isUpgrade ? L"Agent 更新" : L"Agent 检测与安装"));
                 settings.Insert(L"maintenanceOwnedProcessTree", winrt::box_value(true));
                 settings.Insert(L"initialRows", winrt::box_value(20u));
                 settings.Insert(L"initialCols", winrt::box_value(96u));
@@ -206,7 +232,16 @@ namespace agent_dock
 
             if (!launched || !parsed || !parsed->ok)
             {
-                self->_status.Text(L"检测未通过或已取消，可查看下方终端输出后点击「重新检测」或「关闭」。");
+                self->_status.Text(self->_mode == Mode::Upgrade
+                    ? L"更新未完成或已取消，可查看下方终端输出后点击「重新更新」或「关闭」。"
+                    : L"检测未通过或已取消，可查看下方终端输出后点击「重新检测」或「关闭」。");
+                self->_dialog.IsSecondaryButtonEnabled(true);
+                co_return;
+            }
+
+            if (self->_mode == Mode::Upgrade)
+            {
+                self->_status.Text(L"已更新到最新版本：" + parsed->version + L"（可点击「关闭」退出）");
                 self->_dialog.IsSecondaryButtonEnabled(true);
                 co_return;
             }

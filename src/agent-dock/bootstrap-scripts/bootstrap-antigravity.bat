@@ -3,6 +3,9 @@ chcp 65001 >nul
 setlocal EnableExtensions EnableDelayedExpansion
 
 set "RESULT_FILE=%~1"
+set "MODE=%~2"
+
+if /i "%MODE%"=="upgrade" goto do_upgrade
 
 echo ==================================================
 echo  Antigravity CLI (agy) 检测与安装引导
@@ -43,6 +46,38 @@ if /i "!ANSWER!"=="YES" goto check_agy
 echo.
 echo 已取消检测。
 exit /b 1
+
+:do_upgrade
+echo ==================================================
+echo  Antigravity CLI (agy) 更新到最新版本
+echo ==================================================
+echo.
+set "FOUND_EXE="
+for /f "delims=" %%I in ('where agy 2^>nul') do (
+    if not defined FOUND_EXE set "FOUND_EXE=%%~fI"
+)
+if not defined FOUND_EXE (
+    if exist "%LOCALAPPDATA%\agy\bin\agy.exe" set "FOUND_EXE=%LOCALAPPDATA%\agy\bin\agy.exe"
+)
+if not defined FOUND_EXE (
+    echo [未安装] 当前未检测到 Antigravity CLI / agy，无法执行更新。
+    echo 官方安装指引: https://antigravity.google/docs/cli-getting-started
+    exit /b 1
+)
+set "CUR_VER="
+for /f "delims=" %%V in ('call "!FOUND_EXE!" --version 2^>nul') do (
+    if not defined CUR_VER set "CUR_VER=%%V"
+)
+if defined CUR_VER echo 当前版本: !CUR_VER!
+echo 正在执行: "!FOUND_EXE!" update
+call "!FOUND_EXE!" update
+if errorlevel 1 (
+    echo [失败] agy update 返回非零退出码，请检查网络或权限后重试。
+    exit /b 1
+)
+echo.
+echo 更新完成，正在重新检测 Antigravity CLI (agy) 版本...
+goto check_agy
 
 :write_result
 if "%RESULT_FILE%"=="" exit /b 0
