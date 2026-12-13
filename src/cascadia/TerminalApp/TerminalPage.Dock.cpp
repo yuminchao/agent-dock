@@ -15,6 +15,7 @@
 #include "DockActiveSessions.h"
 #include "DockCliRuntime.h"
 #include "DockServiceHosts.h"
+#include <atomic>
 #include <filesystem>
 #include <cwctype>
 #include <shlobj.h>
@@ -67,119 +68,298 @@ namespace winrt::TerminalApp::implementation
             return L"开发构建（未打包）";
         }
 
-        // 在后台调用发行包自带的脚本，并在设置页显示检查结果或新程序路径。
-        // Args: check 和 force 为按钮，status 显示结果，download 选择下载模式，proxy 为 HTTP 代理或系统模式。
-        // Returns: 后台操作完成后恢复按钮。Raises: 更新失败通过状态文字显示。
-        fire_and_forget RunDockUpdate(Windows::UI::Xaml::Controls::Button check,
-                                     Windows::UI::Xaml::Controls::Button force,
-                                     Windows::UI::Xaml::Controls::TextBlock status,
-                                     bool download,
-                                     std::wstring proxy)
+        std::atomic_flag dockUpdateBusy;
+
+        // 获取更新脚本共用的本地数据目录。
+        // Returns: 用户本地 AppData 下的 AgentDock 目录。
+        // Raises: 无法定位本地 AppData 时抛出 HRESULT。
+        std::filesystem::path DockUpdateDataRoot()
         {
-            check.IsEnabled(false);
-            force.IsEnabled(false);
-            status.Text(download ? L"正在下载并校验…" : L"正在检测更新…");
-            const apartment_context ui;
-            std::wstring message;
-            try
+            wil::unique_cotaskmem_string localAppData;
+            THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_NO_PACKAGE_REDIRECTION, nullptr, &localAppData));
+            return std::filesystem::path{ localAppData.get() } / L"AgentDock";
+        }
+
+        // 校验下载结果，确保清理只作用于 Updates 下本次生成的暂存目录。
+        // Args: stage 为脚本返回的 layout 路径，version 为目标发行版本。
+        // Returns: 校验后的 .stage-* 目录。
+        // Raises: 路径、名称或目录属性不符合暂存约定时抛出异常。
+        std::filesystem::path DockStageDirectory(const std::filesystem::path& stage, const std::wstring& version)
+        {
+            const auto updates = DockUpdateDataRoot() / L"Updates";
+            const auto directory = stage.parent_path();
+            const auto name = directory.filename().wstring();
+            const auto prefix = L".stage-v" + version + L"-";
+            THROW_HR_IF(E_INVALIDARG, !stage.is_absolute() || stage.lexically_normal() != stage ||
+                                        stage.filename() != L"layout" || directory.parent_path() != updates ||
+                                        version.empty() || version.find_first_not_of(L"0123456789.") != std::wstring::npos ||
+                                        !name.starts_with(prefix) || name.size() != prefix.size() + 32 ||
+                                        name.find_first_not_of(L"0123456789abcdef", prefix.size()) != std::wstring::npos);
+            for (const auto& path : { updates.parent_path(), updates, directory, stage })
             {
-                co_await resume_background();
-                const auto root = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path();
-                const auto script = root / L"Get-ReleaseUpdate.ps1";
-                if (!std::filesystem::is_regular_file(script))
+                const auto attributes = GetFileAttributesW(path.c_str());
+                THROW_HR_IF(E_INVALIDARG, attributes == INVALID_FILE_ATTRIBUTES ||
+                                            !(attributes & FILE_ATTRIBUTE_DIRECTORY) ||
+                                            (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+            }
+            return directory;
+        }
+
+        // 从程序目录外启动独立更新器，使它在宿主退出后仍可继续运行。
+        // Args: powershell 为系统 PowerShell，root 为便携包根目录，stage 为新版 layout，version 为目标版本。
+        // Returns: 独立更新器的 PID。
+        // Raises: 脚本复制或进程创建失败时抛出异常。
+        DWORD LaunchDockUpdater(const std::filesystem::path& powershell, const std::filesystem::path& root,
+                                const std::filesystem::path& stage, const std::wstring& version)
+        {
+            const auto dataRoot = DockUpdateDataRoot();
+            const auto updaterDirectory = dataRoot / L"Updater";
+            const auto rootAttributes = GetFileAttributesW(dataRoot.c_str());
+            THROW_HR_IF(E_INVALIDARG, rootAttributes == INVALID_FILE_ATTRIBUTES ||
+                                        (rootAttributes & FILE_ATTRIBUTE_REPARSE_POINT));
+            std::filesystem::create_directories(updaterDirectory);
+            const auto attributes = GetFileAttributesW(updaterDirectory.c_str());
+            THROW_HR_IF(E_INVALIDARG, attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT));
+            // 每次交接使用独立副本，避免两个便携实例同时确认时覆盖彼此的脚本。
+            const auto launchDirectory = updaterDirectory / DockStageDirectory(stage, version).filename();
+            THROW_HR_IF(E_FAIL, !std::filesystem::create_directory(launchDirectory));
+            const auto script = launchDirectory / L"Apply-ReleaseUpdate.ps1";
+            auto cleanupCopy = wil::scope_exit([&] {
+                std::error_code error;
+                std::filesystem::remove(script, error);
+                std::filesystem::remove(launchDirectory, error);
+            });
+            std::filesystem::copy_file(root / script.filename(), script);
+
+            const auto command = fmt::format(L"\"{}\" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"{}\" "
+                                             L"-TargetDirectory \"{}\" -StagingDirectory \"{}\" -WaitPid {} -TargetVersion {}",
+                                             powershell.native(), script.native(), root.native(), stage.native(), GetCurrentProcessId(), version);
+            STARTUPINFOW startup{};
+            startup.cb = sizeof(startup);
+            wil::unique_process_information process;
+            const auto start = [&](DWORD flags) {
+                auto commandLine = command;
+                return CreateProcessW(powershell.c_str(), commandLine.data(), nullptr, nullptr, FALSE, flags,
+                                      nullptr, updaterDirectory.c_str(), &startup, &process);
+            };
+            constexpr DWORD detached = DETACHED_PROCESS | CREATE_NO_WINDOW;
+            if (!start(CREATE_BREAKAWAY_FROM_JOB | detached))
+            {
+                THROW_LAST_ERROR_IF(GetLastError() != ERROR_ACCESS_DENIED);
+                // 继承的 Job 若会在句柄关闭时结束子进程，则保留当前应用。
+                BOOL inJob = FALSE;
+                THROW_IF_WIN32_BOOL_FALSE(IsProcessInJob(GetCurrentProcess(), nullptr, &inJob));
+                if (inJob)
                 {
-                    message = L"此版本未附带更新组件，请从 GitHub Releases 下载便携版。";
+                    JOBOBJECT_EXTENDED_LIMIT_INFORMATION job{};
+                    THROW_IF_WIN32_BOOL_FALSE(QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr));
+                    THROW_HR_IF(E_ACCESSDENIED, (job.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE) != 0);
                 }
-                else
+                THROW_IF_WIN32_BOOL_FALSE(start(detached));
+            }
+            cleanupCopy.release();
+            return process.dwProcessId;
+        }
+    }
+
+    fire_and_forget TerminalPage::_RunDockUpdate(Windows::UI::Xaml::Controls::Button check,
+                                               Windows::UI::Xaml::Controls::Button force,
+                                               Windows::UI::Xaml::Controls::TextBlock status,
+                                               bool download,
+                                               std::wstring proxy)
+    {
+        if (dockUpdateBusy.test_and_set())
+        {
+            status.Text(L"已有更新操作正在进行。");
+            co_return;
+        }
+        auto resetBusy = wil::scope_exit([] { dockUpdateBusy.clear(); });
+        const auto weak = get_weak();
+        const auto updatePanel = status.Parent().try_as<Windows::UI::Xaml::FrameworkElement>();
+        check.IsEnabled(false);
+        force.IsEnabled(false);
+        status.Text(download ? L"正在下载并校验…" : L"正在检测更新…");
+        const apartment_context ui;
+        std::wstring message;
+        std::filesystem::path stagingDirectory;
+        bool restoreSettings = false;
+        try
+        {
+            co_await resume_background();
+            const auto root = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path();
+            const auto script = root / L"Get-ReleaseUpdate.ps1";
+            if (download && !std::filesystem::is_regular_file(root / L"build-manifest.json"))
+            {
+                message = L"开发构建不支持原地更新，请手动下载便携版。";
+            }
+            else if (!std::filesystem::is_regular_file(script) ||
+                     (download && !std::filesystem::is_regular_file(root / L"Apply-ReleaseUpdate.ps1")))
+            {
+                message = L"此版本未附带更新组件，请从 GitHub Releases 下载便携版。";
+            }
+            else
+            {
+                wchar_t system[MAX_PATH]{};
+                const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
+                THROW_HR_IF(E_FAIL, !length || length >= ARRAYSIZE(system));
+                const auto powershell = std::filesystem::path{ system } / L"WindowsPowerShell/v1.0/powershell.exe";
+                const auto mode = download ? L"-Force" : L"-CheckOnly";
+                const std::wstring modeLabel = download ? L"force" : L"check";
+                const std::wstring proxyMode = proxy.empty() || proxy == L"system" ? L"system" : L"custom";
+                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-start",
+                    L"mode=" + modeLabel + L" proxy_mode=" + proxyMode);
+                agent_dock::CliProcessRequest request{
+                    powershell.wstring(), L"", root.wstring(), {}, download ? 720000u : 45000u, std::nullopt,
+                    { L"-NoProfile", L"-NonInteractive", L"-ExecutionPolicy", L"Bypass", L"-File", script.wstring(), mode, L"-AsJson",
+                      L"-ProxyEndpoint", proxy, L"-SaveProxy" }
+                };
+                if (download)
                 {
-                    wchar_t system[MAX_PATH]{};
-                    const auto length = GetSystemDirectoryW(system, ARRAYSIZE(system));
-                    THROW_HR_IF(E_FAIL, !length || length >= ARRAYSIZE(system));
-                    const auto powershell = std::filesystem::path{ system } / L"WindowsPowerShell/v1.0/powershell.exe";
-                    const auto mode = download ? L"-Force" : L"-CheckOnly";
-                    const std::wstring modeLabel = download ? L"force" : L"check";
-                    const std::wstring proxyMode = proxy.empty() || proxy == L"system" ? L"system" : L"custom";
-                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-start",
-                        L"mode=" + modeLabel + L" proxy_mode=" + proxyMode);
-                    const agent_dock::CliProcessRequest request{
-                        powershell.wstring(), L"", root.wstring(), {}, download ? 720000u : 45000u, std::nullopt,
-                        { L"-NoProfile", L"-NonInteractive", L"-ExecutionPolicy", L"Bypass", L"-File", script.wstring(), mode, L"-AsJson",
-                          L"-ProxyEndpoint", proxy, L"-SaveProxy" }
-                    };
-                    const auto result = agent_dock::RunCliProcess(request, {});
-                    Json::Value response;
-                    Json::Reader reader;
-                    const bool parsed = result.started && !result.timedOut && !result.exitCode &&
-                                        reader.parse(result.standardOutput, response) && response.isObject();
-                    if (!parsed)
+                    request.arguments.emplace_back(L"-StageOnly");
+                }
+                const auto result = agent_dock::RunCliProcess(request, {});
+                Json::Value response;
+                Json::Reader reader;
+                const bool parsed = result.started && !result.timedOut && !result.exitCode &&
+                                    reader.parse(result.standardOutput, response) && response.isObject();
+                if (!parsed)
+                {
+                    const auto stderrPreview = til::u8u16(agent_dock::diagnostics::SingleLine(result.standardError, 512));
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-failed",
+                        L"mode=" + modeLabel +
+                        L" started=" + std::to_wstring(result.started ? 1 : 0) +
+                        L" timed_out=" + std::to_wstring(result.timedOut ? 1 : 0) +
+                        L" exit_code=" + std::to_wstring(result.exitCode) +
+                        L" win32_error=" + std::to_wstring(result.error) +
+                        L" stdout_bytes=" + std::to_wstring(result.standardOutput.size()) +
+                        L" stderr_bytes=" + std::to_wstring(result.standardError.size()) +
+                        L" stderr=" + std::wstring{ stderrPreview });
+                    THROW_HR(E_FAIL);
+                }
+                if (response["InvalidProxy"].asBool())
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                        L"mode=" + modeLabel + L" result=invalid_proxy");
+                    message = L"请输入有效的代理 IP 和 1–65535 范围内的端口。";
+                }
+                else if (response["ProxySaveFailed"].asBool())
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-complete",
+                        L"mode=" + modeLabel + L" result=proxy_save_failed");
+                    message = L"无法保存代理设置。";
+                }
+                else if (response["NoRelease"].asBool())
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                        L"mode=" + modeLabel + L" result=no_release");
+                    message = L"GitHub 暂无稳定版。";
+                }
+                else if (download)
+                {
+                    THROW_HR_IF(E_FAIL, !response["Staged"].asBool());
+                    const std::wstring version{ til::u8u16(response["Version"].asString()) };
+                    const std::filesystem::path layout{ std::wstring{ til::u8u16(response["StagingDirectory"].asString()) } };
+                    stagingDirectory = DockStageDirectory(layout, version);
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                        L"mode=" + modeLabel + L" result=staged latest=" + version);
+                    co_await ui;
+                    using namespace Windows::UI::Xaml::Controls;
+                    const auto page = weak.get();
+                    const auto presenter = page ? page->_dialogPresenter.get() : nullptr;
+                    auto choice = ContentDialogResult::None;
+                    if (presenter)
                     {
-                        const auto stderrPreview = til::u8u16(agent_dock::diagnostics::SingleLine(result.standardError, 512));
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-failed",
-                            L"mode=" + modeLabel +
-                            L" started=" + std::to_wstring(result.started ? 1 : 0) +
-                            L" timed_out=" + std::to_wstring(result.timedOut ? 1 : 0) +
-                            L" exit_code=" + std::to_wstring(result.exitCode) +
-                            L" win32_error=" + std::to_wstring(result.error) +
-                            L" stdout_bytes=" + std::to_wstring(result.standardOutput.size()) +
-                            L" stderr_bytes=" + std::to_wstring(result.standardError.size()) +
-                            L" stderr=" + std::wstring{ stderrPreview });
-                        THROW_HR(E_FAIL);
+                        // 确认框会关闭设置对话框。取消或启动失败时恢复更新页以显示状态。
+                        const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
+                        restoreSettings = page->_dockSettingsOpen && updatePanel &&
+                                          sidebar->SettingsContent().Content() == updatePanel;
+                        ContentDialog dialog;
+                        dialog.Title(box_value(L"更新已就绪（v" + version + L"）"));
+                        TextBlock details;
+                        details.Text(hstring{ L"新版本 v" + version + L" 已下载并通过 SHA-256 校验。点击「关闭并重启」将退出应用，"
+                                              L"运行中的终端会话将会关闭。原地升级完成后应用会自动重启，"
+                                              L"并保留 settings、config.ini 与 logs 等本地数据。" });
+                        details.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
+                        dialog.Content(details);
+                        dialog.PrimaryButtonText(L"关闭并重启");
+                        dialog.CloseButtonText(L"稍后再说");
+                        dialog.DefaultButton(ContentDialogButton::Close);
+                        choice = co_await presenter.ShowDialog(dialog);
                     }
-                    if (response["InvalidProxy"].asBool())
+                    if (choice == ContentDialogResult::Primary)
                     {
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
-                            L"mode=" + modeLabel + L" result=invalid_proxy");
-                        message = L"请输入有效的代理 IP 和 1–65535 范围内的端口。";
-                    }
-                    else if (response["ProxySaveFailed"].asBool())
-                    {
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "update-complete",
-                            L"mode=" + modeLabel + L" result=proxy_save_failed");
-                        message = L"无法保存代理设置。";
-                    }
-                    else if (response["NoRelease"].asBool())
-                    {
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
-                            L"mode=" + modeLabel + L" result=no_release");
-                        message = L"GitHub 暂无稳定版。";
-                    }
-                    else if (download)
-                    {
-                        const auto executable = to_hstring(response["Executable"].asString());
-                        THROW_HR_IF(E_FAIL, executable.empty());
-                        const auto latest = to_hstring(response["Version"].asString());
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
-                            L"mode=" + modeLabel + L" result=updated latest=" + std::wstring{ latest });
-                        message = L"新版已下载并校验。\n" + std::wstring{ executable };
+                        message = L"无法启动更新程序，请重试或手动下载便携版。";
+                        co_await resume_background();
+                        DWORD pid = 0;
+                        try
+                        {
+                            pid = LaunchDockUpdater(powershell, root, layout, version);
+                        }
+                        catch (...)
+                        {
+                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "apply-launch-failed",
+                                L"error=" + std::to_wstring(to_hresult().value));
+                        }
+                        if (pid)
+                        {
+                            stagingDirectory.clear();
+                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "apply-launched",
+                                L"pid=" + std::to_wstring(pid) + L" target_version=" + version);
+                            co_await ui;
+                            page->QuitRequested.raise(nullptr, nullptr);
+                            resetBusy.release();
+                            co_return;
+                        }
                     }
                     else
                     {
-                        const auto current = to_hstring(response["CurrentVersion"].asString());
-                        const auto latest = to_hstring(response["Version"].asString());
-                        THROW_HR_IF(E_FAIL, latest.empty());
-                        const bool updateAvailable = response["UpdateAvailable"].asBool();
-                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
-                            L"mode=" + modeLabel + L" result=" + (updateAvailable ? L"update_available" : L"up_to_date") +
-                            L" current=" + std::wstring{ current } + L" latest=" + std::wstring{ latest });
-                        message = current.empty() ? L"当前版本未知，GitHub 最新版本：" + std::wstring{ latest } :
-                                  updateAvailable ? L"当前版本：" + std::wstring{ current } + L" · 可更新到 " + std::wstring{ latest } :
-                                                    L"已是最新版本：" + std::wstring{ current };
+                        message = L"已取消原地更新，随时可重新点击更新。";
                     }
                 }
+                else
+                {
+                    const auto current = to_hstring(response["CurrentVersion"].asString());
+                    const auto latest = to_hstring(response["Version"].asString());
+                    THROW_HR_IF(E_FAIL, latest.empty());
+                    const bool updateAvailable = response["UpdateAvailable"].asBool();
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "updater", "update-complete",
+                        L"mode=" + modeLabel + L" result=" + (updateAvailable ? L"update_available" : L"up_to_date") +
+                        L" current=" + std::wstring{ current } + L" latest=" + std::wstring{ latest });
+                    message = current.empty() ? L"当前版本未知，GitHub 最新版本：" + std::wstring{ latest } :
+                              updateAvailable ? L"当前版本：" + std::wstring{ current } + L" · 可更新到 " + std::wstring{ latest } :
+                                                L"已是最新版本：" + std::wstring{ current };
+                }
             }
-            catch (...)
-            {
-                message = download ? L"更新未完成，请检查网络、代理设置或下载目录。" : L"检测更新失败，请检查网络或代理设置。";
-            }
-            try
-            {
-                co_await ui;
-                status.Text(message);
-                check.IsEnabled(true);
-                force.IsEnabled(true);
-            }
-            catch (...) {}
         }
+        catch (...)
+        {
+            message = download ? L"更新未完成，请检查网络、代理设置或下载目录。" : L"检测更新失败，请检查网络或代理设置。";
+        }
+        try
+        {
+            if (!stagingDirectory.empty())
+            {
+                co_await resume_background();
+                std::error_code cleanupError;
+                std::filesystem::remove_all(stagingDirectory, cleanupError);
+                if (cleanupError)
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Error, "updater", "stage-cleanup-failed",
+                        L"error=" + std::to_wstring(cleanupError.value()));
+                }
+            }
+            co_await ui;
+            status.Text(message);
+            check.IsEnabled(true);
+            force.IsEnabled(true);
+            if (const auto page = weak.get(); page && restoreSettings)
+            {
+                const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
+                sidebar->SettingsContent().Content(updatePanel);
+                page->_DockShowSettings();
+            }
+        }
+        catch (...) {}
     }
     void TerminalPage::_DockApplyTerminalAppearance(const winrt::Microsoft::Terminal::Control::TermControl& control, bool force)
     {
@@ -496,9 +676,9 @@ namespace winrt::TerminalApp::implementation
                         });
                     }
                     catch (...) { }
+                    const auto host = address.find(L':') == std::wstring::npos ? address : L"[" + address + L"]";
+                    page->_RunDockUpdate(c, f, status, download, host.empty() ? L"system" : L"http://" + host + L":" + port);
                 }
-                const auto host = address.find(L':') == std::wstring::npos ? address : L"[" + address + L"]";
-                RunDockUpdate(c, f, status, download, host.empty() ? L"system" : L"http://" + host + L":" + port);
             };
             check.Click([run](auto&&, auto&&) { run(false); });
             force.Click([run](auto&&, auto&&) { run(true); });

@@ -4,6 +4,7 @@
 #include "pch.h"
 #include <AgentDockLog.h>
 #include "WindowEmperor.h"
+#include "XamlTextInput.h"
 
 #include <CoreWindow.h>
 #include <ScopedResourceLoader.h>
@@ -647,11 +648,8 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
     MSG msg{};
     while (GetMessageW(&msg, nullptr, 0, 0))
     {
-        // This is `if (WM_KEYDOWN || WM_KEYUP || WM_SYSKEYDOWN || WM_SYSKEYUP)`.
-        // It really doesn't need to be written that obtuse, but it at
-        // least nicely mirrors our `keyDown = msg.message & 1` logic.
-        // FYI: For the key-down/up messages the lowest bit indicates if it's up.
-        if ((msg.message & ~1) == WM_KEYDOWN || (msg.message & ~1) == WM_SYSKEYDOWN)
+        const auto isKeyMessage = agent_dock::IsTextInputKeyMessage(msg.message);
+        if (isKeyMessage)
         {
             if (!loggedInteraction)
             {
@@ -678,7 +676,7 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
                 loggedInteraction = true;
             }
 
-            const bool keyDown = (msg.message & 1) == 0;
+            const bool keyDown = msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN;
             if (
                 // GH#638: The Xaml input stack doesn't allow an application to suppress the "caret browsing"
                 // dialog experience triggered when you press F7. Official recommendation from the Xaml
@@ -712,10 +710,8 @@ void WindowEmperor::HandleCommandlineArgs(int nCmdShow)
             IslandWindow::ShowCursorMaybe(msg.message);
         }
 
-        // 文本编辑器先处理键盘和 IME 消息，再走原生分派。
-        if (((msg.message >= WM_KEYFIRST && msg.message <= WM_KEYLAST) ||
-             (msg.message >= WM_IME_STARTCOMPOSITION && msg.message <= WM_IME_COMPOSITION) ||
-             msg.message == WM_IME_CHAR) &&
+        // 按键消息可交由文本编辑器预处理，字符和 IME 消息直接走原生分派。
+        if (isKeyMessage &&
             std::ranges::any_of(_windows, [&](const auto& host) {
                 const auto window = host->GetWindow();
                 return window && window->PreTranslateTextInput(msg);

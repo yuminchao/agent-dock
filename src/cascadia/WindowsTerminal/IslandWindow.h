@@ -26,7 +26,8 @@ public:
 
     virtual void OnSize(const UINT width, const UINT height);
     HWND GetInteropHandle() const;
-    // 将文本编辑键盘消息交给当前 XAML Island。Args: message 为原生消息。Returns: 是否已处理。
+    // 将编辑、导航键及 Ctrl 快捷键交给当前 XAML Island 的文本编辑器。
+    // Args: message 为原生窗口消息。Returns: 消息是否已由 XAML 处理。
     bool PreTranslateTextInput(const MSG& message) noexcept;
 
     [[nodiscard]] virtual LRESULT MessageHandler(UINT const message, WPARAM const wparam, LPARAM const lparam) noexcept;

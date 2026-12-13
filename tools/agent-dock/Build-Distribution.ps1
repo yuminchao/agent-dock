@@ -204,6 +204,15 @@ $records = foreach ($file in $files) {
 $defaultConfig = Join-Path $destination 'config.ini'
 $records = @($records) + @([ordered]@{path='config.ini';bytes=(Get-Item -LiteralPath $defaultConfig).Length;sha256=(Get-FileHash -LiteralPath $defaultConfig).Hash;version=$null;sourceLastWriteUtc=$null})
 $records = @($records) + @([ordered]@{path='.portable';bytes=0;sha256=(Get-FileHash -LiteralPath (Join-Path $destination '.portable')).Hash;version=$null;sourceLastWriteUtc=$null})
+$applyUpdater = 'Apply-ReleaseUpdate.ps1'
+$applyUpdaterPath = Join-Path $destination $applyUpdater
+Get-Content -LiteralPath (Join-Path $PSScriptRoot $applyUpdater) -Raw -Encoding utf8 |
+    Set-Content -LiteralPath $applyUpdaterPath -Encoding utf8BOM -NoNewline
+$records += [ordered]@{
+    path = $applyUpdater
+    bytes = (Get-Item -LiteralPath $applyUpdaterPath).Length
+    sha256 = (Get-FileHash -LiteralPath $applyUpdaterPath -Algorithm SHA256).Hash
+}
 $sourceSha = & git -C $repository rev-parse HEAD
 if ($LASTEXITCODE -ne 0) { throw '无法核实源码提交身份' }
 $sourceStatus = @(& git -C $repository status --porcelain --untracked-files=normal)

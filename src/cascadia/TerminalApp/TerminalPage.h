@@ -291,6 +291,13 @@ namespace winrt::TerminalApp::implementation
         // 在后台扫描所有项目的原生会话，回到 UI 线程后验证身份并合并。
         // Returns: 异步完成。Raises: 无；失败保留现有登记并显示状态。
         safe_void_coroutine _DockRefreshNativeSessions();
+        // 检测更新，或下载便携版更新并在确认后请求退出。
+        // Args: check、force 为操作按钮，status 为状态文本，download 选择下载，proxy 为代理地址。
+        fire_and_forget _RunDockUpdate(Windows::UI::Xaml::Controls::Button check,
+                                     Windows::UI::Xaml::Controls::Button force,
+                                     Windows::UI::Xaml::Controls::TextBlock status,
+                                     bool download,
+                                     std::wstring proxy);
         // 按用户查询构建跨项目搜索候选。Args: query: 搜索文本。Returns: 无。Raises: 错误显示在侧栏。
         void _DockUpdateSearch(std::wstring query);
         // 通过候选对象身份定位项目和会话。Args: suggestion: 选中项，空值使用当前查询首项。

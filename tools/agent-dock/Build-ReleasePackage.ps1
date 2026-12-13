@@ -44,6 +44,13 @@ try {
     $manifestPath = Join-Path $layout 'build-manifest.json'
     $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
     $manifest.releaseVersion = $version.ToString()
+    $applyPath = Join-Path $layout 'Apply-ReleaseUpdate.ps1'
+    $applyRecords = @($manifest.files | Where-Object path -eq 'Apply-ReleaseUpdate.ps1')
+    if ($applyRecords.Count -ne 1 -or (Get-FileHash -LiteralPath $applyPath).Hash -ne $applyRecords[0].sha256) {
+        throw '分发目录缺少与清单匹配的独立更新器'
+    }
+    $applyBytes = [IO.File]::ReadAllBytes($applyPath)
+    if (($applyBytes[0..2] -join ',') -ne '239,187,191') { throw '独立更新器缺少 UTF-8 BOM' }
     $updater = 'Get-ReleaseUpdate.ps1'
     $updaterPath = Join-Path $layout $updater
     Get-Content -LiteralPath (Join-Path $PSScriptRoot $updater) -Raw |

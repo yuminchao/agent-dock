@@ -3,6 +3,7 @@
 
 #include "pch.h"
 #include "IslandWindow.h"
+#include "XamlTextInput.h"
 #include "../types/inc/Viewport.hpp"
 #include "resource.h"
 #include "icon.h"
@@ -480,6 +481,13 @@ bool IslandWindow::PreTranslateTextInput(const MSG& message) noexcept
 {
     try
     {
+        const auto ctrlDown = GetKeyState(VK_CONTROL) < 0;
+        const auto altDown = GetKeyState(VK_MENU) < 0;
+        if (!agent_dock::ShouldPreTranslateTextKey(message.message, message.wParam, ctrlDown, altDown))
+        {
+            return false;
+        }
+
         if (!_source || !message.hwnd ||
             (GetAncestor(message.hwnd, GA_ROOT) != GetHandle() &&
              GetAncestor(message.hwnd, GA_ROOTOWNER) != GetHandle()))

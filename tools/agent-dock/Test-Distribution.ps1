@@ -126,6 +126,11 @@ Reject @{SkipBuild=$true;RequireBuildEvidence=$true;RuntimeDirectory=$runtime;Ou
 Reject @{SkipBuild=$true;RequireBuildEvidence=$true;RuntimeDirectory=$runtime;OutputDirectory=(Join-Path $fixture 'failed-build-evidence')}
 Remove-Item -LiteralPath (Join-Path $runtime 'build-origin.json')
 foreach ($file in $manifest.files) { Assert ((Get-FileHash (Join-Path $out $file.path)).Hash -eq $file.sha256) '摘要错误' }
+$applyUpdater = Join-Path $out 'Apply-ReleaseUpdate.ps1'
+$applyRecords = @($manifest.files | Where-Object path -eq 'Apply-ReleaseUpdate.ps1')
+Assert ($applyRecords.Count -eq 1) '发行清单缺少独立更新器'
+$applyBytes = [IO.File]::ReadAllBytes($applyUpdater)
+Assert (($applyBytes[0..2] -join ',') -eq '239,187,191') '独立更新器缺少 UTF-8 BOM'
 & (Join-Path $PSScriptRoot 'Prepare-CliRuntime.ps1') -OutputDirectory $out -VerifyOnly | Out-Null
 foreach($file in 'runtime/node/node.exe','runtime/node/LICENSE','runtime/node/manifest.json','cli-runtime/driver.mjs','cli-runtime/bootstrap.mjs','cli-runtime/common/bootstrap-resources.mjs','adapters/opencode/capture-core.mjs','adapters/opencode/vendor/jsonc-parser/lib/umd/main.js','cli-runtime/protocol.mjs','cli-runtime/protocol-v1.schema.json','cli-runtime/common/process.mjs','cli-runtime/common/strict-json.mjs','adapters/common/memory-context.cjs'){
     Assert (Test-Path -LiteralPath (Join-Path $out $file) -PathType Leaf) "最终发行目录缺少 $file"

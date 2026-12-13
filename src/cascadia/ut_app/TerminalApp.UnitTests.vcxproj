@@ -131,6 +131,7 @@
     <ClCompile Include="DockNativeControlProbe.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalIncludeDirectories>../WinRTUtils/inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
     <ClCompile Include="DockNativePageProbe.cpp"><PrecompiledHeader>NotUsing</PrecompiledHeader><AdditionalIncludeDirectories>../WinRTUtils/inc;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile>
     <ClCompile Include="DockTerminalContextTests.cpp" />
+    <ClCompile Include="XamlTextInputTests.cpp" />
     <ClCompile Include="DockLayoutRestoreTests.cpp" />
     <ClCompile Include="ConptyWriteCompletionTests.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
