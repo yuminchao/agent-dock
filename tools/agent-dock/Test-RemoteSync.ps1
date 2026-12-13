@@ -43,15 +43,17 @@ if (-not (Test-Path -LiteralPath (Join-Path $vcpkgInclude 'json/json.h'))) { thr
 if (-not (Test-Path -LiteralPath $vcpkgLib)) { throw "缺少 jsoncpp 静态库：$vcpkgLib" }
 if (-not $wilInclude) { throw '缺少 WIL 头文件目录' }
 
+$remoteSyncCpp = Join-Path $repository 'src/cascadia/TerminalApp/DockRemoteSync.cpp'
 $executable = Join-Path $testDirectory 'RemoteSyncTests.exe'
 $buildLog = Join-Path $testDirectory 'build.log'
-& cl.exe /nologo /std:c++20 /EHsc /MT /utf-8 `
+& cl.exe /nologo /std:c++20 /EHsc /MT /utf-8 /W4 `
     "/I$vcpkgInclude" `
     "/I$wilInclude" `
     (Join-Path $PSScriptRoot 'RemoteSyncTests.cpp') `
+    $remoteSyncCpp `
     ('/Fe:' + $executable) `
     ('/Fo:' + $testDirectory + '/') `
-    /link $vcpkgLib Advapi32.lib Ole32.lib Shell32.lib RuntimeObject.lib *> $buildLog
+    /link $vcpkgLib winhttp.lib Advapi32.lib Ole32.lib Shell32.lib RuntimeObject.lib *> $buildLog
 if ($LASTEXITCODE -ne 0)
 {
     Get-Content -LiteralPath $buildLog -Tail 20

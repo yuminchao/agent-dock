@@ -8,6 +8,7 @@
 
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
+#include "../../src/cascadia/TerminalApp/DockRemoteSync.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -185,6 +186,201 @@ namespace
         Require(!ReadToken(testTarget).has_value(), "ReadToken nullopt after RemoveToken");
         std::puts("CredentialsRoundTrip=PASS");
     }
+
+    bool IsValidUtf8(std::string_view s)
+    {
+        size_t i = 0;
+        while (i < s.size())
+        {
+            const auto c = static_cast<unsigned char>(s[i]);
+            if (c <= 0x7F)
+            {
+                i += 1;
+            }
+            else if ((c & 0xE0) == 0xC0)
+            {
+                if (i + 1 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80)
+                    return false;
+                i += 2;
+            }
+            else if ((c & 0xF0) == 0xE0)
+            {
+                if (i + 2 >= s.size() ||
+                    (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80 ||
+                    (static_cast<unsigned char>(s[i + 2]) & 0xC0) != 0x80)
+                    return false;
+                i += 3;
+            }
+            else if ((c & 0xF8) == 0xF0)
+            {
+                if (i + 3 >= s.size() ||
+                    (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80 ||
+                    (static_cast<unsigned char>(s[i + 2]) & 0xC0) != 0x80 ||
+                    (static_cast<unsigned char>(s[i + 3]) & 0xC0) != 0x80)
+                    return false;
+                i += 4;
+            }
+            else
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void TestAppendUtf8RingBuffer()
+    {
+        using agent_dock::remote_sync::AppendUtf8RingBuffer;
+
+        // 3-byte Chinese characters: "A你好世界" = 1 + 3*4 = 13 bytes; maxBytes=10 -> trims "A你" -> "好世界" (9 bytes)
+        std::string buf;
+        AppendUtf8RingBuffer(buf, "A\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C", 10);
+        Require(buf.size() <= 10, "Chinese ring buffer size <= maxBytes");
+        Require(!buf.empty() && (static_cast<unsigned char>(buf[0]) & 0xC0) != 0x80, "Chinese ring buffer no leading continuation byte");
+        Require(IsValidUtf8(buf), "Chinese ring buffer is valid UTF-8");
+        Require(buf == "\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C", "Chinese ring buffer equals 好世界");
+
+        // 4-byte Emoji: "X😀🎉🚀" = 1 + 4*3 = 13 bytes; maxBytes=10 -> trims "X😀" -> "🎉🚀" (8 bytes)
+        std::string emojiBuf;
+        AppendUtf8RingBuffer(emojiBuf, "X\xF0\x9F\x98\x80\xF0\x9F\x8E\x89\xF0\x9F\x9A\x80", 10);
+        Require(emojiBuf.size() <= 10, "Emoji ring buffer size <= maxBytes");
+        Require(!emojiBuf.empty() && (static_cast<unsigned char>(emojiBuf[0]) & 0xC0) != 0x80, "Emoji ring buffer no leading continuation byte");
+        Require(IsValidUtf8(emojiBuf), "Emoji ring buffer is valid UTF-8");
+        Require(emojiBuf == "\xF0\x9F\x8E\x89\xF0\x9F\x9A\x80", "Emoji ring buffer equals 🎉🚀");
+
+        // Incremental appends
+        std::string inc;
+        AppendUtf8RingBuffer(inc, "hello ", 8);
+        AppendUtf8RingBuffer(inc, "world", 8);
+        Require(inc == "lo world", "Incremental ASCII ring buffer");
+        std::puts("AppendUtf8RingBuffer=PASS");
+    }
+
+    void TestBase64Encode()
+    {
+        using agent_dock::remote_sync::Base64Encode;
+
+        Require(Base64Encode("") == "", "Base64 empty");
+        Require(Base64Encode("f") == "Zg==", "Base64 1 byte");
+        Require(Base64Encode("fo") == "Zm8=", "Base64 2 bytes");
+        Require(Base64Encode("foo") == "Zm9v", "Base64 3 bytes");
+        Require(Base64Encode("foobar") == "Zm9vYmFy", "Base64 6 bytes");
+        Require(Base64Encode("\xE4\xBD\xA0\xE5\xA5\xBD") == "5L2g5aW9", "Base64 UTF-8 你好");
+        std::puts("Base64Encode=PASS");
+    }
+
+    void TestNextReconnectAction()
+    {
+        using namespace agent_dock::remote_sync;
+
+        const auto replaced = NextReconnectAction(CloseCodeReplaced, 101, 0);
+        Require(!replaced.shouldRetry, "CloseCode 4001 must not auto-retry");
+        Require(replaced.delayMs == 0, "CloseCode 4001 delayMs == 0");
+        Require(replaced.nextState == RemoteSyncState::Replaced, "CloseCode 4001 nextState == Replaced");
+
+        const auto authFailed = NextReconnectAction(0, 401, 0);
+        Require(!authFailed.shouldRetry, "HTTP 401 must not auto-retry");
+        Require(authFailed.delayMs == 0, "HTTP 401 delayMs == 0");
+        Require(authFailed.nextState == RemoteSyncState::AuthFailed, "HTTP 401 nextState == AuthFailed");
+
+        const uint32_t expectedDelays[] = { 1000, 2000, 4000, 8000, 16000, 30000, 30000 };
+        for (uint32_t attempt = 0; attempt < 7; ++attempt)
+        {
+            const auto d = NextReconnectAction(1006, 101, attempt);
+            Require(d.shouldRetry, "Ordinary disconnect should retry");
+            Require(d.nextState == RemoteSyncState::Reconnecting, "Ordinary disconnect nextState == Reconnecting");
+            Require(d.delayMs == expectedDelays[attempt], "Ordinary disconnect exponential backoff");
+        }
+        std::puts("NextReconnectAction=PASS");
+    }
+
+    void TestDockRemoteSyncCrossWindowRouting()
+    {
+        using namespace agent_dock::remote_sync;
+
+        DockRemoteSync sync{ L"0.1.18" };
+        std::wstring w1Session, w2Session;
+        std::string w1Input, w2Input;
+        int w1Calls = 0, w2Calls = 0;
+
+        sync.RegisterWindow(1, [&](std::wstring sid, std::string data) {
+            ++w1Calls;
+            w1Session = std::move(sid);
+            w1Input = std::move(data);
+        });
+        sync.RegisterWindow(2, [&](std::wstring sid, std::string data) {
+            ++w2Calls;
+            w2Session = std::move(sid);
+            w2Input = std::move(data);
+        });
+
+        RemoteSessionDescriptor s1{ L"s1", L"ws1", L"Workspace1", L"codex", L"Codex", L"Session 1", 120, 36 };
+        RemoteSessionDescriptor s2{ L"s2", L"ws2", L"Workspace2", L"claude", L"Claude", L"Session 2", 100, 30 };
+        RemoteSessionDescriptor s3{ L"s3", L"ws2", L"Workspace2", L"claude", L"Claude", L"Session 3", 100, 30 };
+
+        sync.UpdateWindowSessions(1, { s1 });
+        sync.UpdateWindowSessions(2, { s2, s3 });
+        Require(sync.SyncedSessionCount() == 3, "Cross-window aggregated session count == 3");
+
+        Require(sync.DispatchRemoteInputForTest(L"s1", "hello\r"), "Route s1 to window 1");
+        Require(w1Calls == 1 && w1Session == L"s1" && w1Input == "hello\r", "Window 1 received s1 input");
+        Require(w2Calls == 0, "Window 2 not called for s1");
+
+        Require(sync.DispatchRemoteInputForTest(L"s2", "world\r"), "Route s2 to window 2");
+        Require(w2Calls == 1 && w2Session == L"s2" && w2Input == "world\r", "Window 2 received s2 input");
+        Require(w1Calls == 1, "Window 1 not called for s2");
+
+        Require(!sync.DispatchRemoteInputForTest(L"unknown-session", "x"), "Unknown session returns false");
+        Require(w1Calls == 1 && w2Calls == 1, "Unknown session invokes no callbacks");
+
+        sync.SeedSessionSnapshot(L"s2", 100, 30, "initial output");
+        sync.PushSessionOutput(L"s2", "\r\nmore output");
+
+        sync.UnregisterWindow(1);
+        Require(sync.SyncedSessionCount() == 2, "After UnregisterWindow(1), count == 2");
+        Require(!sync.DispatchRemoteInputForTest(L"s1", "after-close"), "Unregistered window session returns false");
+        Require(sync.DispatchRemoteInputForTest(L"s3", "still-alive"), "Remaining window session still routes");
+        Require(w2Calls == 2 && w2Session == L"s3" && w2Input == "still-alive", "Window 2 received s3 input");
+        std::puts("DockRemoteSyncCrossWindowRouting=PASS");
+    }
+
+    void TestDockRemoteSyncConfigureStates()
+    {
+        using namespace agent_dock::remote_sync;
+
+        Require(!DefaultDeviceName().empty(), "DefaultDeviceName non-empty");
+
+        DockRemoteSync sync{ L"0.1.18" };
+        Require(sync.CurrentState() == RemoteSyncState::Disabled, "Initial state is Disabled");
+
+        RemoteSyncState lastCallbackState = RemoteSyncState::Disabled;
+        int callbackCount = 0;
+        sync.SetStatusCallback([&](RemoteSyncState st, size_t, std::wstring) {
+            lastCallbackState = st;
+            ++callbackCount;
+        });
+
+        agent_dock::DockRemoteSyncSettings badTokenSettings;
+        badTokenSettings.enabled = true;
+        badTokenSettings.serverUrl = L"https://ymc.pub:8080/dock";
+        sync.Configure(badTokenSettings, std::string{});
+        Require(sync.CurrentState() == RemoteSyncState::Misconfigured, "Empty token -> Misconfigured");
+        Require(lastCallbackState == RemoteSyncState::Misconfigured && callbackCount >= 1, "Status callback notified Misconfigured");
+
+        agent_dock::DockRemoteSyncSettings badUrlSettings;
+        badUrlSettings.enabled = true;
+        badUrlSettings.serverUrl = L"ftp://invalid.host/dock";
+        sync.Configure(badUrlSettings, std::string{ "secret-token" });
+        Require(sync.CurrentState() == RemoteSyncState::Misconfigured, "Invalid URL -> Misconfigured");
+
+        agent_dock::DockRemoteSyncSettings disabledSettings;
+        disabledSettings.enabled = false;
+        disabledSettings.serverUrl = L"https://ymc.pub:8080/dock";
+        sync.Configure(disabledSettings, std::string{ "secret-token" });
+        Require(sync.CurrentState() == RemoteSyncState::Disabled, "enabled=false -> Disabled");
+        Require(lastCallbackState == RemoteSyncState::Disabled, "Status callback notified Disabled");
+        std::puts("DockRemoteSyncConfigureStates=PASS");
+    }
 }
 
 int main(int argc, char** argv)
@@ -201,6 +397,11 @@ int main(int argc, char** argv)
         TestNormalizeAgentWsUrl();
         TestEnsureDeviceId();
         TestCredentialsRoundTrip();
+        TestAppendUtf8RingBuffer();
+        TestBase64Encode();
+        TestNextReconnectAction();
+        TestDockRemoteSyncCrossWindowRouting();
+        TestDockRemoteSyncConfigureStates();
         std::puts("ALL_REMOTE_SYNC_TESTS=PASS");
         return 0;
     }
