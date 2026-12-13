@@ -20,7 +20,6 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
-#include <deque>
 #include <map>
 #include <mutex>
 #include <set>
@@ -349,18 +348,23 @@ namespace agent_dock::remote_sync
             }
         }
 
-        void NotifyStatus(RemoteSyncState newState, std::wstring detail)
+        bool NotifyStatusIfGeneration(uint64_t expectedGeneration, RemoteSyncState newState, std::wstring detail)
         {
             std::function<void(RemoteSyncState, size_t, std::wstring)> cb;
             size_t count = 0;
             {
                 std::lock_guard lock{ mutex };
+                if (stopping || generation != expectedGeneration)
+                    return false;
+                if (state == newState && detail.empty())
+                    return true;
                 state = newState;
                 cb = statusCallback;
                 count = aggregatedSessions.size();
             }
             if (cb)
                 cb(newState, count, std::move(detail));
+            return true;
         }
 
         bool DispatchRemoteInput(const std::wstring& sessionId, std::string utf8Input)
@@ -403,6 +407,22 @@ namespace agent_dock::remote_sync
             }
             if (toClose)
                 WinHttpCloseHandle(toClose);
+        }
+
+        void ShutdownAndCloseActiveWsHandle(bool sendGracefulClose)
+        {
+            HINTERNET toClose = nullptr;
+            {
+                std::lock_guard lock{ handleMutex };
+                toClose = activeWsHandle;
+                activeWsHandle = nullptr;
+            }
+            if (toClose)
+            {
+                if (sendGracefulClose)
+                    WinHttpWebSocketShutdown(toClose, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
+                WinHttpCloseHandle(toClose);
+            }
         }
 
         void CancelActiveHandles()
@@ -585,6 +605,11 @@ namespace agent_dock::remote_sync
 
             SetActiveHandle(activeRequestHandle, hRequest);
             const auto closeRequest = wil::scope_exit([&] { CloseActiveHandle(activeRequestHandle); });
+            {
+                std::lock_guard lock{ mutex };
+                if (stopping || generation != myGeneration)
+                    return;
+            }
 
             if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0))
                 return;
@@ -636,6 +661,11 @@ namespace agent_dock::remote_sync
             CloseActiveHandle(activeRequestHandle);
             SetActiveHandle(activeWsHandle, hWebSocket);
             const auto closeWs = wil::scope_exit([&] { CloseActiveHandle(activeWsHandle); });
+            {
+                std::lock_guard lock{ mutex };
+                if (stopping || generation != myGeneration)
+                    return;
+            }
 
             // Disable receive timeout on upgraded WebSocket so idle connections stay open.
             DWORD zeroTimeout = 0;
@@ -674,7 +704,8 @@ namespace agent_dock::remote_sync
                     return;
             }
 
-            NotifyStatus(RemoteSyncState::Connected, L"");
+            if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Connected, L""))
+                return;
 
             std::atomic<bool> disconnected{ false };
             std::atomic<uint16_t> rxCloseCode{ 0 };
@@ -682,6 +713,7 @@ namespace agent_dock::remote_sync
 
             std::thread receiverThread([&] {
                 std::string message;
+                bool dropMessage = false;
                 char chunk[8192];
                 for (;;)
                 {
@@ -724,25 +756,30 @@ namespace agent_dock::remote_sync
                         break;
                     }
 
-                    if (bytesRead > 0)
+                    if (bytesRead > 0 && !dropMessage)
                     {
                         if (message.size() + bytesRead <= MaxInboundFrameBytes)
+                        {
                             message.append(chunk, bytesRead);
+                        }
                         else
+                        {
                             message.clear();
+                            dropMessage = true;
+                        }
                     }
 
                     if (bufferType == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
                     {
-                        if (!message.empty())
-                        {
+                        if (!dropMessage && !message.empty())
                             HandleServerMessage(message, awaitingPong);
-                            message.clear();
-                        }
+                        message.clear();
+                        dropMessage = false;
                     }
                     else if (bufferType == WINHTTP_WEB_SOCKET_BINARY_MESSAGE_BUFFER_TYPE)
                     {
                         message.clear();
+                        dropMessage = false;
                     }
                 }
             });
@@ -877,9 +914,13 @@ namespace agent_dock::remote_sync
             }
 
             disconnected.store(true, std::memory_order_release);
-            // Send close frame best-effort, then close handle to unblock receiver thread promptly.
-            WinHttpWebSocketShutdown(hWebSocket, WINHTTP_WEB_SOCKET_SUCCESS_CLOSE_STATUS, nullptr, 0);
-            CloseActiveHandle(activeWsHandle);
+            bool sendGracefulClose = false;
+            {
+                std::lock_guard lock{ mutex };
+                sendGracefulClose = !stopping && generation == myGeneration;
+            }
+            // Atomically claim and close activeWsHandle once so CancelActiveHandles() never races on shutdown.
+            ShutdownAndCloseActiveWsHandle(sendGracefulClose);
             if (receiverThread.joinable())
                 receiverThread.join();
 
@@ -904,7 +945,8 @@ namespace agent_dock::remote_sync
                 }
                 const auto wipeLocalToken = wil::scope_exit([&] { WipeString(localCfg.token); });
 
-                NotifyStatus(RemoteSyncState::Connecting, L"");
+                if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Connecting, L""))
+                    continue;
 
                 uint16_t closeCode = 0;
                 uint32_t httpStatus = 0;
@@ -949,11 +991,12 @@ namespace agent_dock::remote_sync
                         detail = L"HTTP 401";
                     else if (nextState == RemoteSyncState::Replaced)
                         detail = L"Close 4001";
-                    NotifyStatus(nextState, std::move(detail));
+                    NotifyStatusIfGeneration(myGeneration, nextState, std::move(detail));
                     continue;
                 }
 
-                NotifyStatus(RemoteSyncState::Reconnecting, L"");
+                if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Reconnecting, L""))
+                    continue;
 
                 std::unique_lock lock{ mutex };
                 cv.wait_for(lock, std::chrono::milliseconds(delayMs), [&] {
@@ -1026,6 +1069,7 @@ namespace agent_dock::remote_sync
                 cb = _impl->statusCallback;
                 count = _impl->aggregatedSessions.size();
             }
+            _impl->CancelActiveHandles();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Disabled, count, L"");
@@ -1072,6 +1116,7 @@ namespace agent_dock::remote_sync
                 cb = _impl->statusCallback;
                 count = _impl->aggregatedSessions.size();
             }
+            _impl->CancelActiveHandles();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Misconfigured, count, detail);
@@ -1108,6 +1153,7 @@ namespace agent_dock::remote_sync
             cb = _impl->statusCallback;
             count = _impl->aggregatedSessions.size();
         }
+        _impl->CancelActiveHandles();
         _impl->cv.notify_all();
         if (cb)
             cb(RemoteSyncState::Connecting, count, L"");
@@ -1133,6 +1179,7 @@ namespace agent_dock::remote_sync
         }
         if (started)
         {
+            _impl->CancelActiveHandles();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Connecting, count, L"");
