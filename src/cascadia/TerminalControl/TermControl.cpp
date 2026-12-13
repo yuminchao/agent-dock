@@ -416,6 +416,12 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         // attached content before we set up the throttled func, and that'll A/V
         _revokers.coreScrollPositionChanged = _core->ScrollPositionChanged(winrt::auto_revoke, { get_weak(), &TermControl::_ScrollPositionChanged });
         _revokers.WarningBell = _core->WarningBell(winrt::auto_revoke, { get_weak(), &TermControl::_coreWarningBell });
+        _revokers.TerminalOutput = _core->TerminalOutput(winrt::auto_revoke, [weakThis = get_weak()](const std::wstring_view output) {
+            if (const auto control{ weakThis.get() }; control && !control->_IsClosing())
+            {
+                control->_coreTerminalOutput(output);
+            }
+        });
 
         _ApplyUISettings();
 
@@ -3821,6 +3827,14 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     void TermControl::_coreOutputIdle(const IInspectable& /*sender*/, const IInspectable& /*args*/)
     {
         _refreshSearch();
+    }
+
+    void TermControl::_coreTerminalOutput(const std::wstring_view output)
+    {
+        if (TerminalOutput)
+        {
+            TerminalOutput.raise(*this, winrt::hstring{ output });
+        }
     }
 
     void TermControl::OwningHwnd(uint64_t owner)

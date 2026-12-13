@@ -328,6 +328,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
         til::typed_event<> CloseTerminalRequested;
         til::typed_event<> RestartTerminalRequested;
+        til::event<winrt::delegate<std::wstring_view>> TerminalOutput;
         // clang-format on
 
     private:

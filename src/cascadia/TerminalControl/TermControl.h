@@ -241,6 +241,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         til::typed_event<IInspectable, Control::StringSentEventArgs> StringSent;
         til::typed_event<IInspectable, Control::SearchMissingCommandEventArgs> SearchMissingCommand;
         til::typed_event<IInspectable, Control::WindowSizeChangedEventArgs> WindowSizeChanged;
+        til::typed_event<IInspectable, winrt::hstring> TerminalOutput;
 
         // UNDER NO CIRCUMSTANCES SHOULD YOU ADD A (PROJECTED_)FORWARDED_TYPED_EVENT HERE
         // Those attach the handler to the core directly, and will explode if
@@ -449,6 +450,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         void _coreRaisedNotice(const IInspectable& s, const Control::NoticeEventArgs& args);
         void _coreWarningBell(const IInspectable& sender, const IInspectable& args);
         void _coreOutputIdle(const IInspectable& sender, const IInspectable& args);
+        void _coreTerminalOutput(std::wstring_view output);
 
         winrt::Windows::Foundation::Point _toPosInDips(const Core::Point terminalCellPos);
         void _throttledUpdateScrollbar(const ScrollBarUpdate& update);
@@ -480,6 +482,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             til::event_revoker RaiseNotice;
             til::event_revoker HoveredHyperlinkChanged;
             til::event_revoker OutputIdle;
+            til::event_revoker TerminalOutput;
             til::event_revoker UpdateSelectionMarkers;
             til::event_revoker coreOpenHyperlink;
             til::event_revoker TitleChanged;

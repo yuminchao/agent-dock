@@ -149,6 +149,7 @@ namespace Microsoft.Terminal.Control
         Boolean DockResumeEnabled;
         Boolean HandleDockResumePaste(String text);
         event Windows.Foundation.TypedEventHandler<Object, Object> DockResumeRequested;
+        event Windows.Foundation.TypedEventHandler<Object, String> TerminalOutput;
 
         void BellLightOn();
 

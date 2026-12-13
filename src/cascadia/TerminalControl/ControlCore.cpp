@@ -2401,9 +2401,10 @@ namespace winrt::Microsoft::Terminal::Control::implementation
     {
         try
         {
+            const auto view = winrt_array_to_wstring_view(str);
             {
                 const auto lock = _terminal->LockForWriting();
-                _terminal->Write(winrt_array_to_wstring_view(str));
+                _terminal->Write(view);
             }
 
             if (!_pendingResponses.empty())
@@ -2413,10 +2414,17 @@ namespace winrt::Microsoft::Terminal::Control::implementation
             }
 
             // Start the throttled update of where our hyperlinks are.
-            const auto shared = _shared.lock_shared();
-            if (shared->outputIdle)
             {
-                (*shared->outputIdle)();
+                const auto shared = _shared.lock_shared();
+                if (shared->outputIdle)
+                {
+                    (*shared->outputIdle)();
+                }
+            }
+
+            if (TerminalOutput)
+            {
+                TerminalOutput.raise(view);
             }
         }
         catch (...)
