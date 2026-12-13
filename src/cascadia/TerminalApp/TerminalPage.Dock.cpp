@@ -142,7 +142,8 @@ namespace winrt::TerminalApp::implementation
                 return CreateProcessW(powershell.c_str(), commandLine.data(), nullptr, nullptr, FALSE, flags,
                                       nullptr, updaterDirectory.c_str(), &startup, &process);
             };
-            constexpr DWORD detached = DETACHED_PROCESS | CREATE_NO_WINDOW;
+            // 不可与 DETACHED_PROCESS 组合，否则 Windows PowerShell 5.1 会因无控制台主机而静默退出不执行脚本。
+            constexpr DWORD detached = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
             if (!start(CREATE_BREAKAWAY_FROM_JOB | detached))
             {
                 THROW_LAST_ERROR_IF(GetLastError() != ERROR_ACCESS_DENIED);

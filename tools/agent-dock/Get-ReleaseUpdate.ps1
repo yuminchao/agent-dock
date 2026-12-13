@@ -30,6 +30,18 @@ function Write-UpdateResult($Result) {
     # 返回对象或单行 JSON，供命令行和原生设置页读取。
     if ($AsJson) { $Result | ConvertTo-Json -Compress } else { [pscustomobject]$Result }
 }
+function Get-FileSha256([string]$Path) {
+    # 使用 .NET 原生 SHA256 计算文件摘要，避免受 PSModulePath 污染导致 Get-FileHash 不可用。
+    # Args: Path 为目标文件路径。Returns: 大写十六进制 SHA-256 摘要。
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
 $network = @{ UseBasicParsing = $true }
 if ($ProxyEndpoint -and $ProxyEndpoint -ne 'system') {
     $proxyUri = $null
@@ -120,7 +132,7 @@ try {
         throw '发行校验文件格式不正确'
     }
     Invoke-WebRequest "$base/$name" @network -OutFile $zip -TimeoutSec 600
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ine $expected[0]) { throw 'ZIP 的 SHA-256 校验失败' }
+    if ((Get-FileSha256 $zip) -ine $expected[0]) { throw 'ZIP 的 SHA-256 校验失败' }
     $layout = Join-Path $staging 'layout'
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $layout)
@@ -132,7 +144,7 @@ try {
         $record = @($manifest.files | Where-Object path -ieq 'WindowsTerminal.exe')
         $exe = Get-Item -LiteralPath (Join-Path $layout 'WindowsTerminal.exe')
         if ($record.Count -ne 1 -or $record[0].bytes -ne $exe.Length -or
-            $record[0].sha256 -ine (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash) {
+            $record[0].sha256 -ine (Get-FileSha256 $exe.FullName)) {
             throw 'ZIP 中的 WindowsTerminal.exe 与发行清单不匹配'
         }
         [IO.File]::Delete($zip)

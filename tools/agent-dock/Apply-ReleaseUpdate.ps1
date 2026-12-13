@@ -43,6 +43,19 @@ function Resolve-UpdateDirectory([string]$Path) {
     $directory
 }
 
+function Get-FileSha256([string]$Path) {
+    # 使用 .NET 原生 SHA256 计算文件摘要，避免受 PSModulePath 污染导致 Get-FileHash 不可用。
+    # Args: Path 为目标文件路径。Returns: 大写十六进制 SHA-256 摘要。
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '')
+    } finally {
+        $stream.Dispose()
+        $sha.Dispose()
+    }
+}
+
 function Assert-PortableLayout([string]$Directory, [version]$ExpectedVersion, [switch]$VerifyExecutable) {
     # 验证便携布局的标志文件，按需核对发行版本与主程序清单哈希。
     # Args: Directory 为便携目录，ExpectedVersion 为预期发行版本，VerifyExecutable 启用哈希校验。
@@ -62,7 +75,7 @@ function Assert-PortableLayout([string]$Directory, [version]$ExpectedVersion, [s
         $record = @($manifest.files | Where-Object path -ieq 'WindowsTerminal.exe')
         $exe = Get-Item -LiteralPath (Join-Path $Directory 'WindowsTerminal.exe')
         if ($record.Count -ne 1 -or $record[0].bytes -ne $exe.Length -or
-            $record[0].sha256 -ine (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash) {
+            $record[0].sha256 -ine (Get-FileSha256 $exe.FullName)) {
             throw "WindowsTerminal.exe 与发行清单不匹配：$Directory"
         }
     }
