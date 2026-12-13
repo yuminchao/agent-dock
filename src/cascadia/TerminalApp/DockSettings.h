@@ -41,12 +41,21 @@ namespace agent_dock
         std::vector<ssh::Connection> profiles;
     };
 
+    struct DockRemoteSyncSettings
+    {
+        bool enabled{ false };
+        std::wstring serverUrl;
+        std::wstring deviceName;
+        std::wstring deviceId;
+    };
+
     struct DockSettings
     {
         DockAppearanceSettings appearance;
         DockStartupSettings startup;
         DockUpdateSettings update;
         DockSshSettings ssh;
+        DockRemoteSyncSettings remoteSync;
     };
 
     // 定位统一配置文件路径，兼容 AGENT_DOCK_UI_PREFS_ROOT 覆盖。
@@ -200,6 +209,17 @@ namespace agent_dock
             out << "    ";
         }
         out << "}\n"
+            << "  },\n\n"
+            << "  // 远程会话同步设置（接入密钥仅保存在 Windows 凭据管理器，不写入此文件）\n"
+            << "  \"remoteSync\": {\n"
+            << "    // 是否启用远程会话同步（true 开启，false 关闭）\n"
+            << "    \"enabled\": " << (settings.remoteSync.enabled ? "true" : "false") << ",\n"
+            << "    // 中转服务端地址（支持 https://、http://、wss://、ws://）\n"
+            << "    \"serverUrl\": " << detail::EscapeJsonString(winrt::to_string(settings.remoteSync.serverUrl)) << ",\n"
+            << "    // 当前设备在远端展示的名称\n"
+            << "    \"deviceName\": " << detail::EscapeJsonString(winrt::to_string(settings.remoteSync.deviceName)) << ",\n"
+            << "    // 当前设备的稳定唯一标识（UUID）\n"
+            << "    \"deviceId\": " << detail::EscapeJsonString(winrt::to_string(settings.remoteSync.deviceId)) << "\n"
             << "  }\n"
             << "}\n";
 
@@ -292,6 +312,17 @@ namespace agent_dock
                     result.ssh.profiles.push_back(std::move(conn));
                 }
             }
+        }
+        if (const auto& remoteSync = root["remoteSync"]; remoteSync.isObject())
+        {
+            if (remoteSync["enabled"].isBool())
+                result.remoteSync.enabled = remoteSync["enabled"].asBool();
+            if (remoteSync["serverUrl"].isString())
+                result.remoteSync.serverUrl = std::wstring{ winrt::to_hstring(remoteSync["serverUrl"].asString()) };
+            if (remoteSync["deviceName"].isString())
+                result.remoteSync.deviceName = std::wstring{ winrt::to_hstring(remoteSync["deviceName"].asString()) };
+            if (remoteSync["deviceId"].isString())
+                result.remoteSync.deviceId = std::wstring{ winrt::to_hstring(remoteSync["deviceId"].asString()) };
         }
         return result;
     }

@@ -550,6 +550,7 @@
     <ClInclude Include="DockBootstrapResult.h" />
     <ClInclude Include="DockSsh.h" />
     <ClInclude Include="DockSshCredentials.h" />
+    <ClInclude Include="DockRemoteSyncCredentials.h" />
     <ClCompile Include="DockHistoryHost.cpp" />
     <ClCompile Include="DockProcessRunner.cpp" />
       <ClCompile Include="DockCliRuntime.cpp" /><ClCompile Include="DockAgentBootstrap.cpp" />
