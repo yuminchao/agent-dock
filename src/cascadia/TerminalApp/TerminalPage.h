@@ -387,6 +387,13 @@ namespace winrt::TerminalApp::implementation
         void _DockNewTerminal();
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
         void _DockInitializeSsh();
+        // 接入远程会话同步设置面板、窗口路由与会话输出监听。Raises: XAML 事件注册失败。
+        void _DockInitializeRemoteSync();
+        void _DockEnsureRemoteSyncRegistered();
+        void _DockBindRemoteSyncStatusCallback();
+        void _DockApplyRemoteSyncSettings(const agent_dock::DockSettings& settings);
+        void _DockSyncRemoteSessions() noexcept;
+        void _DockTeardownRemoteSync() noexcept;
         // 从已保存的名称中选择连接。Returns: 异步完成。
         safe_void_coroutine _DockChooseSsh();
         // 按保存的名称打开 SSH。Args: name: 连接名称。Raises: 错误在侧栏显示。
@@ -553,6 +560,15 @@ namespace winrt::TerminalApp::implementation
         std::shared_ptr<agent_dock::DockPageTerminalBackend::Endpoint> _dockHostEndpoint;
         std::shared_ptr<agent_dock::DockWorkbenchServices> _dockWorkbench;
         std::shared_ptr<agent_dock::WorkbenchSubscription> _dockWorkbenchSubscription;
+        struct DockRemoteOutputSubscription
+        {
+            uint64_t contentId{};
+            winrt::Microsoft::Terminal::Control::TermControl::TerminalOutput_revoker revoker;
+        };
+        std::shared_ptr<agent_dock::remote_sync::DockRemoteSync> _dockRemoteSync;
+        std::shared_ptr<uint64_t> _dockRemoteSyncRegistration;
+        uint64_t _dockRemoteSyncRegisteredWindow{};
+        std::map<std::wstring, DockRemoteOutputSubscription> _dockRemoteOutputRevokers;
         Windows::Foundation::Collections::IMapView<hstring, hstring> _dockSshLaunchEnvironment{ nullptr };
         agent_dock::WorkbenchSnapshot _dockWorkbenchSnapshot;
         // 同步注册已赋予窗口身份的端点，模型异步加载。Returns: 无。Raises: 路径或注册错误。

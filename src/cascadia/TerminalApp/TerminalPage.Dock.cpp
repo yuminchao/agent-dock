@@ -13,9 +13,11 @@
 #include "DockSearch.h"
 #include "DockSsh.h"
 #include "DockActiveSessions.h"
+#include "DockRemoteSyncCredentials.h"
 #include "DockCliRuntime.h"
 #include "DockServiceHosts.h"
 #include <atomic>
+#include <cmath>
 #include <filesystem>
 #include <cwctype>
 #include <shlobj.h>
@@ -634,7 +636,11 @@ namespace winrt::TerminalApp::implementation
             syncProxyFields(sidebar->Settings());
             sidebar->SettingsChanged = [weak = get_weak(), syncProxyFields](const agent_dock::DockSettings& s) {
                 syncProxyFields(s);
-                if (const auto self = weak.get()) self->_QueueDockRefresh();
+                if (const auto self = weak.get())
+                {
+                    self->_DockApplyRemoteSyncSettings(s);
+                    self->_QueueDockRefresh();
+                }
             };
             proxyFields.Children().Append(proxyAddress);
             proxyFields.Children().Append(proxyPort);
@@ -752,6 +758,7 @@ namespace winrt::TerminalApp::implementation
             if(auto self=weak.get()) {
                 const auto nav=get_self<implementation::DockSidebar>(self->DockNavigation());
                 nav->SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                nav->RemoteSyncPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
                 nav->SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Visible);
                 nav->SettingsContent().Content(nav->AppearancePanel());
                 const auto action=std::exchange(settingsState->pendingMenu,0);
@@ -937,6 +944,7 @@ namespace winrt::TerminalApp::implementation
                 if (const auto self = weak.get()) self->_DockNewTerminal();
             });
             _DockInitializeSsh();
+            _DockInitializeRemoteSync();
             sidebar->NewTerminalButton().Click([weak = get_weak()](auto&&, auto&&) {
                 if (const auto self = weak.get()) self->_DockNewTerminal();
             });
@@ -1919,6 +1927,402 @@ namespace winrt::TerminalApp::implementation
         });
     }
 
+    void TerminalPage::_DockEnsureRemoteSyncRegistered()
+    {
+        if (!_dockRemoteSync)
+        {
+            _dockRemoteSync = (_dockWorkbench ? _dockWorkbench : agent_dock::DockWorkbenchServices::Shared())->RemoteSync();
+        }
+        const auto windowId = WindowProperties().WindowId();
+        if (!_dockRemoteSync || windowId == 0 || (_dockRemoteSyncRegistration && _dockRemoteSyncRegisteredWindow == windowId))
+        {
+            return;
+        }
+        _dockRemoteSyncRegistration.reset();
+        _dockRemoteSyncRegisteredWindow = windowId;
+        const auto dispatcher = Dispatcher();
+        const auto weak = get_weak();
+        _dockRemoteSync->RegisterWindow(windowId, [weak, dispatcher](std::wstring sessionId, std::string utf8Input) {
+            if (!dispatcher || utf8Input.empty())
+            {
+                return;
+            }
+            dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                                [weak, sessionId = std::move(sessionId), utf8Input = std::move(utf8Input)]() {
+                                    if (const auto self = weak.get())
+                                    {
+                                        if (const auto control = self->_DockFindRunningControl(sessionId))
+                                        {
+                                            control.SendInput(winrt::to_hstring(utf8Input));
+                                        }
+                                    }
+                                });
+        });
+        _dockRemoteSyncRegistration = std::shared_ptr<uint64_t>(
+            new uint64_t{ windowId },
+            [weakSync = std::weak_ptr<agent_dock::remote_sync::DockRemoteSync>{ _dockRemoteSync }](uint64_t* id) {
+                if (const auto sync = weakSync.lock())
+                {
+                    sync->UnregisterWindow(*id);
+                }
+                delete id;
+            });
+    }
+
+    void TerminalPage::_DockBindRemoteSyncStatusCallback()
+    {
+        if (!_dockRemoteSync)
+        {
+            return;
+        }
+        const auto dispatcher = Dispatcher();
+        const auto weak = get_weak();
+        _dockRemoteSync->SetStatusCallback(
+            [weak, dispatcher](agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, std::wstring detail) {
+                if (!dispatcher)
+                {
+                    return;
+                }
+                dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
+                                    [weak, state, syncedSessions, detail = std::move(detail)]() {
+                                        if (const auto self = weak.get())
+                                        {
+                                            const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                                            nav->UpdateRemoteSyncStatus(state, syncedSessions, detail);
+                                        }
+                                    });
+            });
+    }
+
+    void TerminalPage::_DockTeardownRemoteSync() noexcept
+    {
+        try
+        {
+            _dockRemoteOutputRevokers.clear();
+            _dockRemoteSyncRegistration.reset();
+            _dockRemoteSyncRegisteredWindow = 0;
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION();
+        }
+    }
+
+    void TerminalPage::_DockApplyRemoteSyncSettings(const agent_dock::DockSettings& settings)
+    {
+        try
+        {
+            if (!_dockRemoteSync)
+            {
+                _dockRemoteSync = (_dockWorkbench ? _dockWorkbench : agent_dock::DockWorkbenchServices::Shared())->RemoteSync();
+            }
+            if (!_dockRemoteSync)
+            {
+                return;
+            }
+            _DockEnsureRemoteSyncRegistered();
+
+            auto effective = settings.remoteSync;
+            const auto ensuredDeviceId = agent_dock::remote_sync::EnsureDeviceId(effective.deviceId);
+            if (ensuredDeviceId != effective.deviceId)
+            {
+                effective.deviceId = ensuredDeviceId;
+                try
+                {
+                    const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+                    sidebar->UpdateSettings([&](agent_dock::DockSettings& s) {
+                        s.remoteSync.deviceId = ensuredDeviceId;
+                    });
+                    return;
+                }
+                catch (...)
+                {
+                    LOG_CAUGHT_EXCEPTION();
+                }
+            }
+
+            _dockRemoteSync->Configure(effective);
+            _DockSyncRemoteSessions();
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            sidebar->UpdateRemoteSyncStatus(_dockRemoteSync->CurrentState(), _dockRemoteSync->SyncedSessionCount());
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION();
+        }
+    }
+
+    void TerminalPage::_DockSyncRemoteSessions() noexcept
+    {
+        try
+        {
+            if (!_dockRemoteSync)
+            {
+                return;
+            }
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const bool enabled = sidebar->Settings().remoteSync.enabled;
+            if (!enabled)
+            {
+                _dockRemoteOutputRevokers.clear();
+                if (_dockRemoteSyncRegisteredWindow != 0)
+                {
+                    _dockRemoteSync->UpdateWindowSessions(_dockRemoteSyncRegisteredWindow, {});
+                }
+                return;
+            }
+
+            _DockEnsureRemoteSyncRegistered();
+            const auto windowId = _dockRemoteSyncRegisteredWindow;
+            if (windowId == 0)
+            {
+                return;
+            }
+
+            struct OwnedSession
+            {
+                std::wstring sessionId;
+                winrt::Microsoft::Terminal::Control::TermControl control{ nullptr };
+                int32_t cols{ 120 };
+                int32_t rows{ 36 };
+            };
+
+            std::vector<agent_dock::remote_sync::RemoteSessionDescriptor> descriptors;
+            std::vector<OwnedSession> ownedSessions;
+            std::set<std::wstring> activeSessionIds;
+
+            const auto running = agent_dock::CollectRunningSessions(_dockWorkbenchSnapshot);
+            descriptors.reserve(running.size());
+            ownedSessions.reserve(running.size());
+
+            for (const auto& session : running)
+            {
+                const auto control = _DockFindRunningControl(session.appSessionId);
+                if (!control)
+                {
+                    continue;
+                }
+
+                int32_t cols = 120;
+                int32_t rows = 36;
+                try
+                {
+                    const auto charDims = control.CharacterDimensions();
+                    const auto actualW = control.ActualWidth();
+                    const auto actualH = control.ActualHeight();
+                    if (std::isfinite(charDims.Width) && charDims.Width > 0.5 &&
+                        std::isfinite(actualW) && actualW > 0.0)
+                    {
+                        cols = std::clamp(static_cast<int32_t>(std::floor(actualW / charDims.Width)), 20, 400);
+                    }
+                    if (std::isfinite(charDims.Height) && charDims.Height > 0.5 &&
+                        std::isfinite(actualH) && actualH > 0.0)
+                    {
+                        rows = std::clamp(static_cast<int32_t>(std::floor(actualH / charDims.Height)), 10, 120);
+                    }
+                }
+                catch (...)
+                {
+                }
+
+                descriptors.push_back({
+                    session.appSessionId,
+                    session.workspaceId,
+                    session.workspaceName,
+                    session.agentId,
+                    session.agentName,
+                    session.name,
+                    cols,
+                    rows
+                });
+                activeSessionIds.insert(session.appSessionId);
+                ownedSessions.push_back({ session.appSessionId, control, cols, rows });
+            }
+
+            _dockRemoteSync->UpdateWindowSessions(windowId, std::move(descriptors));
+
+            for (auto it = _dockRemoteOutputRevokers.begin(); it != _dockRemoteOutputRevokers.end();)
+            {
+                if (!activeSessionIds.contains(it->first))
+                {
+                    it = _dockRemoteOutputRevokers.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+
+            for (const auto& owned : ownedSessions)
+            {
+                const auto contentId = owned.control.ContentId();
+                const auto existing = _dockRemoteOutputRevokers.find(owned.sessionId);
+                if (existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == contentId)
+                {
+                    continue;
+                }
+
+                std::string utf8Snapshot;
+                try
+                {
+                    const auto rawBuffer = owned.control.ReadEntireBuffer();
+                    if (!rawBuffer.empty())
+                    {
+                        const auto fullUtf8 = winrt::to_string(rawBuffer);
+                        agent_dock::remote_sync::AppendUtf8RingBuffer(
+                            utf8Snapshot,
+                            fullUtf8,
+                            agent_dock::remote_sync::DefaultSessionBufferBytes);
+                    }
+                }
+                catch (...)
+                {
+                    LOG_CAUGHT_EXCEPTION();
+                }
+
+                _dockRemoteSync->SeedSessionSnapshot(owned.sessionId, owned.cols, owned.rows, utf8Snapshot);
+                auto revoker = owned.control.TerminalOutput(
+                    winrt::auto_revoke,
+                    [remoteSync = _dockRemoteSync, sessionId = owned.sessionId](auto&&, winrt::hstring const& chunk) {
+                        if (!chunk.empty())
+                        {
+                            remoteSync->PushSessionOutput(sessionId, winrt::to_string(chunk));
+                        }
+                    });
+                _dockRemoteOutputRevokers[owned.sessionId] = { contentId, std::move(revoker) };
+            }
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION();
+        }
+    }
+
+    void TerminalPage::_DockInitializeRemoteSync()
+    {
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto weak = get_weak();
+
+        _dockRemoteSync = (_dockWorkbench ? _dockWorkbench : agent_dock::DockWorkbenchServices::Shared())->RemoteSync();
+        _DockEnsureRemoteSyncRegistered();
+        _DockBindRemoteSyncStatusCallback();
+
+        Unloaded([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->_DockTeardownRemoteSync();
+            }
+        });
+
+        sidebar->RemoteSyncButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                bool hasToken = false;
+                try { hasToken = agent_dock::remote_sync::HasToken(); } catch (...) { }
+                nav->SyncRemoteSyncFields(nav->Settings().remoteSync, hasToken);
+                self->_DockBindRemoteSyncStatusCallback();
+                if (self->_dockRemoteSync)
+                {
+                    nav->UpdateRemoteSyncStatus(
+                        self->_dockRemoteSync->CurrentState(),
+                        self->_dockRemoteSync->SyncedSessionCount());
+                }
+            }
+        });
+
+        sidebar->RemoteSyncSaveButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                const bool enabled = nav->RemoteSyncToggle().IsOn();
+                const std::wstring serverUrl{ nav->RemoteSyncUrlBox().Text() };
+                const std::wstring deviceName{ nav->RemoteSyncDeviceNameBox().Text() };
+                std::wstring newToken{ nav->RemoteSyncTokenBox().Password() };
+                const auto wipeToken = wil::scope_exit([&] {
+                    if (!newToken.empty())
+                    {
+                        SecureZeroMemory(newToken.data(), newToken.size() * sizeof(wchar_t));
+                    }
+                });
+
+                try
+                {
+                    if (!newToken.empty())
+                    {
+                        agent_dock::remote_sync::SaveToken(newToken);
+                        nav->RemoteSyncTokenBox().Password(L"");
+                    }
+                }
+                catch (...)
+                {
+                    nav->RemoteSyncStatusText().Text(L"状态：接入密钥格式不合法或无法写入凭据管理器");
+                    return;
+                }
+
+                try
+                {
+                    const auto deviceId = agent_dock::remote_sync::EnsureDeviceId(nav->Settings().remoteSync.deviceId);
+                    nav->UpdateSettings([&](agent_dock::DockSettings& s) {
+                        s.remoteSync.enabled = enabled;
+                        s.remoteSync.serverUrl = serverUrl;
+                        s.remoteSync.deviceName = deviceName;
+                        s.remoteSync.deviceId = deviceId;
+                    });
+                    if (self->_dockRemoteSync)
+                    {
+                        nav->UpdateRemoteSyncStatus(
+                            self->_dockRemoteSync->CurrentState(),
+                            self->_dockRemoteSync->SyncedSessionCount());
+                    }
+                }
+                catch (...)
+                {
+                    nav->RemoteSyncStatusText().Text(L"状态：无法保存远程同步配置");
+                }
+            }
+        });
+
+        sidebar->RemoteSyncReconnectButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get(); self && self->_dockRemoteSync)
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                self->_DockEnsureRemoteSyncRegistered();
+                self->_DockBindRemoteSyncStatusCallback();
+                self->_dockRemoteSync->ReconnectNow();
+                nav->UpdateRemoteSyncStatus(
+                    self->_dockRemoteSync->CurrentState(),
+                    self->_dockRemoteSync->SyncedSessionCount());
+            }
+        });
+
+        sidebar->RemoteSyncClearTokenButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                try
+                {
+                    agent_dock::remote_sync::RemoveToken();
+                    nav->RemoteSyncTokenBox().Password(L"");
+                    nav->SyncRemoteSyncFields(nav->Settings().remoteSync, false);
+                    if (self->_dockRemoteSync)
+                    {
+                        self->_dockRemoteSync->Configure(nav->Settings().remoteSync);
+                        nav->UpdateRemoteSyncStatus(
+                            self->_dockRemoteSync->CurrentState(),
+                            self->_dockRemoteSync->SyncedSessionCount());
+                    }
+                }
+                catch (...)
+                {
+                    nav->RemoteSyncStatusText().Text(L"状态：无法清除接入密钥");
+                }
+            }
+        });
+
+        _DockApplyRemoteSyncSettings(sidebar->Settings());
+    }
+
     // 显示已保存的连接名称。Returns: 选中后打开终端。
     safe_void_coroutine TerminalPage::_DockChooseSsh()
     {
@@ -2603,6 +3007,7 @@ namespace winrt::TerminalApp::implementation
         for (auto& entry : _dockRecentSessionNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);
         for (auto& entry : _dockNativeNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);
         if (_tabView) _DockPaintSelectedTab(_GetFocusedTab());
+        _DockSyncRemoteSessions();
 
     }
 
@@ -3140,6 +3545,13 @@ namespace winrt::TerminalApp::implementation
         {
             if (closed)
             {
+                for (auto it = _dockRemoteOutputRevokers.begin(); it != _dockRemoteOutputRevokers.end();)
+                {
+                    if (it->second.contentId == contentId)
+                        it = _dockRemoteOutputRevokers.erase(it);
+                    else
+                        ++it;
+                }
                 try
                 {
                     if (const auto host = _dockTerminalHost.lock()) host->Exited(entry->second);

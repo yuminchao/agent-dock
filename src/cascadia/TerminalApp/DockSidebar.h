@@ -5,6 +5,7 @@
 #include "winrt/Windows.UI.Core.h"
 #include "DockSidebar.g.h"
 #include "DockSettings.h"
+#include "DockRemoteSync.h"
 #include <atomic>
 #include <filesystem>
 #include <functional>
@@ -33,6 +34,15 @@ namespace winrt::TerminalApp::implementation
         void SetStartupBehavior(std::wstring behavior);
         void UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate);
         bool ReloadSettingsFromDisk(bool reportError);
+        // 切换「设置与工具」右侧面板至远程同步页，并隐藏其余面板。
+        void ShowRemoteSyncPanel();
+        // 隐藏远程同步面板。
+        void HideRemoteSyncPanel();
+        // 将远程同步配置和密钥存在状态同步至表单控件（不回显明文密钥）。
+        void SyncRemoteSyncFields(const agent_dock::DockRemoteSyncSettings& settings, bool hasToken);
+        // 根据远程同步状态更新中文状态提示文本。
+        void UpdateRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, const std::wstring& detail = {});
+        static std::wstring FormatRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions);
         std::function<void(uint32_t)> SessionPreviewLimitChanged;
         std::function<void(const agent_dock::DockSettings&)> SettingsChanged;
     private:

@@ -178,6 +178,7 @@
                     <Button x:Name="NativeMenuButton" Content="终端菜单" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="原生终端菜单与设置" />
                     <Button x:Name="WindowLayoutButton" Content="窗口布局" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="WindowLayoutButton" AutomationProperties.Name="命名窗口工作区菜单" />
                     <Button x:Name="SshSettingsButton" Content="SSH" Style="{StaticResource DockSettingsMenuItemStyle}" />
+                    <Button x:Name="RemoteSyncButton" Content="远程同步" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockRemoteSyncButton" />
                     <Button x:Name="OpenSettingsFileButton" Content="打开配置文件" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockOpenSettingsFile" />
                 </StackPanel>
             </ScrollViewer>
@@ -236,6 +237,20 @@
                                 <Button x:Name="SshDeleteButton" Content="删除" IsEnabled="False" />
                             </StackPanel>
                             <TextBlock x:Name="SshStatus" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <StackPanel x:Name="RemoteSyncPanel" Spacing="12" MaxWidth="640" HorizontalAlignment="Stretch" Visibility="Collapsed">
+                            <TextBlock Text="远程同步" FontSize="24" />
+                            <TextBlock Text="将活跃会话实时同步到 agent-dock-server，供手机浏览器查看与回复" Opacity="0.75" TextWrapping="Wrap" />
+                            <ToggleSwitch x:Name="RemoteSyncToggle" Header="启用远程同步" OnContent="已开启" OffContent="已关闭" AutomationProperties.AutomationId="DockRemoteSyncToggle" />
+                            <TextBox x:Name="RemoteSyncUrlBox" Header="服务端地址" PlaceholderText="例如 https://ymc.pub:8080/dock" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AutomationProperties.AutomationId="DockRemoteSyncUrlBox" />
+                            <PasswordBox x:Name="RemoteSyncTokenBox" Header="接入密钥" PlaceholderText="输入与服务端 AGENT_SYNC_TOKEN 一致的密钥" AutomationProperties.AutomationId="DockRemoteSyncTokenBox" />
+                            <TextBox x:Name="RemoteSyncDeviceNameBox" Header="设备名称（可选）" PlaceholderText="留空时自动使用 Windows 计算机名" AutomationProperties.AutomationId="DockRemoteSyncDeviceNameBox" />
+                            <TextBlock x:Name="RemoteSyncStatusText" Text="状态：未启用" TextWrapping="Wrap" Opacity="0.85" AutomationProperties.AutomationId="DockRemoteSyncStatusText" />
+                            <StackPanel Orientation="Horizontal" Spacing="10">
+                                <Button x:Name="RemoteSyncSaveButton" Content="保存并应用" AutomationProperties.AutomationId="DockRemoteSyncSaveButton" />
+                                <Button x:Name="RemoteSyncReconnectButton" Content="重新连接" AutomationProperties.AutomationId="DockRemoteSyncReconnectButton" />
+                                <Button x:Name="RemoteSyncClearTokenButton" Content="清除密钥" AutomationProperties.AutomationId="DockRemoteSyncClearTokenButton" />
+                            </StackPanel>
                         </StackPanel>
                   </Grid>
                 </ScrollViewer>

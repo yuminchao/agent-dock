@@ -79,6 +79,7 @@ namespace agent_dock
         std::shared_ptr<DockTerminalHost> host;
         std::shared_ptr<DockSessionController> controller;
         std::shared_ptr<DockAgentBootstrap> bootstrap;
+        std::shared_ptr<remote_sync::DockRemoteSync> remoteSync{ std::make_shared<remote_sync::DockRemoteSync>(L"0.1.18") };
         std::shared_ptr<Worker> bootstrapWorker{std::make_shared<Worker>()};
         std::map<uint64_t, std::weak_ptr<BootstrapEndpoint>> bootstrapEndpoints;
         std::map<uint64_t, std::weak_ptr<std::atomic_bool>> windowSubscriptions;
@@ -318,6 +319,7 @@ namespace agent_dock
     std::shared_ptr<DockPageTerminalBackend> DockWorkbenchServices::Router() const {return _state->router;}
     std::shared_ptr<DockTerminalHost> DockWorkbenchServices::Host() const {return _state->host;}
     std::shared_ptr<DockTerminalContextRegistry> DockWorkbenchServices::Contexts() const {return _state->contexts;}
+    std::shared_ptr<remote_sync::DockRemoteSync> DockWorkbenchServices::RemoteSync() const { return _state->remoteSync; }
     std::shared_ptr<const std::vector<WorkspaceView>> DockWorkbenchServices::StartupWorkspaces() const
     {
         if (_state->modelPhase.load() == WorkbenchModelPhase::Ready)

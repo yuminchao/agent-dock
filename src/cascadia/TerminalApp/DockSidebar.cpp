@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 #include "pch.h"
 #include "DockSidebar.h"
+#include "DockRemoteSyncCredentials.h"
 #include "DockTreeView.h"
 #include "DockSidebarLayout.h"
 #include "DockSidebar.g.cpp"
@@ -147,6 +148,9 @@ namespace winrt::TerminalApp::implementation
         LightThemeButton().IsChecked(nextTheme == Windows::UI::Xaml::ElementTheme::Light);
         SessionPreviewLimitBox().Value(static_cast<double>(_settings.appearance.sessionPreviewLimit));
         StartupBehaviorBox().SelectedIndex(_settings.startup.behavior == L"restoreActiveSessions" ? 1 : 0);
+        bool hasRemoteToken = false;
+        try { hasRemoteToken = agent_dock::remote_sync::HasToken(); } catch (...) { }
+        SyncRemoteSyncFields(_settings.remoteSync, hasRemoteToken);
         _syncingSettingsUi = false;
         if (notify)
         {
@@ -156,6 +160,58 @@ namespace winrt::TerminalApp::implementation
                 SessionPreviewLimitChanged(_settings.appearance.sessionPreviewLimit);
             if (SettingsChanged) SettingsChanged(_settings);
         }
+    }
+
+    void DockSidebar::ShowRemoteSyncPanel()
+    {
+        SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+        SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+        RemoteSyncPanel().Visibility(Windows::UI::Xaml::Visibility::Visible);
+    }
+
+    void DockSidebar::HideRemoteSyncPanel()
+    {
+        RemoteSyncPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+    }
+
+    void DockSidebar::SyncRemoteSyncFields(const agent_dock::DockRemoteSyncSettings& settings, bool hasToken)
+    {
+        RemoteSyncToggle().IsOn(settings.enabled);
+        RemoteSyncUrlBox().Text(hstring{ settings.serverUrl });
+        RemoteSyncDeviceNameBox().Text(hstring{ settings.deviceName });
+        RemoteSyncTokenBox().Password(L"");
+        RemoteSyncTokenBox().PlaceholderText(
+            hasToken ? L"已保存密钥（留空保持不变）" : L"输入与服务端 AGENT_SYNC_TOKEN 一致的密钥");
+        RemoteSyncClearTokenButton().IsEnabled(hasToken);
+    }
+
+    std::wstring DockSidebar::FormatRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions)
+    {
+        using agent_dock::remote_sync::RemoteSyncState;
+        switch (state)
+        {
+        case RemoteSyncState::Disabled:
+            return L"状态：未启用";
+        case RemoteSyncState::Misconfigured:
+            return L"状态：配置不完整（请填写服务端地址和接入密钥）";
+        case RemoteSyncState::Connecting:
+            return L"状态：连接中...";
+        case RemoteSyncState::Connected:
+            return L"状态：已连接（已同步 " + std::to_wstring(syncedSessions) + L" 个活跃会话）";
+        case RemoteSyncState::AuthFailed:
+            return L"状态：鉴权失败（请检查接入密钥）";
+        case RemoteSyncState::Replaced:
+            return L"状态：已被另一实例接管（点击「重新连接」可接回）";
+        case RemoteSyncState::Reconnecting:
+            return L"状态：连接断开，重连中...";
+        default:
+            return L"状态：未启用";
+        }
+    }
+
+    void DockSidebar::UpdateRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, const std::wstring& /*detail*/)
+    {
+        RemoteSyncStatusText().Text(hstring{ FormatRemoteSyncStatus(state, syncedSessions) });
     }
 
     bool DockSidebar::ReloadSettingsFromDisk(bool reportError)
@@ -292,6 +348,30 @@ namespace winrt::TerminalApp::implementation
                 catch (...) { self->StatusText().Text(L"无法打开配置文件"); }
             }
         });
+        RemoteSyncButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->ShowRemoteSyncPanel();
+            }
+        });
+        SshSettingsButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->HideRemoteSyncPanel();
+            }
+        });
+        for (const auto& button : { AppearanceButton(), MemoryButton(), HistoryButton(),
+                                    UpdateButton(), NativeMenuButton(), WindowLayoutButton() })
+        {
+            button.Click([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get())
+                {
+                    self->HideRemoteSyncPanel();
+                    self->SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                    self->SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Visible);
+                }
+            });
+        }
         const auto weak = get_weak();
         SplitArea().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });
         AgentHeading().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });

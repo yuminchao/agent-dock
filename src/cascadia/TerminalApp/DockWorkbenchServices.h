@@ -2,6 +2,7 @@
 #include "DockSessionController.h"
 #include "DockPageTerminalBackend.h"
 #include "DockAgentBootstrap.h"
+#include "DockRemoteSync.h"
 
 namespace agent_dock
 {
@@ -35,6 +36,8 @@ namespace agent_dock
         std::shared_ptr<DockTerminalHost> Host() const;
         // 获取固定来源注册表。Returns: 不含 XAML 引用的上下文集合。
         std::shared_ptr<DockTerminalContextRegistry> Contexts() const;
+        // 获取进程级远程会话同步引擎单例。Returns: 共享远程同步引擎。
+        std::shared_ptr<remote_sync::DockRemoteSync> RemoteSync() const;
         // 读取进程启动时的登记。Returns: 不可修改的快照，加载中或加载失败时为空指针。
         std::shared_ptr<const std::vector<WorkspaceView>> StartupWorkspaces() const;
         // 获取运行时根目录与私有数据根目录（供交互式 .bat 检测弹窗定位脚本与结果文件）。
