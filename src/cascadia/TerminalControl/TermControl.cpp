@@ -3712,6 +3712,10 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     hstring TermControl::ReadEntireBuffer() const
     {
+        if (!_core || _IsClosing())
+        {
+            return {};
+        }
         return _core->ReadEntireBuffer();
     }
     Control::CommandHistoryContext TermControl::CommandHistory() const

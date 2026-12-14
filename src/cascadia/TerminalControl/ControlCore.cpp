@@ -2513,7 +2513,16 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
     hstring ControlCore::ReadEntireBuffer() const
     {
+        if (!_terminal || _IsClosing() || !_initializedTerminal.load(std::memory_order_relaxed))
+        {
+            return {};
+        }
+
         const auto lock = _terminal->LockForWriting();
+        if (!_initializedTerminal.load(std::memory_order_relaxed) || _IsClosing())
+        {
+            return {};
+        }
 
         const auto& textBuffer = _terminal->GetTextBuffer();
 
