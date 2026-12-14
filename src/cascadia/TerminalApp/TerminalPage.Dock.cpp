@@ -638,6 +638,11 @@ namespace winrt::TerminalApp::implementation
                 syncProxyFields(s);
                 if (const auto self = weak.get())
                 {
+                    if (self->_dockSettingsOverlayCard)
+                    {
+                        const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                        self->_dockSettingsOverlayCard.RequestedTheme(nav->SettingsDialog().RequestedTheme());
+                    }
                     self->_DockApplyRemoteSyncSettings(s);
                     self->_QueueDockRefresh();
                 }
@@ -726,7 +731,8 @@ namespace winrt::TerminalApp::implementation
                     auto view=agent_dock::history_ui::View::Create(to_string(hstring{self->_dockActiveWorkspace}),clients,
                         [weak](const auto& workspace,const auto& session) {
                             if(auto page=weak.get(); page && page->_DockLocateHistorySession(to_hstring(workspace),to_hstring(session))) {
-                                get_self<implementation::DockSidebar>(page->DockNavigation())->SettingsDialog().Hide(); return true;
+                                if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();
+                                return true;
                             } return false;
                         },[model](Json::Value& row){if(model)agent_dock::history_ui::ApplyModelLabels(row,*model);});
                     settingsState->history=view;
@@ -741,7 +747,7 @@ namespace winrt::TerminalApp::implementation
                 nav->SettingsContent().Content(settingsState->historyContent);
             }
         });
-        sidebar->SettingsDialog().Closed([weak=get_weak(),settingsState](auto&&,auto&&) {
+        _dockOnSettingsClosed = [weak=get_weak(),settingsState]() {
             if (const auto view = settingsState->memory)
             {
                 view->Stash();
@@ -770,7 +776,7 @@ namespace winrt::TerminalApp::implementation
                     }
                 });
             }
-        });
+        };
         sidebar->AddWorkspaceButton().IsEnabled(false);
         sidebar->AddAgentButton().IsEnabled(false);
         sidebar->NewTerminalButton().IsEnabled(false);
@@ -788,7 +794,7 @@ namespace winrt::TerminalApp::implementation
                 Button open;open.Content(box_value(action==1?L"打开终端菜单":L"打开窗口布局"));
                 Automation::AutomationProperties::SetAutomationId(open,action==1?L"DockOpenNativeMenu":L"DockOpenWindowLayout");
                 open.Click([weak,settingsState,action](auto&&,auto&&) {
-                    if(auto page=weak.get()) {settingsState->pendingMenu=action;get_self<implementation::DockSidebar>(page->DockNavigation())->SettingsDialog().Hide();}
+                    if(auto page=weak.get()) {settingsState->pendingMenu=action;if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();}
                 });
                 panel.Children().Append(open);
                 get_self<implementation::DockSidebar>(self->DockNavigation())->SettingsContent().Content(panel);
@@ -3636,53 +3642,141 @@ namespace winrt::TerminalApp::implementation
 
 namespace winrt::TerminalApp::implementation
 {
-    // 按当前窗口大小显示设置和预览。
-    // Args: 无。 Returns: 对话框异步完成。 Raises: 错误显示于侧栏。
+    // 按当前窗口大小在主视觉树模态浮层中显示设置和预览，避开 Win11 XAML Islands 下 ContentDialog 丢失 WM_CHAR 的平台缺陷。
+    // Args: 无。 Returns: 浮层异步完成。 Raises: 错误显示于侧栏。
     safe_void_coroutine TerminalPage::_DockShowSettings()
     {
         if (_dockSettingsOpen) co_return;
-        const auto lifetime=get_strong();
-        try {
-            const auto presenter=_dialogPresenter.get();
-            if(!presenter)co_return;
-            const auto sidebar=get_self<implementation::DockSidebar>(DockNavigation());
-            const auto root=DockNavigation().XamlRoot();
+        const auto lifetime = get_strong();
+        try
+        {
+            using namespace Windows::UI::Xaml;
+            using namespace Windows::UI::Xaml::Controls;
+
+            const auto rootGrid = Content().try_as<Controls::Grid>();
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const auto root = DockNavigation().XamlRoot();
             const auto panel = sidebar->SettingsPanel();
             const auto dialog = sidebar->SettingsDialog();
-            using namespace Windows::UI::Xaml;
-            if (!root) co_return;
+            if (!rootGrid || !root || !panel || !dialog) co_return;
+
             const auto size = root.Size();
-            const auto width = static_cast<double>(size.Width) * 0.7;
-            if (width <= 0) co_return;
-            constexpr double horizontalInsets = 50.0;
-            panel.Width(std::max(0.0, width - horizontalInsets));
-            panel.Height(std::clamp(static_cast<double>(size.Height) - 128.0, 120.0, 800.0));
-            dialog.Resources().Insert(box_value(L"ContentDialogMinWidth"), box_value(width));
-            dialog.Resources().Insert(box_value(L"ContentDialogMaxWidth"), box_value(width));
-            dialog.ApplyTemplate();
-            const auto sizeFrame = [panel, width] {
-                // 弹出层附加后可能重建模板，只在约束不一致时请求重新布局。
-                for (auto element = panel.as<FrameworkElement>(); element;
-                     element = Media::VisualTreeHelper::GetParent(element).try_as<FrameworkElement>())
+            const auto width = std::clamp(static_cast<double>(size.Width) * 0.72, 480.0, 1280.0);
+            const auto height = std::clamp(static_cast<double>(size.Height) - 96.0, 240.0, 860.0);
+            if (width <= 0 || height <= 0) co_return;
+
+            panel.Width(std::max(0.0, width - 48.0));
+            panel.Height(std::max(120.0, height - 116.0));
+            if (dialog.Content() == panel)
+            {
+                dialog.Content(nullptr);
+            }
+
+            const auto overlay = Markup::XamlReader::Load(LR"(
+                <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                      Background="#80000000"
+                      HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      AutomationProperties.AutomationId="DockSettingsOverlay">
+                    <Border x:Name="SettingsCard"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Padding="24,20,24,20"
+                            CornerRadius="8"
+                            BorderThickness="1"
+                            Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
+                            BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}"
+                            AutomationProperties.AutomationId="DockSettingsDialog">
+                        <Grid RowSpacing="14">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <TextBlock Grid.Row="0" Text="设置与工具" FontSize="20" FontWeight="SemiBold" />
+                            <ContentPresenter x:Name="SettingsHost" Grid.Row="1" />
+                            <Button x:Name="SettingsCloseButton"
+                                    Grid.Row="2"
+                                    Content="关闭"
+                                    MinWidth="96"
+                                    HorizontalAlignment="Right"
+                                    AutomationProperties.AutomationId="DockSettingsCloseButton" />
+                        </Grid>
+                    </Border>
+                </Grid>)").as<Controls::Grid>();
+            Controls::Grid::SetColumnSpan(overlay, (std::max)(1, static_cast<int32_t>(rootGrid.ColumnDefinitions().Size())));
+            Controls::Grid::SetRowSpan(overlay, (std::max)(1, static_cast<int32_t>(rootGrid.RowDefinitions().Size())));
+
+            const auto card = overlay.FindName(L"SettingsCard").as<Controls::Border>();
+            const auto settingsHost = overlay.FindName(L"SettingsHost").as<Controls::ContentPresenter>();
+            const auto closeButton = overlay.FindName(L"SettingsCloseButton").as<Controls::Button>();
+            card.Width(width);
+            card.MaxHeight(height);
+            card.RequestedTheme(dialog.RequestedTheme());
+            settingsHost.Content(panel);
+
+            struct SettingsWait
+            {
+                wil::unique_handle done{ CreateEventW(nullptr, TRUE, FALSE, nullptr) };
+                std::atomic_bool completed{};
+            };
+            const auto wait = std::make_shared<SettingsWait>();
+            THROW_LAST_ERROR_IF(!wait->done);
+            const auto finish = [wait]() {
+                if (!wait->completed.exchange(true))
                 {
-                    if (element.Name() == L"BackgroundElement")
-                    {
-                        if (element.Width() != width || element.MinWidth() != 0 || element.MaxWidth() != width)
-                        {
-                            element.MinWidth(0);
-                            element.MaxWidth(width);
-                            element.Width(width);
-                        }
-                        break;
-                    }
+                    SetEvent(wait->done.get());
                 }
             };
-            sizeFrame();
-            const auto layout = panel.LayoutUpdated(winrt::auto_revoke, [sizeFrame](auto&&, auto&&) { sizeFrame(); });
+            closeButton.Click([finish](auto&&, auto&&) { finish(); });
+            overlay.Tapped([](auto&&, const Input::TappedRoutedEventArgs& args) { args.Handled(true); });
+            overlay.KeyDown([finish](auto&&, const Input::KeyRoutedEventArgs& args) {
+                if (args.Key() == Windows::System::VirtualKey::Escape)
+                {
+                    args.Handled(true);
+                    finish();
+                }
+            });
+
+            const auto dispatcher = Dispatcher();
             _dockSettingsOpen = true;
-            const auto clearSettingsFocus = wil::scope_exit([&] { _dockSettingsOpen = false; });
-            co_await presenter.ShowDialog(dialog);
-        } catch(...) {get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"设置界面不可用，请重试");}
+            _dockCloseSettingsOverlay = finish;
+            _dockSettingsOverlayCard = card;
+            rootGrid.Children().Append(overlay);
+
+            const auto cleanupOverlay = wil::scope_exit([this, rootGrid, overlay, settingsHost, dialog, panel] {
+                _dockSettingsOpen = false;
+                _dockCloseSettingsOverlay = nullptr;
+                _dockSettingsOverlayCard = nullptr;
+                try
+                {
+                    settingsHost.Content(nullptr);
+                    dialog.Content(panel);
+                }
+                catch (...)
+                {
+                    LOG_CAUGHT_EXCEPTION();
+                }
+                uint32_t idx{};
+                if (rootGrid.Children().IndexOf(overlay, idx))
+                {
+                    rootGrid.Children().RemoveAt(idx);
+                }
+                if (_dockOnSettingsClosed)
+                {
+                    try { _dockOnSettingsClosed(); }
+                    catch (...) { LOG_CAUGHT_EXCEPTION(); }
+                }
+            });
+
+            co_await winrt::resume_on_signal(wait->done.get());
+            co_await wil::resume_foreground(dispatcher);
+        }
+        catch (...)
+        {
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"设置界面不可用，请重试");
+        }
     }
 
     // 显示原生聊天历史；服务请求全部位于工作线程。

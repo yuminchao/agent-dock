@@ -427,6 +427,9 @@ namespace winrt::TerminalApp::implementation
         safe_void_coroutine _DockShowSettings();
         bool _dockSettingsOpen{};
         bool _dockRenameOpen{};
+        std::function<void()> _dockCloseSettingsOverlay;
+        std::function<void()> _dockOnSettingsClosed;
+        Windows::UI::Xaml::FrameworkElement _dockSettingsOverlayCard{ nullptr };
         safe_void_coroutine _DockShowMemory();
         safe_void_coroutine _DockShowHistory();
         // 定位本窗口运行会话。Args: workspace: 项目；session: 会话。 Returns: 是否找到。 Raises: 无。
