@@ -509,7 +509,6 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_DockActivate(agent_dock::SessionKey key)
     {
-        _dockRecentSelection.clear();
         if (!_dockWorkbench) return;
         _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), key.workspaceId, key.agentId);
         // 显式导航可揭示已收起的来源；普通快照刷新不经过此入口。
@@ -3079,10 +3078,9 @@ namespace winrt::TerminalApp::implementation
             if (control && _dockHostInstances.contains(control.ContentId()))
             {
                 const auto& actual = _dockHostInstances.at(control.ContentId());
-                // 点击最近会话后，当前终端可能先于快照切换。用原生实例定位对应行。
-                if (actual.id == _dockRecentSelection)
-                    for (const auto& [node, key] : _dockRecentSessionNodes)
-                        if (key.appSessionId == actual.id) { selected = node; break; }
+                // 运行中的活跃会话统一优先高亮在顶部「最近活跃会话」列表，避免与下方 Agent 列表反复跳动。
+                for (const auto& [node, key] : _dockRecentSessionNodes)
+                    if (key.appSessionId == actual.id) { selected = node; break; }
                 if (!selected && _dockWorkbenchSnapshot.selectedSession)
                 {
                     const auto& expected = *_dockWorkbenchSnapshot.selectedSession;
@@ -3616,7 +3614,6 @@ namespace winrt::TerminalApp::implementation
             if (recent == node)
             {
                 _DockDismissSessionOpening();
-                _dockRecentSelection = key.appSessionId;
                 _DockSubmit({agent_dock::SessionAction::FocusRunning, {{}, key, 0}});
                 return;
             }

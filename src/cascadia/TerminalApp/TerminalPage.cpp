@@ -3420,13 +3420,178 @@ namespace winrt::TerminalApp::implementation
     }
     CATCH_LOG();
 
+    namespace
+    {
+        // 判断文本是否为 Windows 盘符绝对路径（如 E:\... 或 E:/...）。
+        // Args: text: 待检测文本。Returns: 是否为盘符绝对路径。Raises: 无。
+        bool _IsWindowsDriveAbsolutePath(std::wstring_view text) noexcept
+        {
+            if (text.size() < 3)
+            {
+                return false;
+            }
+            const wchar_t drive = text[0];
+            const bool isLetter = (drive >= L'A' && drive <= L'Z') || (drive >= L'a' && drive <= L'z');
+            return isLetter && text[1] == L':' && (text[2] == L'\\' || text[2] == L'/');
+        }
+
+        // 判断路径后缀是否属于可执行或脚本类高危扩展名（点击时只定位不直接执行）。
+        // Args: path: 本地文件路径。Returns: 是否为高危后缀。Raises: 无。
+        bool _IsDangerousExecutableExtension(const std::filesystem::path& path)
+        {
+            auto ext = path.extension().wstring();
+            std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t ch) {
+                return (ch >= L'A' && ch <= L'Z') ? static_cast<wchar_t>(ch - L'A' + L'a') : ch;
+            });
+            static constexpr std::array<std::wstring_view, 17> dangerous{
+                L".exe", L".bat", L".cmd", L".ps1", L".vbs", L".js", L".jse",
+                L".wsf", L".wsh", L".msi", L".msp", L".hta", L".scr", L".com",
+                L".pif", L".lnk", L".reg"
+            };
+            return std::ranges::find(dangerous, ext) != dangerous.end();
+        }
+
+        // 规整终端点击捕获的 Windows 绝对路径（去尾部标点、统一斜杠、剥离可选 :行号/:列号）并核验磁盘存在性。
+        // Args: raw: 原始捕获路径文本。Returns: 存在的规范路径；不存在时返回空。Raises: 无。
+        std::optional<std::filesystem::path> _ResolveExistingWindowsLocalPath(std::wstring_view raw) noexcept
+        {
+            try
+            {
+                auto trimEnd = [](std::wstring_view sv) {
+                    while (!sv.empty())
+                    {
+                        const wchar_t ch = sv.back();
+                        if (ch == L' ' || ch == L'\t' || ch == L'\r' || ch == L'\n' ||
+                            ch == L'.' || ch == L',' || ch == L';' || ch == L'\'' ||
+                            ch == L'"' || ch == L'`' || ch == L'、' || ch == L'。' ||
+                            ch == L'，' || ch == L'；')
+                        {
+                            sv.remove_suffix(1);
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+                    return sv;
+                };
+
+                std::wstring normalized{ trimEnd(raw) };
+                if (!_IsWindowsDriveAbsolutePath(normalized))
+                {
+                    return std::nullopt;
+                }
+                std::replace(normalized.begin(), normalized.end(), L'/', L'\\');
+
+                std::error_code ec;
+                std::filesystem::path direct{ normalized };
+                if (std::filesystem::exists(direct, ec) && !ec)
+                {
+                    return direct;
+                }
+
+                // 尝试剥离末尾 :行号 或 :行号:列号（仅在盘符冒号之后匹配）。
+                std::wstring_view view{ normalized };
+                for (int stripCount = 0; stripCount < 2; ++stripCount)
+                {
+                    const auto colon = view.rfind(L':');
+                    if (colon == std::wstring_view::npos || colon <= 2 || colon + 1 >= view.size())
+                    {
+                        break;
+                    }
+                    const auto suffix = view.substr(colon + 1);
+                    const bool allDigits = std::all_of(suffix.begin(), suffix.end(), [](wchar_t ch) {
+                        return ch >= L'0' && ch <= L'9';
+                    });
+                    if (!allDigits)
+                    {
+                        break;
+                    }
+                    view = view.substr(0, colon);
+                    std::filesystem::path stripped{ view };
+                    ec.clear();
+                    if (std::filesystem::exists(stripped, ec) && !ec)
+                    {
+                        return stripped;
+                    }
+                }
+            }
+            catch (...)
+            {
+                LOG_CAUGHT_EXCEPTION();
+            }
+            return std::nullopt;
+        }
+
+        // 打开已校验存在的本地文件或文件夹；按住 Shift 或遇到高危后缀时改用资源管理器定位选中。
+        // Args: hwnd: 宿主窗口；path: 已存在路径；revealInExplorer: 是否打开所在目录并选中。Returns: Win32 错误码（0 表示成功）。Raises: 无。
+        DWORD _LaunchWindowsLocalPath(HWND hwnd, const std::filesystem::path& path, bool revealInExplorer) noexcept
+        {
+            try
+            {
+                std::error_code ec;
+                const bool isDir = std::filesystem::is_directory(path, ec);
+                const bool isDriveRoot = path == path.root_path();
+                const bool selectInExplorer = (revealInExplorer && !isDriveRoot) ||
+                                              (!isDir && _IsDangerousExecutableExtension(path));
+
+                SHELLEXECUTEINFOW info{ sizeof(info) };
+                info.fMask = SEE_MASK_FLAG_NO_UI;
+                info.hwnd = hwnd;
+                info.lpVerb = L"open";
+                info.nShow = SW_SHOWNORMAL;
+
+                std::wstring explorerArgs;
+                std::wstring targetPath = path.wstring();
+                if (selectInExplorer)
+                {
+                    explorerArgs = L"/select,\"" + targetPath + L"\"";
+                    info.lpFile = L"explorer.exe";
+                    info.lpParameters = explorerArgs.c_str();
+                }
+                else
+                {
+                    info.lpFile = targetPath.c_str();
+                }
+
+                if (!ShellExecuteExW(&info))
+                {
+                    return GetLastError();
+                }
+                return ERROR_SUCCESS;
+            }
+            catch (...)
+            {
+                LOG_CAUGHT_EXCEPTION();
+                return ERROR_GEN_FAILURE;
+            }
+        }
+    }
+
     safe_void_coroutine TerminalPage::_OpenHyperlinkHandler(const IInspectable /*sender*/, const Microsoft::Terminal::Control::OpenHyperlinkEventArgs eventArgs)
     {
         const auto strongThis = get_strong();
+        const bool revealInExplorer = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
 
         try
         {
             auto uriString{ eventArgs.Uri() };
+            if (_IsWindowsDriveAbsolutePath(uriString))
+            {
+                const auto resolved = _ResolveExistingWindowsLocalPath(uriString);
+                if (!resolved)
+                {
+                    _ShowCouldNotOpenDialog(L"目标路径不存在", uriString);
+                    co_return;
+                }
+                const auto win32Err = _LaunchWindowsLocalPath(_hostingHwnd.value_or(nullptr), *resolved, revealInExplorer);
+                if (win32Err != ERROR_SUCCESS)
+                {
+                    _ShowCouldNotOpenDialog(winrt::hresult_error{ HRESULT_FROM_WIN32(win32Err) }.message(), uriString);
+                }
+                co_return;
+            }
+
             auto parsed = winrt::Windows::Foundation::Uri(uriString);
 
             std::wstring filePath;
@@ -3440,6 +3605,19 @@ namespace winrt::TerminalApp::implementation
 
             if (_IsUriSupported(parsed, launchTarget))
             {
+                if (parsed.SchemeName() == L"file" && revealInExplorer)
+                {
+                    if (const auto resolved = _ResolveExistingWindowsLocalPath(launchTarget))
+                    {
+                        const auto win32Err = _LaunchWindowsLocalPath(_hostingHwnd.value_or(nullptr), *resolved, true);
+                        if (win32Err != ERROR_SUCCESS)
+                        {
+                            _ShowCouldNotOpenDialog(winrt::hresult_error{ HRESULT_FROM_WIN32(win32Err) }.message(), uriString);
+                        }
+                        co_return;
+                    }
+                }
+
                 bool shouldLaunch{ _IsUriConsideredSomewhatSafe(parsed, launchTarget) };
 
                 if (!shouldLaunch)

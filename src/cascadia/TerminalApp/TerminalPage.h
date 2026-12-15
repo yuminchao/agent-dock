@@ -328,7 +328,6 @@ namespace winrt::TerminalApp::implementation
         agent_dock::DockSidebarPresenter _dockSidebarPresenter;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockSessionNodes;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, agent_dock::SessionKey>> _dockRecentSessionNodes;
-        std::wstring _dockRecentSelection;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockAgentNodes;
         std::set<std::wstring> _dockExpandedSessionLists;
         // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。

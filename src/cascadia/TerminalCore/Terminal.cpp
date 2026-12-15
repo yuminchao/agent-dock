@@ -1420,8 +1420,9 @@ static URegularExpressionInterner uregexInterner;
 
 PointTree Terminal::_getPatterns(til::CoordType beg, til::CoordType end) const
 {
-    static constexpr std::array<std::wstring_view, 1> patterns{
+    static constexpr std::array<std::wstring_view, 2> patterns{
         LR"(\b(?:https?|ftp|file)://[-A-Za-z0-9+&@#/%?=~_|$!:,.;]*[A-Za-z0-9+&@#/%=~_|$])",
+        LR"((?<![A-Za-z0-9_/:])[A-Za-z]:[\\/][^\s"'<>|*?\x00-\x1f()\[\]{}]+)",
     };
 
     if (!_detectURLs)
