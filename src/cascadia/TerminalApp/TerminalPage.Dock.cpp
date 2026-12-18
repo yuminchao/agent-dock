@@ -30,6 +30,17 @@ namespace winrt::TerminalApp::implementation
 {
     namespace
     {
+        using agent_dock::diagnostics::Level;
+
+        // 仅记录受控字段和错误码。Args: event 为操作，detail 为原因。Returns: 无。Raises: 无。
+        void LogSshFailure(std::string_view event, std::wstring_view detail = L"exception") noexcept
+        {
+            const auto code = wil::ResultFromCaughtException();
+            wchar_t fields[160]{};
+            swprintf_s(fields, L"reason=%.*s hresult=0x%08X", static_cast<int>(detail.size()), detail.data(), static_cast<unsigned>(code));
+            agent_dock::diagnostics::Log(Level::Warn, "ssh", event, fields);
+        }
+
         struct DockDragTicket
         {
             winrt::guid token;
@@ -473,7 +484,7 @@ namespace winrt::TerminalApp::implementation
         DockSessionOpening().Visibility(Visibility::Visible);
         TabContent().IsHitTestVisible(false);
         DockSessionBack().Focus(Windows::UI::Xaml::FocusState::Programmatic);
-        _DockPaintSelectedTab(_GetFocusedTab());
+        _RefreshDock();
 
         const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
         _dockWorkbench->Submit(std::move(command), [weak = get_weak(), queue](auto result) {
@@ -511,13 +522,6 @@ namespace winrt::TerminalApp::implementation
     {
         if (!_dockWorkbench) return;
         _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), key.workspaceId, key.agentId);
-        // 显式导航可揭示已收起的来源；普通快照刷新不经过此入口。
-        for (const auto& [node, sessionId] : _dockSessionNodes) if (sessionId == key.appSessionId)
-        {
-            for (auto parent = node.Parent(); parent; parent = parent.Parent()) parent.IsExpanded(true);
-            if (const auto element = node.Content().try_as<Windows::UI::Xaml::FrameworkElement>()) element.StartBringIntoView();
-            break;
-        }
         for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
             for (const auto& agent : workspace.agents)
                 for (const auto& session : agent.sessions)
@@ -525,6 +529,8 @@ namespace winrt::TerminalApp::implementation
                     if (session.key.appSessionId == key.appSessionId && session.status.phase == agent_dock::InstancePhase::Running)
                     {
                         _DockDismissSessionOpening();
+                        for (const auto& [node, recent] : _dockRecentSessionNodes)
+                            if (recent.appSessionId == key.appSessionId) { _dockSidebarPresenter.Select(node); break; }
                         GUID id{};
                         check_hresult(CoCreateGuid(&id));
                         _dockWorkbench->Activate(std::move(key), WindowProperties().WindowId(), std::wstring{to_hstring(id)});
@@ -542,7 +548,7 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get())
             {
                 self->_DockDismissSessionOpening();
-                self->_DockPaintSelectedTab(self->_GetFocusedTab());
+                self->_RefreshDock();
                 self->_FocusCurrentTab(true);
             }
         });
@@ -1755,7 +1761,7 @@ namespace winrt::TerminalApp::implementation
                     const auto cfg = agent_dock::ssh::SystemConfigPath();
                     systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
                 }
-                catch (...) { }
+                catch (...) { LogSshFailure("system-config-load-failed"); }
             }
             return agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
         };
@@ -1810,7 +1816,7 @@ namespace winrt::TerminalApp::implementation
                 nav->SshSettingsPanel().Visibility(Visibility::Visible);
                 nav->SshStatus().Text(L"");
                 try { refresh({}); }
-                catch (...) { nav->SshStatus().Text(L"无法读取 SSH 连接配置"); }
+                catch (...) { LogSshFailure("profile-load-failed"); nav->SshStatus().Text(L"无法读取 SSH 连接配置"); }
                 const auto name = nav->SshName();
                 name.UpdateLayout();
                 name.Focus(FocusState::Programmatic);
@@ -1831,7 +1837,7 @@ namespace winrt::TerminalApp::implementation
                     showFields(*entry);
                     nav->SshStatus().Text(entry->fromSystemConfig ? L"来自系统 ~/.ssh/config（只读）；保存将写入本地覆盖配置" : L"");
                 }
-                catch (...) { nav->SshStatus().Text(L"无法读取所选 SSH 连接"); }
+                catch (...) { LogSshFailure("profile-load-failed"); nav->SshStatus().Text(L"无法读取所选 SSH 连接"); }
             }
         });
         sidebar->SshNewButton().Click([weak, showFields](auto&&, auto&&) {
@@ -1866,10 +1872,11 @@ namespace winrt::TerminalApp::implementation
                     const auto entry = std::ranges::find(saved, name, &Connection::name);
                     if (entry == saved.end()) return;
                     agent_dock::ssh::RemovePassword(agent_dock::ssh::PasswordTarget(*entry));
+                    agent_dock::diagnostics::Log(Level::Info, "ssh", "password-cleared");
                     refresh(name);
                     nav->SshStatus().Text(L"已清除保存的密码");
                 }
-                catch (...) { nav->SshStatus().Text(L"无法清除保存的密码"); }
+                catch (...) { LogSshFailure("password-clear-failed"); nav->SshStatus().Text(L"无法清除保存的密码"); }
             }
         });
         const auto update = [weak, refresh, selectedProfileName](bool remove) {
@@ -1883,6 +1890,7 @@ namespace winrt::TerminalApp::implementation
                 const auto existing = std::ranges::find(saved, previous, &Connection::name);
                 if (remove && existing == saved.end())
                 {
+                    agent_dock::diagnostics::Log(Level::Warn, "ssh", "profile-delete-failed", L"reason=readonly");
                     nav->SshStatus().Text(L"系统 ~/.ssh/config 条目为只读，无法在此删除");
                     return;
                 }
@@ -1900,9 +1908,15 @@ namespace winrt::TerminalApp::implementation
                     Connection profile{ std::wstring{ nav->SshName().Text() }, std::wstring{ nav->SshHost().Text() },
                                         std::wstring{ nav->SshUser().Text() }, std::wstring{ nav->SshPort().Text() },
                                         useKey ? std::wstring{ nav->SshKey().Text() } : std::wstring{}, useKey, false };
-                    agent_dock::ssh::Validate(profile);
+                    try { agent_dock::ssh::Validate(profile); }
+                    catch (const std::invalid_argument& error)
+                    {
+                        agent_dock::diagnostics::Log(Level::Warn, "ssh", "profile-save-rejected", std::format(L"detail={}", to_hstring(error.what()).c_str()));
+                        throw;
+                    }
                     if (std::ranges::find(saved, profile.name, &Connection::name) != saved.end())
                     {
+                        agent_dock::diagnostics::Log(Level::Warn, "ssh", "profile-save-rejected", L"reason=duplicate_name");
                         nav->SshStatus().Text(L"连接名称已存在");
                         return;
                     }
@@ -1918,11 +1932,12 @@ namespace winrt::TerminalApp::implementation
                 nav->UpdateSettings([&](agent_dock::DockSettings& s) { s.ssh.profiles = saved; });
                 if (!previousPasswordTarget.empty() && previousPasswordTarget != passwordTarget)
                     agent_dock::ssh::RemovePassword(previousPasswordTarget);
+                agent_dock::diagnostics::Log(Level::Info, "ssh", remove ? "profile-deleted" : "profile-saved");
                 refresh(name);
                 nav->SshStatus().Text(remove ? L"连接已删除" : L"连接已保存");
             }
             catch (const std::invalid_argument&) { nav->SshStatus().Text(L"请检查名称、主机、账号、端口和私钥绝对路径"); }
-            catch (...) { nav->SshStatus().Text(L"无法保存 SSH 连接配置"); }
+            catch (...) { LogSshFailure(remove ? "profile-delete-failed" : "profile-save-failed"); nav->SshStatus().Text(L"无法保存 SSH 连接配置"); }
         };
         sidebar->SshSaveButton().Click([update](auto&&, auto&&) { update(false); });
         sidebar->SshDeleteButton().Click([update](auto&&, auto&&) { update(true); });
@@ -2049,7 +2064,8 @@ namespace winrt::TerminalApp::implementation
             _dockRemoteSync->Configure(effective);
             _DockSyncRemoteSessions();
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
-            sidebar->UpdateRemoteSyncStatus(_dockRemoteSync->CurrentState(), _dockRemoteSync->SyncedSessionCount());
+            const auto syncStatus = _dockRemoteSync->CurrentStatus();
+            sidebar->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
         }
         catch (...)
         {
@@ -2229,9 +2245,8 @@ namespace winrt::TerminalApp::implementation
                 self->_DockBindRemoteSyncStatusCallback();
                 if (self->_dockRemoteSync)
                 {
-                    nav->UpdateRemoteSyncStatus(
-                        self->_dockRemoteSync->CurrentState(),
-                        self->_dockRemoteSync->SyncedSessionCount());
+                    const auto syncStatus = self->_dockRemoteSync->CurrentStatus();
+                    nav->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
                 }
             }
         });
@@ -2276,9 +2291,8 @@ namespace winrt::TerminalApp::implementation
                     });
                     if (self->_dockRemoteSync)
                     {
-                        nav->UpdateRemoteSyncStatus(
-                            self->_dockRemoteSync->CurrentState(),
-                            self->_dockRemoteSync->SyncedSessionCount());
+                        const auto syncStatus = self->_dockRemoteSync->CurrentStatus();
+                        nav->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
                     }
                 }
                 catch (...)
@@ -2295,9 +2309,8 @@ namespace winrt::TerminalApp::implementation
                 self->_DockEnsureRemoteSyncRegistered();
                 self->_DockBindRemoteSyncStatusCallback();
                 self->_dockRemoteSync->ReconnectNow();
-                nav->UpdateRemoteSyncStatus(
-                    self->_dockRemoteSync->CurrentState(),
-                    self->_dockRemoteSync->SyncedSessionCount());
+                const auto syncStatus = self->_dockRemoteSync->CurrentStatus();
+                nav->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
             }
         });
 
@@ -2313,9 +2326,8 @@ namespace winrt::TerminalApp::implementation
                     if (self->_dockRemoteSync)
                     {
                         self->_dockRemoteSync->Configure(nav->Settings().remoteSync);
-                        nav->UpdateRemoteSyncStatus(
-                            self->_dockRemoteSync->CurrentState(),
-                            self->_dockRemoteSync->SyncedSessionCount());
+                        const auto syncStatus = self->_dockRemoteSync->CurrentStatus();
+                        nav->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
                     }
                 }
                 catch (...)
@@ -2337,7 +2349,12 @@ namespace winrt::TerminalApp::implementation
         try
         {
             const auto presenter = _dialogPresenter.get();
-            if (!presenter) co_return;
+            agent_dock::diagnostics::Log(Level::Info, "ssh", "choose-start");
+            if (!presenter)
+            {
+                agent_dock::diagnostics::Log(Level::Warn, "ssh", "choose-skipped", L"reason=no_presenter");
+                co_return;
+            }
             const auto& sshSettings = sidebar->Settings().ssh;
             std::vector<agent_dock::ssh::Connection> systemProfiles;
             if (sshSettings.syncSystemConfig)
@@ -2347,7 +2364,7 @@ namespace winrt::TerminalApp::implementation
                     const auto cfg = agent_dock::ssh::SystemConfigPath();
                     systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
                 }
-                catch (...) { }
+                catch (...) { LogSshFailure("system-config-load-failed"); }
             }
             const auto saved = agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
             ContentDialog dialog;
@@ -2375,10 +2392,12 @@ namespace winrt::TerminalApp::implementation
             if (co_await presenter.ShowDialog(dialog) == ContentDialogResult::Primary && choices.SelectedItem())
             {
                 const auto selected = choices.SelectedItem().as<ComboBoxItem>();
+                agent_dock::diagnostics::Log(Level::Info, "ssh", "choose-selected");
                 _DockOpenSsh(unbox_value<hstring>(selected.Tag()));
             }
+            else agent_dock::diagnostics::Log(Level::Info, "ssh", saved.empty() ? "choose-skipped" : "choose-cancelled");
         }
-        catch (...) { sidebar->StatusText().Text(L"无法读取 SSH 连接配置"); }
+        catch (...) { LogSshFailure("choose-failed"); sidebar->StatusText().Text(L"无法读取 SSH 连接配置"); }
     }
 
     // 重新读取所选连接并启动系统 OpenSSH。
@@ -2388,6 +2407,7 @@ namespace winrt::TerminalApp::implementation
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         try
         {
+            agent_dock::diagnostics::Log(Level::Info, "ssh", "open-start");
             const auto& sshSettings = sidebar->Settings().ssh;
             std::vector<agent_dock::ssh::Connection> systemProfiles;
             if (sshSettings.syncSystemConfig)
@@ -2397,12 +2417,13 @@ namespace winrt::TerminalApp::implementation
                     const auto cfg = agent_dock::ssh::SystemConfigPath();
                     systemProfiles = agent_dock::ssh::LoadSystemConfig(cfg, cfg.parent_path().parent_path());
                 }
-                catch (...) { }
+                catch (...) { LogSshFailure("system-config-load-failed"); }
             }
             const auto profiles = agent_dock::ssh::MergeProfiles(sshSettings.profiles, systemProfiles, sshSettings.syncSystemConfig);
             const auto saved = std::ranges::find(profiles, std::wstring{ name }, &agent_dock::ssh::Connection::name);
             if (saved == profiles.end())
             {
+                agent_dock::diagnostics::Log(Level::Warn, "ssh", "open-failed", L"reason=profile_not_found");
                 sidebar->StatusText().Text(L"所选 SSH 连接已被删除");
                 return;
             }
@@ -2412,11 +2433,13 @@ namespace winrt::TerminalApp::implementation
             const auto executable = std::filesystem::path{ directory } / L"OpenSSH" / L"ssh.exe";
             if (!std::filesystem::is_regular_file(executable))
             {
+                agent_dock::diagnostics::Log(Level::Warn, "ssh", "open-failed", L"reason=openssh_missing");
                 sidebar->StatusText().Text(L"请先安装 Windows OpenSSH 客户端");
                 return;
             }
             if (!saved->fromSystemConfig && saved->useKey && !std::filesystem::is_regular_file(saved->key))
             {
+                agent_dock::diagnostics::Log(Level::Warn, "ssh", "open-failed", L"reason=key_file_missing");
                 sidebar->StatusText().Text(L"找不到配置的 SSH 私钥文件");
                 return;
             }
@@ -2439,12 +2462,22 @@ namespace winrt::TerminalApp::implementation
                 environment.Insert(agent_dock::ssh::PromptVariable, saved->user + L"@" + saved->host + L"'s password:");
                 _dockSshLaunchEnvironment = environment.GetView();
             }
+            const auto details = std::wstring{ saved->fromSystemConfig ? L"source=system" : L"source=local" } +
+                L" host=" + saved->host + L" port=" + saved->port +
+                (saved->fromSystemConfig ? L" auth=config" : saved->useKey ? L" auth=key" : L" auth=password") +
+                (savedPassword ? L" askpass=true" : L" askpass=false");
+            agent_dock::diagnostics::Log(Level::Info, "ssh", "open-launching", details);
             const auto result = _OpenNewTab(args);
-            THROW_IF_FAILED(result);
-            if (result == S_FALSE)
+            if (FAILED(result) || result == S_FALSE)
+            {
+                agent_dock::diagnostics::Log(Level::Warn, "ssh", "open-failed",
+                    result == S_FALSE ? L"reason=open_tab_returned_false" : std::format(L"reason=open_tab_hresult hresult=0x{:08X}", static_cast<unsigned>(result)));
                 sidebar->StatusText().Text(L"无法打开 SSH 终端");
+                return;
+            }
+            agent_dock::diagnostics::Log(Level::Info, "ssh", "open-succeeded");
         }
-        catch (...) { sidebar->StatusText().Text(L"无法打开 SSH 连接"); }
+        catch (...) { LogSshFailure("open-failed"); sidebar->StatusText().Text(L"无法打开 SSH 连接"); }
     }
 
     // 为当前控件绑定本窗口的会话选择入口；只从真实内容归属解析项目和 Agent。
@@ -2718,9 +2751,11 @@ namespace winrt::TerminalApp::implementation
                 activeFound = true;
                 list.SelectedItem(item);
                 sidebar->StatusText().Text(workspace.path);
+                sidebar->ExtensionProject = workspace.path;
             }
         }
         sidebar->AddAgentButton().IsEnabled(true);
+        if (!activeFound) sidebar->ExtensionProject.clear();
         sidebar->NewTerminalButton().IsEnabled(activeFound);
         {
             using namespace Microsoft::UI::Xaml::Controls;
@@ -2739,13 +2774,19 @@ namespace winrt::TerminalApp::implementation
             for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
                 for (const auto& agent : workspace.agents)
                     for (const auto& session : agent.sessions)
-                        if (session.status.phase == agent_dock::InstancePhase::Running)
+                        if (session.status.phase == agent_dock::InstancePhase::Running ||
+                            session.status.phase == agent_dock::InstancePhase::Opening ||
+                            (_dockPendingSession && session.key.appSessionId == _dockPendingSession->context.target.appSessionId))
                             active.push_back({ &session, &workspace, agent.kind });
             std::ranges::stable_sort(active, [](const ActiveRow& left, const ActiveRow& right) {
                 if (left.workspace->name != right.workspace->name)
                     return left.workspace->name < right.workspace->name;
                 if (left.workspace->id != right.workspace->id)
                     return left.workspace->id < right.workspace->id;
+                const auto opening = [&](const auto* session) {
+                    return session->status.phase != agent_dock::InstancePhase::Running;
+                };
+                if (opening(left.session) != opening(right.session)) return opening(right.session);
                 return left.session->openedOrder < right.session->openedOrder;
             });
             for (const auto& row : active)
@@ -2757,6 +2798,8 @@ namespace winrt::TerminalApp::implementation
                 const auto label = _DockTabLabel(title, nullptr, L"", false).as<Windows::UI::Xaml::Controls::UserControl>();
                 auto display = *session;
                 display.name = title;
+                if (display.status.phase != agent_dock::InstancePhase::Running)
+                    display.status.phase = agent_dock::InstancePhase::Opening;
                 agent_dock::SetDockSessionHeader(label, display, {},
                     [weak = get_weak(), key = session->key] {
                         if (const auto self = weak.get())
@@ -3048,8 +3091,8 @@ namespace winrt::TerminalApp::implementation
         Microsoft::UI::Xaml::Controls::TreeViewNode selected{nullptr};
         if (_dockPendingSession)
         {
-            for (const auto& [node, id] : _dockSessionNodes)
-                if (id == _dockPendingSession->context.target.appSessionId) { selected = node; break; }
+            for (const auto& [node, key] : _dockRecentSessionNodes)
+                if (key.appSessionId == _dockPendingSession->context.target.appSessionId) { selected = node; break; }
             _dockSidebarPresenter.Select(selected);
             return;
         }
@@ -3613,6 +3656,7 @@ namespace winrt::TerminalApp::implementation
         for (const auto& [recent, key] : _dockRecentSessionNodes)
             if (recent == node)
             {
+                if (_dockPendingSession && _dockPendingSession->context.target.appSessionId == key.appSessionId) return;
                 _DockDismissSessionOpening();
                 _DockSubmit({agent_dock::SessionAction::FocusRunning, {{}, key, 0}});
                 return;

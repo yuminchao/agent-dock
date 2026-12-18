@@ -15,6 +15,7 @@
 
 #include "DockRemoteSync.h"
 #include "DockRemoteSyncCredentials.h"
+#include "../../inc/AgentDockLog.h"
 
 #include <algorithm>
 #include <atomic>
@@ -34,6 +35,9 @@ namespace agent_dock::remote_sync
 {
     namespace
     {
+        using diagnostics::Level;
+        using diagnostics::Log;
+
         constexpr auto OutputFlushInterval = std::chrono::milliseconds(40);
         constexpr auto PingInterval = std::chrono::seconds(30);
         constexpr auto PongTimeout = std::chrono::seconds(15);
@@ -178,11 +182,44 @@ namespace agent_dock::remote_sync
 
         struct ActiveConfig
         {
-            std::wstring wsUrl;
+            ParsedWsUrl endpoint;
             std::string token;
             std::wstring deviceId;
             std::wstring deviceName;
         };
+
+        struct ConnectionResult
+        {
+            uint16_t closeCode{};
+            uint32_t httpStatus{};
+            bool connected{};
+            DWORD error{};
+            std::wstring_view reason{ L"cancelled" };
+            std::wstring detail;
+        };
+
+        // 仅记录解析后的目标地址，舍弃用户信息、查询参数和片段。
+        // Args: url 为已解析的目标。Returns: 日志字段。Raises: 内存不足时抛出 std::bad_alloc。
+        std::wstring EndpointFields(const ParsedWsUrl& url)
+        {
+            return L"host=" + url.host + L" port=" + std::to_wstring(url.port) +
+                   L" secure=" + (url.secure ? L"true" : L"false") +
+                   L" path=" + url.pathAndQuery.substr(0, url.pathAndQuery.find_first_of(L"?#"));
+        }
+    }
+
+    std::wstring DescribeWinHttpError(uint32_t code)
+    {
+        switch (code)
+        {
+        case ERROR_WINHTTP_SECURE_FAILURE: return L"TLS 证书校验失败（请检查自签名根证书是否已导入）";
+        case ERROR_WINHTTP_NAME_NOT_RESOLVED: return L"域名解析失败";
+        case ERROR_WINHTTP_CANNOT_CONNECT: return L"无法连接到服务端（请检查网络、端口或系统代理）";
+        case ERROR_WINHTTP_TIMEOUT: return L"连接超时";
+        case ERROR_WINHTTP_CONNECTION_ERROR:
+        case 12031: return L"连接被重置或中断";
+        default: return L"WinHTTP 错误 " + std::to_wstring(code);
+        }
     }
 
     void AppendUtf8RingBuffer(std::string& buffer, std::string_view chunk, size_t maxBytes)
@@ -359,6 +396,7 @@ namespace agent_dock::remote_sync
                 if (state == newState && detail.empty())
                     return true;
                 state = newState;
+                statusDetail = detail;
                 cb = statusCallback;
                 count = aggregatedSessions.size();
             }
@@ -442,16 +480,22 @@ namespace agent_dock::remote_sync
                 WinHttpCloseHandle(req);
         }
 
-        static bool SendWsText(HINTERNET hWebSocket, const std::string& payload)
+        // 记录 WebSocket 直接返回的错误码。
+        // Args: hWebSocket 为已升级的句柄，payload 为消息，result 为本次连接结果。
+        // Returns: 是否发送成功。Raises: 内存不足时抛出 std::bad_alloc。
+        static bool SendWsText(HINTERNET hWebSocket, const std::string& payload, ConnectionResult& result)
         {
-            if (!hWebSocket)
-                return false;
             const DWORD err = WinHttpWebSocketSend(
                 hWebSocket,
                 WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE,
                 const_cast<char*>(payload.data()),
                 static_cast<DWORD>(payload.size()));
-            return err == NO_ERROR;
+            if (err == NO_ERROR)
+                return true;
+            result.reason = L"send_error";
+            result.error = err;
+            result.detail = L"发送失败，" + DescribeWinHttpError(err);
+            return false;
         }
 
         std::string BuildHelloJson(const ActiveConfig& cfg) const
@@ -555,15 +599,25 @@ namespace agent_dock::remote_sync
             }
         }
 
-        void RunSingleConnection(const ActiveConfig& cfg, uint64_t myGeneration, uint16_t& outCloseCode, uint32_t& outHttpStatus, bool& outConnectedOnce)
+        // 建立连接，收发会话事件并收集本轮断开原因。
+        // Args: cfg 为本轮配置，myGeneration 为配置版本，result 接收诊断信息。
+        // Returns: 无。Raises: 内存分配或线程创建失败时抛出异常。
+        void RunSingleConnection(const ActiveConfig& cfg, uint64_t myGeneration, ConnectionResult& result)
         {
-            outCloseCode = 0;
-            outHttpStatus = 0;
-            outConnectedOnce = false;
-
-            const auto parsed = ParseNormalizedWsUrl(cfg.wsUrl);
-            if (!parsed.has_value())
-                return;
+            const auto& parsed = cfg.endpoint;
+            const auto target = EndpointFields(parsed);
+            Log(Level::Info, "remote-sync", "connect-start", target);
+            const auto warn = [&](const wchar_t* stage, DWORD error) {
+                Log(Level::Warn, "remote-sync", "connect-failed",
+                    std::wstring{ L"stage=" } + stage + L" " + target + L" win32=" + std::to_wstring(error) +
+                        L" detail=" + DescribeWinHttpError(error));
+            };
+            const auto fail = [&](const wchar_t* stage, DWORD error) {
+                warn(stage, error);
+                result.reason = L"connect_error";
+                result.error = error;
+                result.detail = DescribeWinHttpError(error);
+            };
 
             HINTERNET hSession = WinHttpOpen(
                 L"AgentDock-RemoteSync/1.0",
@@ -573,6 +627,7 @@ namespace agent_dock::remote_sync
                 0);
             if (!hSession)
             {
+                warn(L"open-auto-proxy", GetLastError());
                 hSession = WinHttpOpen(
                     L"AgentDock-RemoteSync/1.0",
                     WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
@@ -581,27 +636,28 @@ namespace agent_dock::remote_sync
                     0);
             }
             if (!hSession)
-                return;
+                return fail(L"open", GetLastError());
             const auto closeSession = wil::scope_exit([&] { WinHttpCloseHandle(hSession); });
 
-            WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 15000);
+            if (!WinHttpSetTimeouts(hSession, 10000, 10000, 15000, 15000))
+                warn(L"set-timeouts", GetLastError());
 
-            HINTERNET hConnect = WinHttpConnect(hSession, parsed->host.c_str(), parsed->port, 0);
+            HINTERNET hConnect = WinHttpConnect(hSession, parsed.host.c_str(), parsed.port, 0);
             if (!hConnect)
-                return;
+                return fail(L"connect", GetLastError());
             const auto closeConnect = wil::scope_exit([&] { WinHttpCloseHandle(hConnect); });
 
-            const DWORD reqFlags = parsed->secure ? WINHTTP_FLAG_SECURE : 0;
+            const DWORD reqFlags = parsed.secure ? WINHTTP_FLAG_SECURE : 0;
             HINTERNET hRequest = WinHttpOpenRequest(
                 hConnect,
                 L"GET",
-                parsed->pathAndQuery.c_str(),
+                parsed.pathAndQuery.c_str(),
                 nullptr,
                 WINHTTP_NO_REFERER,
                 WINHTTP_DEFAULT_ACCEPT_TYPES,
                 reqFlags);
             if (!hRequest)
-                return;
+                return fail(L"open-request", GetLastError());
 
             SetActiveHandle(activeRequestHandle, hRequest);
             const auto closeRequest = wil::scope_exit([&] { CloseActiveHandle(activeRequestHandle); });
@@ -612,7 +668,7 @@ namespace agent_dock::remote_sync
             }
 
             if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_UPGRADE_TO_WEB_SOCKET, nullptr, 0))
-                return;
+                return fail(L"set-option", GetLastError());
 
             {
                 std::wstring authHeader = L"Authorization: Bearer ";
@@ -628,19 +684,19 @@ namespace agent_dock::remote_sync
                         static_cast<DWORD>(authHeader.size()),
                         WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE))
                 {
-                    return;
+                    return fail(L"add-headers", GetLastError());
                 }
             }
 
             if (!WinHttpSendRequest(hRequest, WINHTTP_NO_ADDITIONAL_HEADERS, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0))
-                return;
+                return fail(L"send-request", GetLastError());
 
             if (!WinHttpReceiveResponse(hRequest, nullptr))
-                return;
+                return fail(L"receive-response", GetLastError());
 
             DWORD statusCode = 0;
             DWORD statusSize = sizeof(statusCode);
-            if (WinHttpQueryHeaders(
+            if (!WinHttpQueryHeaders(
                     hRequest,
                     WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                     WINHTTP_HEADER_NAME_BY_INDEX,
@@ -648,14 +704,21 @@ namespace agent_dock::remote_sync
                     &statusSize,
                     WINHTTP_NO_HEADER_INDEX))
             {
-                outHttpStatus = statusCode;
+                return fail(L"query-status", GetLastError());
             }
-            if (outHttpStatus != 101)
+            result.httpStatus = statusCode;
+            if (statusCode != 101)
+            {
+                result.reason = L"http_upgrade";
+                result.detail = L"HTTP " + std::to_wstring(statusCode);
+                Log(Level::Warn, "remote-sync", statusCode == 401 ? "auth-failed" : "connect-failed",
+                    L"stage=http-upgrade http_status=" + std::to_wstring(statusCode) + L" " + target);
                 return;
+            }
 
             HINTERNET hWebSocket = WinHttpWebSocketCompleteUpgrade(hRequest, 0);
             if (!hWebSocket)
-                return;
+                return fail(L"complete-upgrade", GetLastError());
 
             // Upgrade succeeded; request handle is no longer needed.
             CloseActiveHandle(activeRequestHandle);
@@ -669,12 +732,13 @@ namespace agent_dock::remote_sync
 
             // Disable receive timeout on upgraded WebSocket so idle connections stay open.
             DWORD zeroTimeout = 0;
-            WinHttpSetOption(hWebSocket, WINHTTP_OPTION_RECEIVE_TIMEOUT, &zeroTimeout, sizeof(zeroTimeout));
+            if (!WinHttpSetOption(hWebSocket, WINHTTP_OPTION_RECEIVE_TIMEOUT, &zeroTimeout, sizeof(zeroTimeout)))
+                warn(L"receive-timeout", GetLastError());
 
-            outConnectedOnce = true;
+            result.connected = true;
 
             // Initial handshake sequence: hello -> sessions_sync -> session_snapshot for each buffered session.
-            if (!SendWsText(hWebSocket, BuildHelloJson(cfg)))
+            if (!SendWsText(hWebSocket, BuildHelloJson(cfg), result))
                 return;
 
             std::vector<RemoteSessionDescriptor> initialSessions;
@@ -695,20 +759,23 @@ namespace agent_dock::remote_sync
                 }
             }
 
-            if (!SendWsText(hWebSocket, BuildSessionsSyncJson(initialSessions)))
+            if (!SendWsText(hWebSocket, BuildSessionsSyncJson(initialSessions), result))
                 return;
 
             for (const auto& [sid, cols, rows, data] : initialSnapshots)
             {
-                if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data)))
+                if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data), result))
                     return;
             }
 
             if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Connected, L""))
                 return;
+            Log(Level::Info, "remote-sync", "connected", target + L" sessions=" + std::to_wstring(initialSessions.size()));
 
             std::atomic<bool> disconnected{ false };
-            std::atomic<uint16_t> rxCloseCode{ 0 };
+            // 接收线程独占写入，主线程在 join 后读取。
+            USHORT rxCloseCode{};
+            DWORD rxError{};
             std::atomic<bool> awaitingPong{ false };
 
             std::thread receiverThread([&] {
@@ -733,6 +800,7 @@ namespace agent_dock::remote_sync
                     }
                     if (err != NO_ERROR)
                     {
+                        rxError = err;
                         disconnected.store(true, std::memory_order_release);
                         cv.notify_all();
                         break;
@@ -749,7 +817,7 @@ namespace agent_dock::remote_sync
                                 static_cast<DWORD>(sizeof(reasonBuf)),
                                 &reasonLen) == NO_ERROR)
                         {
-                            rxCloseCode.store(closeStatus, std::memory_order_release);
+                            rxCloseCode = closeStatus;
                         }
                         disconnected.store(true, std::memory_order_release);
                         cv.notify_all();
@@ -871,13 +939,13 @@ namespace agent_dock::remote_sync
                     }
                 }
 
-                if (shouldSendSync && !SendWsText(hWebSocket, BuildSessionsSyncJson(syncSessions)))
+                if (shouldSendSync && !SendWsText(hWebSocket, BuildSessionsSyncJson(syncSessions), result))
                     break;
 
                 bool sendFailed = false;
                 for (const auto& [sid, cols, rows, data] : snapshotsToSend)
                 {
-                    if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data)))
+                    if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data), result))
                     {
                         sendFailed = true;
                         break;
@@ -888,7 +956,7 @@ namespace agent_dock::remote_sync
 
                 for (const auto& [sid, data] : outputsToSend)
                 {
-                    if (!SendWsText(hWebSocket, BuildOutputJson(sid, data)))
+                    if (!SendWsText(hWebSocket, BuildOutputJson(sid, data), result))
                     {
                         sendFailed = true;
                         break;
@@ -901,11 +969,15 @@ namespace agent_dock::remote_sync
                 if (awaitingPong.load(std::memory_order_acquire))
                 {
                     if (now - pingSentAt >= PongTimeout)
+                    {
+                        result.reason = L"pong_timeout";
+                        result.detail = L"心跳响应超时";
                         break;
+                    }
                 }
                 else if (now - lastPing >= PingInterval)
                 {
-                    if (!SendWsText(hWebSocket, BuildPingJson()))
+                    if (!SendWsText(hWebSocket, BuildPingJson(), result))
                         break;
                     awaitingPong.store(true, std::memory_order_release);
                     pingSentAt = now;
@@ -924,7 +996,14 @@ namespace agent_dock::remote_sync
             if (receiverThread.joinable())
                 receiverThread.join();
 
-            outCloseCode = rxCloseCode.load(std::memory_order_acquire);
+            result.closeCode = rxCloseCode;
+            if (sendGracefulClose && result.detail.empty())
+            {
+                result.error = rxError;
+                result.reason = rxError ? L"receive_error" : L"close_frame";
+                result.detail = rxError ? L"接收失败，" + DescribeWinHttpError(rxError) :
+                                          L"服务端关闭连接，关闭码 " + std::to_wstring(rxCloseCode);
+            }
         }
 
         void WorkerLoop()
@@ -948,10 +1027,8 @@ namespace agent_dock::remote_sync
                 if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Connecting, L""))
                     continue;
 
-                uint16_t closeCode = 0;
-                uint32_t httpStatus = 0;
-                bool connectedOnce = false;
-                RunSingleConnection(localCfg, myGeneration, closeCode, httpStatus, connectedOnce);
+                ConnectionResult result;
+                RunSingleConnection(localCfg, myGeneration, result);
 
                 uint32_t delayMs = 0;
                 RemoteSyncState nextState = RemoteSyncState::Reconnecting;
@@ -960,17 +1037,16 @@ namespace agent_dock::remote_sync
 
                 {
                     std::lock_guard lock{ mutex };
-                    if (stopping)
-                        return;
-                    if (generation != myGeneration || !desiredEnabled || !configValid)
+                    if (stopping || generation != myGeneration || !desiredEnabled || !configValid)
                     {
                         configChangedOrStopped = true;
+                        result.reason = L"cancelled";
                     }
                     else
                     {
-                        if (connectedOnce)
+                        if (result.connected)
                             reconnectAttempt = 0;
-                        const auto decision = NextReconnectAction(closeCode, httpStatus, reconnectAttempt);
+                        const auto decision = NextReconnectAction(result.closeCode, result.httpStatus, reconnectAttempt);
                         shouldRetry = decision.shouldRetry;
                         delayMs = decision.delayMs;
                         nextState = decision.nextState;
@@ -981,6 +1057,13 @@ namespace agent_dock::remote_sync
                     }
                 }
 
+                const auto nextName = configChangedOrStopped ? L"cancelled" :
+                                      nextState == RemoteSyncState::AuthFailed ? L"AuthFailed" :
+                                      nextState == RemoteSyncState::Replaced ? L"Replaced" : L"Reconnecting";
+                Log(Level::Warn, "remote-sync", "disconnected",
+                    L"reason=" + std::wstring{ result.reason } + L" close_code=" + std::to_wstring(result.closeCode) +
+                        L" win32=" + std::to_wstring(result.error) + L" next_retry_ms=" + std::to_wstring(delayMs) +
+                        L" next_state=" + nextName);
                 if (configChangedOrStopped)
                     continue;
 
@@ -995,7 +1078,7 @@ namespace agent_dock::remote_sync
                     continue;
                 }
 
-                if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Reconnecting, L""))
+                if (!NotifyStatusIfGeneration(myGeneration, RemoteSyncState::Reconnecting, std::move(result.detail)))
                     continue;
 
                 std::unique_lock lock{ mutex };
@@ -1019,6 +1102,7 @@ namespace agent_dock::remote_sync
         uint64_t generation{};
         uint32_t reconnectAttempt{};
         RemoteSyncState state{ RemoteSyncState::Disabled };
+        std::wstring statusDetail;
         ActiveConfig config;
 
         std::map<uint64_t, WindowEntry> windows;
@@ -1052,6 +1136,7 @@ namespace agent_dock::remote_sync
 
         if (!settings.enabled)
         {
+            Log(Level::Info, "remote-sync", "configured", L"enabled=false state=Disabled");
             std::function<void(RemoteSyncState, size_t, std::wstring)> cb;
             size_t count = 0;
             {
@@ -1062,7 +1147,8 @@ namespace agent_dock::remote_sync
                 _impl->reconnectAttempt = 0;
                 ++_impl->generation;
                 WipeString(_impl->config.token);
-                _impl->config.wsUrl.clear();
+                _impl->config.endpoint = {};
+                _impl->statusDetail.clear();
                 _impl->pendingOutput.clear();
                 _impl->pendingSnapshots.clear();
                 _impl->state = RemoteSyncState::Disabled;
@@ -1077,6 +1163,7 @@ namespace agent_dock::remote_sync
         }
 
         const auto normalizedUrl = NormalizeAgentWsUrl(settings.serverUrl);
+        const auto endpoint = normalizedUrl ? ParseNormalizedWsUrl(*normalizedUrl) : std::nullopt;
         std::optional<std::string> resolvedToken;
         if (tokenOverride.has_value())
         {
@@ -1098,11 +1185,14 @@ namespace agent_dock::remote_sync
                 WipeString(*resolvedToken);
         });
 
-        if (!normalizedUrl.has_value() || !resolvedToken.has_value() || resolvedToken->empty())
+        if (!endpoint || !resolvedToken.has_value() || resolvedToken->empty())
         {
             std::function<void(RemoteSyncState, size_t, std::wstring)> cb;
             size_t count = 0;
-            const std::wstring detail = !normalizedUrl.has_value() ? L"Invalid serverUrl" : L"Missing token";
+            const std::wstring detail = !endpoint ? L"服务端地址无效" : L"缺少接入密钥";
+            Log(Level::Warn, "remote-sync", "configured", !endpoint ?
+                L"enabled=true state=Misconfigured reason=invalid_url" :
+                L"enabled=true state=Misconfigured reason=missing_token " + EndpointFields(*endpoint));
             {
                 std::lock_guard lock{ _impl->mutex };
                 _impl->desiredEnabled = true;
@@ -1111,7 +1201,8 @@ namespace agent_dock::remote_sync
                 _impl->reconnectAttempt = 0;
                 ++_impl->generation;
                 WipeString(_impl->config.token);
-                _impl->config.wsUrl.clear();
+                _impl->config.endpoint = {};
+                _impl->statusDetail = detail;
                 _impl->state = RemoteSyncState::Misconfigured;
                 cb = _impl->statusCallback;
                 count = _impl->aggregatedSessions.size();
@@ -1123,6 +1214,7 @@ namespace agent_dock::remote_sync
             return;
         }
 
+        Log(Level::Info, "remote-sync", "configured", L"enabled=true state=Connecting " + EndpointFields(*endpoint));
         std::wstring deviceId;
         try
         {
@@ -1139,7 +1231,7 @@ namespace agent_dock::remote_sync
         {
             std::lock_guard lock{ _impl->mutex };
             WipeString(_impl->config.token);
-            _impl->config.wsUrl = *normalizedUrl;
+            _impl->config.endpoint = *endpoint;
             _impl->config.token = std::move(*resolvedToken);
             _impl->config.deviceId = std::move(deviceId);
             _impl->config.deviceName = deviceName;
@@ -1149,6 +1241,7 @@ namespace agent_dock::remote_sync
             _impl->reconnectAttempt = 0;
             ++_impl->generation;
             _impl->state = RemoteSyncState::Connecting;
+            _impl->statusDetail.clear();
             _impl->EnsureWorkerStartedLocked();
             cb = _impl->statusCallback;
             count = _impl->aggregatedSessions.size();
@@ -1173,6 +1266,7 @@ namespace agent_dock::remote_sync
             ++_impl->generation;
             _impl->state = RemoteSyncState::Connecting;
             _impl->EnsureWorkerStartedLocked();
+            _impl->statusDetail.clear();
             cb = _impl->statusCallback;
             count = _impl->aggregatedSessions.size();
             started = true;
@@ -1196,6 +1290,7 @@ namespace agent_dock::remote_sync
     {
         std::function<void(RemoteSyncState, size_t, std::wstring)> cb;
         RemoteSyncState currentState = RemoteSyncState::Disabled;
+        std::wstring detail;
         size_t count = 0;
         {
             std::lock_guard lock{ _impl->mutex };
@@ -1205,17 +1300,19 @@ namespace agent_dock::remote_sync
             _impl->sessionsSyncDirty = true;
             cb = _impl->statusCallback;
             currentState = _impl->state;
+            detail = _impl->statusDetail;
             count = _impl->aggregatedSessions.size();
         }
         _impl->cv.notify_all();
         if (cb)
-            cb(currentState, count, L"");
+            cb(currentState, count, std::move(detail));
     }
 
     void DockRemoteSync::UpdateWindowSessions(uint64_t windowId, std::vector<RemoteSessionDescriptor> sessions)
     {
         std::function<void(RemoteSyncState, size_t, std::wstring)> cb;
         RemoteSyncState currentState = RemoteSyncState::Disabled;
+        std::wstring detail;
         size_t count = 0;
         {
             std::lock_guard lock{ _impl->mutex };
@@ -1224,11 +1321,12 @@ namespace agent_dock::remote_sync
             _impl->sessionsSyncDirty = true;
             cb = _impl->statusCallback;
             currentState = _impl->state;
+            detail = _impl->statusDetail;
             count = _impl->aggregatedSessions.size();
         }
         _impl->cv.notify_all();
         if (cb)
-            cb(currentState, count, L"");
+            cb(currentState, count, std::move(detail));
     }
 
     void DockRemoteSync::SeedSessionSnapshot(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Text)
@@ -1271,6 +1369,12 @@ namespace agent_dock::remote_sync
     {
         std::lock_guard lock{ _impl->mutex };
         return _impl->state;
+    }
+
+    RemoteSyncStatus DockRemoteSync::CurrentStatus() const
+    {
+        std::lock_guard lock{ _impl->mutex };
+        return { _impl->state, _impl->aggregatedSessions.size(), _impl->statusDetail };
     }
 
     size_t DockRemoteSync::SyncedSessionCount() const

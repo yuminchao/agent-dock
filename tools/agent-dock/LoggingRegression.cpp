@@ -28,17 +28,19 @@ int wmain(int argc, wchar_t** argv) try {
     auto text = Logs(root / L"default");
     Check(text.find("[debug]") != text.npos && text.find("[warn]") != text.npos && text.find("[error]") != text.npos);
     Check(Read(root / L"default" / L"config.ini").find("level=debug") != text.npos);
-    for (const auto level : {std::string{"warn"}, std::string{"error"}}) {
+    for (const auto level : {std::string{"info"}, std::string{"warn"}, std::string{"error"}}) {
         const auto dir = root / level;
         const auto ini = "[unrelated]\nlevel=debug\n[logging]\nlevel=" + level + "\n";
         Config(dir, ini);
         Logger logger{dir};
         logger.Write(Level::Debug, "test", "debug-event");
+        logger.Write(Level::Info, "test", "info-event");
         logger.Write(Level::Warn, "test", "warn-event");
         logger.Write(Level::Error, "test", "error-event");
         const auto data = Logs(dir);
+        Check((data.find("[info]") != data.npos) == (level == "info"));
         Check(data.find("debug-event") == data.npos);
-        Check((data.find("warn-event") != data.npos) == (level == "warn"));
+        Check((data.find("warn-event") != data.npos) == (level != "error"));
         Check(data.find("error-event") != data.npos && Read(dir / L"config.ini") == ini);
     }
     Config(root / L"bom", "\xef\xbb\xbf[LOGGING]\r\n LEVEL = WaRn \r\n");

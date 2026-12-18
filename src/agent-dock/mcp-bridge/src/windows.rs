@@ -1,3 +1,4 @@
+use crate::logging;
 use std::{
     io,
     ptr::{null, null_mut},
@@ -24,7 +25,7 @@ fn fail<T>() -> io::Result<T> {
 }
 fn owned(h: HANDLE) -> io::Result<Handle> {
     if h.is_null() || h == INVALID_HANDLE_VALUE {
-        fail()
+        Err(io::Error::last_os_error())
     } else {
         Ok(Handle(h))
     }
@@ -39,7 +40,7 @@ unsafe fn process_sid(process: HANDLE) -> io::Result<String> {
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(process, TOKEN_QUERY, &mut token) == 0 {
-            return fail();
+            return Err(io::Error::last_os_error());
         }
         let token = owned(token)?;
         let mut length = 0;
@@ -53,12 +54,12 @@ unsafe fn process_sid(process: HANDLE) -> io::Result<String> {
             &mut length,
         ) == 0
         {
-            return fail();
+            return Err(io::Error::last_os_error());
         }
         let user = &*(data.as_ptr().cast::<TOKEN_USER>());
         let mut text = null_mut();
         if ConvertSidToStringSidW(user.User.Sid, &mut text) == 0 {
-            return fail();
+            return Err(io::Error::last_os_error());
         }
         let mut len = 0;
         while *text.add(len) != 0 {
@@ -78,14 +79,14 @@ unsafe fn finish(
 ) -> io::Result<u32> {
     unsafe {
         if started == 0 && GetLastError() != ERROR_IO_PENDING {
-            return fail();
+            return Err(io::Error::last_os_error());
         }
         loop {
             let wait = WaitForSingleObject(op.hEvent, 25);
             if wait == WAIT_OBJECT_0 {
                 let mut count = 0;
                 if GetOverlappedResult(pipe.0, op, &mut count, 0) == 0 {
-                    return fail();
+                    return Err(io::Error::last_os_error());
                 }
                 return Ok(count);
             }
@@ -93,13 +94,20 @@ unsafe fn finish(
                 || !alive(parent)
                 || wait != WAIT_TIMEOUT
             {
+                let error = if wait == WAIT_FAILED {
+                    io::Error::last_os_error()
+                } else if end.is_some_and(|end| Instant::now() >= end) {
+                    io::Error::from_raw_os_error(ERROR_TIMEOUT as i32)
+                } else {
+                    io::Error::from_raw_os_error(ERROR_OPERATION_ABORTED as i32)
+                };
                 CancelIoEx(pipe.0, op);
                 let mut count = 0;
                 if WaitForSingleObject(op.hEvent, 1000) != WAIT_OBJECT_0 {
                     std::process::exit(1);
                 }
                 GetOverlappedResult(pipe.0, op, &mut count, 0);
-                return fail();
+                return Err(error);
             }
         }
     }
@@ -193,6 +201,69 @@ unsafe fn send(pipe: &Handle, parent: &Handle, bytes: &[u8], deadline: Instant) 
     }
 }
 
+/// 记录传输阶段和系统错误码，逻辑校验失败时使用零。
+/// Args: stage 为固定阶段，error 为传输错误。Returns: 无。Raises: 无。
+pub(super) fn report(stage: &str, error: &io::Error) {
+    logging::event(
+        logging::Level::Warn,
+        "pipe_exchange_failed",
+        &format!(
+            "failed stage={stage} win32={}",
+            error.raw_os_error().unwrap_or(0)
+        ),
+    );
+}
+
+/// 在首次发送前等待宿主发布或释放管道。
+/// Args: path 为规范管道路径，parent 为宿主，deadline 为整次交换的截止时间。
+/// Returns: 客户端句柄。Raises: 系统错误或等待超时。
+fn connect(path: &[u16], parent: &Handle, deadline: Instant) -> io::Result<Handle> {
+    let startup = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if !alive(parent) {
+            return Err(io::Error::from_raw_os_error(ERROR_OPERATION_ABORTED as i32));
+        }
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u32;
+        if remaining == 0 {
+            return Err(io::Error::from_raw_os_error(ERROR_TIMEOUT as i32));
+        }
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                null(),
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                null_mut(),
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            return Ok(Handle(handle));
+        }
+        let error = unsafe { GetLastError() };
+        match error {
+            ERROR_PIPE_BUSY => unsafe {
+                if WaitNamedPipeW(path.as_ptr(), remaining.min(200)) == 0 {
+                    let code = GetLastError();
+                    if !matches!(
+                        code,
+                        ERROR_SEM_TIMEOUT | ERROR_FILE_NOT_FOUND | ERROR_PIPE_BUSY
+                    ) {
+                        return Err(io::Error::from_raw_os_error(code as i32));
+                    }
+                }
+            },
+            ERROR_FILE_NOT_FOUND if Instant::now() < startup => unsafe {
+                WaitForSingleObject(parent.0, remaining.min(50));
+            },
+            _ => return Err(io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+}
+
 /// 验证服务 PID、同用户 SID 和稳定进程创建时间后交换一次 JSONL。
 /// Args: name: 公共管道名；pid: 预期宿主；bytes: 请求。Returns: 响应帧。Raises: 固定 I/O 错误。
 pub fn exchange(name: &str, host: &Host, bytes: &[u8]) -> io::Result<Vec<u8>> {
@@ -204,35 +275,36 @@ pub fn exchange(name: &str, host: &Host, bytes: &[u8]) -> io::Result<Vec<u8>> {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
     {
-        return fail();
+        return fail().inspect_err(|error| report("invalid_pipe_name", error));
     }
     unsafe {
         let pid = host.pid;
         let parent = &host.handle;
-        if !alive(parent) || process_sid(parent.0)? != process_sid(GetCurrentProcess())? {
-            return fail();
-        }
-        let creation = creation_time(parent)?;
-        let pipe = owned(CreateFileW(
-            wide(&format!(r"\\.\pipe\{}", name)).as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            null(),
-            OPEN_EXISTING,
-            FILE_FLAG_OVERLAPPED,
-            null_mut(),
-        ))?;
-        let mut actual = 0;
-        if GetNamedPipeServerProcessId(pipe.0, &mut actual) == 0
-            || actual != pid
-            || !alive(parent)
-            || creation_time(parent)? != creation
+        let host_error = |error: &io::Error| report("host_check", error);
+        if !alive(parent)
+            || process_sid(parent.0).inspect_err(host_error)?
+                != process_sid(GetCurrentProcess()).inspect_err(host_error)?
         {
-            return fail();
+            return fail().inspect_err(host_error);
         }
+        let creation = creation_time(parent).inspect_err(host_error)?;
         let deadline = Instant::now() + IO_TIMEOUT;
-        send(&pipe, parent, bytes, deadline)?;
+        let pipe = connect(&wide(&format!(r"\\.\pipe\{}", name)), parent, deadline)
+            .inspect_err(|error| report("create_file", error))?;
+        let mut actual = 0;
+        let verify_error = |error: &io::Error| report("verify_server", error);
+        if GetNamedPipeServerProcessId(pipe.0, &mut actual) == 0 {
+            return Err(io::Error::last_os_error()).inspect_err(verify_error);
+        }
+        if actual != pid
+            || !alive(parent)
+            || creation_time(parent).inspect_err(verify_error)? != creation
+        {
+            return fail().inspect_err(verify_error);
+        }
+        send(&pipe, parent, bytes, deadline).inspect_err(|error| report("send", error))?;
         line(&pipe, parent, &mut Vec::new(), deadline)
+            .inspect_err(|error| report("read_line", error))
     }
 }
 /// 获取固定进程对象的创建时间。
@@ -244,7 +316,7 @@ fn creation_time(process: &Handle) -> io::Result<u64> {
         let mut k = c;
         let mut u = c;
         if GetProcessTimes(process.0, &mut c, &mut e, &mut k, &mut u) == 0 {
-            return fail();
+            return Err(io::Error::last_os_error());
         }
         Ok(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
     }
@@ -280,6 +352,17 @@ mod tests {
     /// 建立真实测试管道；仅测试服务器不承担生产认证。
     /// Args: reply: 返回帧；delay: 返回延迟。Returns: 名称及线程。Raises: 测试断言。
     fn fixture(reply: &'static [u8], delay: Duration) -> (String, std::thread::JoinHandle<()>) {
+        start_server(reply, delay, false, false)
+    }
+    /// 模拟启动延迟和首个连接占用。
+    /// Args: reply、delay 为响应和延迟，late、busy 控制启动和占用。
+    /// Returns: 管道名与服务线程。Raises: 测试断言。
+    fn start_server(
+        reply: &'static [u8],
+        delay: Duration,
+        late: bool,
+        busy: bool,
+    ) -> (String, std::thread::JoinHandle<()>) {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let name = format!(
             "mcp-fixture-{}-{}",
@@ -289,6 +372,10 @@ mod tests {
         let full = wide(&format!(r"\\.\pipe\{}", name));
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || unsafe {
+            if late {
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(150));
+            }
             let pipe = owned(CreateNamedPipeW(
                 full.as_ptr(),
                 PIPE_ACCESS_DUPLEX,
@@ -300,7 +387,18 @@ mod tests {
                 null(),
             ))
             .unwrap();
-            tx.send(()).unwrap();
+            if busy {
+                let _holder = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(String::from_utf16(&full[..full.len() - 1]).unwrap())
+                    .unwrap();
+                tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+                assert_ne!(DisconnectNamedPipe(pipe.0), 0);
+            } else if !late {
+                tx.send(()).unwrap();
+            }
             let connected = ConnectNamedPipe(pipe.0, null_mut());
             assert!(connected != 0 || GetLastError() == ERROR_PIPE_CONNECTED);
             let mut buf = [0u8; 8192];
@@ -323,6 +421,15 @@ mod tests {
         });
         rx.recv_timeout(Duration::from_secs(2)).unwrap();
         (name, worker)
+    }
+    #[test]
+    fn actual_pipe_waits_for_start_and_busy_instance() {
+        for (late, busy) in [(true, false), (false, true)] {
+            let (name, worker) = start_server(b"{}\n", Duration::ZERO, late, busy);
+            let host = Host::open(std::process::id()).unwrap();
+            assert_eq!(exchange(&name, &host, b"{}\n").unwrap(), b"{}");
+            worker.join().unwrap();
+        }
     }
     #[test]
     fn actual_pipe_disabled_and_correlation() {

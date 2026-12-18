@@ -12,6 +12,25 @@ using namespace WEX::TestExecution;
 class DockAgentBrokerTests
 {
     TEST_CLASS(DockAgentBrokerTests);
+    // 模拟进入低频轮询后的根进程就绪和撤销。
+    // Args: 无。Returns: 无。Raises: 测试断言。
+    TEST_METHOD(DelayedRootRemainsBindableUntilStop)
+    {
+        auto runtime = std::make_shared<agent_dock::DockAgentLaunch>();
+        unsigned attempts{};
+        const auto started = GetTickCount64() - 6000;
+        auto root = runtime->WaitForRoot([&]() -> uint64_t {
+            if (++attempts == 2) return reinterpret_cast<uint64_t>(GetCurrentProcess());
+            return 0;
+        }, started);
+        VERIFY_IS_TRUE(static_cast<bool>(root));
+        VERIFY_ARE_EQUAL(GetCurrentProcessId(), GetProcessId(root.get()));
+
+        runtime->Stop();
+        auto cancelled = runtime->WaitForRoot([]() -> uint64_t { return 0; }, started);
+        VERIFY_IS_FALSE(static_cast<bool>(cancelled));
+        VERIFY_ARE_EQUAL(static_cast<DWORD>(WAIT_OBJECT_0), WaitForSingleObject(runtime->_cancellation->event.get(), 0));
+    }
     TEST_METHOD(ChatBindingRejectsUnrelatedProcessBeforeOpeningMemory)
     {
         using namespace agent_dock;

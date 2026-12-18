@@ -269,6 +269,21 @@ namespace
         std::puts("Base64Encode=PASS");
     }
 
+    // 校验 WinHTTP 常见错误与未知错误的中文说明。
+    // Args: 无。Returns: 无。Raises: 断言失败抛出 std::runtime_error。
+    void TestDescribeWinHttpError()
+    {
+        using agent_dock::remote_sync::DescribeWinHttpError;
+        Require(DescribeWinHttpError(12175).starts_with(L"TLS 证书校验失败"), "TLS failure");
+        Require(DescribeWinHttpError(12007) == L"域名解析失败", "DNS failure");
+        Require(DescribeWinHttpError(12029).starts_with(L"无法连接到服务端"), "Connect failure");
+        Require(DescribeWinHttpError(12002) == L"连接超时", "Timeout");
+        Require(DescribeWinHttpError(12030) == L"连接被重置或中断", "Reset");
+        Require(DescribeWinHttpError(12031) == L"连接被重置或中断", "Aborted");
+        Require(DescribeWinHttpError(98765) == L"WinHTTP 错误 98765", "Unknown error");
+        std::puts("DescribeWinHttpError=PASS");
+    }
+
     void TestNextReconnectAction()
     {
         using namespace agent_dock::remote_sync;
@@ -355,7 +370,9 @@ namespace
 
         RemoteSyncState lastCallbackState = RemoteSyncState::Disabled;
         int callbackCount = 0;
-        sync.SetStatusCallback([&](RemoteSyncState st, size_t, std::wstring) {
+        std::wstring lastDetail;
+        sync.SetStatusCallback([&](RemoteSyncState st, size_t, std::wstring detail) {
+            lastDetail = std::move(detail);
             lastCallbackState = st;
             ++callbackCount;
         });
@@ -366,12 +383,17 @@ namespace
         sync.Configure(badTokenSettings, std::string{});
         Require(sync.CurrentState() == RemoteSyncState::Misconfigured, "Empty token -> Misconfigured");
         Require(lastCallbackState == RemoteSyncState::Misconfigured && callbackCount >= 1, "Status callback notified Misconfigured");
+        Require(lastDetail == L"缺少接入密钥", "Missing token detail");
+        sync.UpdateWindowSessions(1, {});
+        Require(lastDetail == L"缺少接入密钥", "Session refresh retains detail");
+        Require(sync.CurrentStatus().detail == lastDetail, "Settings reload retains detail");
 
         agent_dock::DockRemoteSyncSettings badUrlSettings;
         badUrlSettings.enabled = true;
         badUrlSettings.serverUrl = L"ftp://invalid.host/dock";
         sync.Configure(badUrlSettings, std::string{ "secret-token" });
         Require(sync.CurrentState() == RemoteSyncState::Misconfigured, "Invalid URL -> Misconfigured");
+        Require(lastDetail == L"服务端地址无效", "Invalid URL detail");
 
         agent_dock::DockRemoteSyncSettings disabledSettings;
         disabledSettings.enabled = false;
@@ -379,6 +401,7 @@ namespace
         sync.Configure(disabledSettings, std::string{ "secret-token" });
         Require(sync.CurrentState() == RemoteSyncState::Disabled, "enabled=false -> Disabled");
         Require(lastCallbackState == RemoteSyncState::Disabled, "Status callback notified Disabled");
+        Require(lastDetail.empty(), "Disabled clears detail");
         std::puts("DockRemoteSyncConfigureStates=PASS");
     }
 }
@@ -399,6 +422,7 @@ int main(int argc, char** argv)
         TestCredentialsRoundTrip();
         TestAppendUtf8RingBuffer();
         TestBase64Encode();
+        TestDescribeWinHttpError();
         TestNextReconnectAction();
         TestDockRemoteSyncCrossWindowRouting();
         TestDockRemoteSyncConfigureStates();

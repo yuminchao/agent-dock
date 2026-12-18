@@ -18,7 +18,9 @@ impl Client {
             #[cfg(not(windows))]
             pid,
             #[cfg(windows)]
-            host: windows::Host::open(pid).ok(),
+            host: windows::Host::open(pid)
+                .inspect_err(|error| windows::report("open_host", error))
+                .ok(),
             next: 0,
         }
     }

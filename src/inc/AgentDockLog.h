@@ -15,8 +15,8 @@
 
 namespace agent_dock::diagnostics
 {
-    enum class Level { Debug, Warn, Error };
-    inline constexpr const char* DefaultConfig = "[logging]\r\n; debug records debug, warn and error. Restart after editing.\r\nlevel=debug\r\n";
+    enum class Level { Debug, Info, Warn, Error };
+    inline constexpr const char* DefaultConfig = "[logging]\r\n; debug records debug, info, warn and error. Restart after editing.\r\nlevel=debug\r\n";
 
     // 从宿主进程路径定位配置与日志根，不使用当前工作目录。
     // Args: 无。Returns: 可执行文件父目录。Raises: Win32 查询或分配失败时抛出标准异常。
@@ -110,12 +110,13 @@ namespace agent_dock::diagnostics
                     const auto equal = line.find('=');
                     if (section == "logging" && equal != line.npos && Trim(line.substr(0, equal)) == "level") { selected = Trim(line.substr(equal + 1)); selectedPresent = true; }
                 }
-                if (selected == "warn") _level = Level::Warn;
+                if (selected == "info") _level = Level::Info;
+                else if (selected == "warn") _level = Level::Warn;
                 else if (selected == "error") _level = Level::Error;
                 std::error_code error;
                 std::filesystem::create_directories(_root / L"logs", error);
                 if (error) Failure();
-                if (selectedPresent && selected != "debug" && selected != "warn" && selected != "error")
+                if (selectedPresent && selected != "debug" && selected != "info" && selected != "warn" && selected != "error")
                     Write(Level::Warn, "logging", "invalid-level", "fallback=debug");
             }
             catch (...) { Failure(); }
@@ -136,7 +137,7 @@ namespace agent_dock::diagnostics
                 GetSystemTime(&now);
                 char stamp[40]{};
                 sprintf_s(stamp, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds);
-                const auto label = level == Level::Error ? "error" : level == Level::Warn ? "warn" : "debug";
+                const auto label = level == Level::Error ? "error" : level == Level::Warn ? "warn" : level == Level::Info ? "info" : "debug";
                 std::string record = std::string{stamp} + " [" + label + "] pid=" + std::to_string(GetCurrentProcessId()) + " tid=" + std::to_string(GetCurrentThreadId()) + " [" + SingleLine(component, 120) + "] " + SingleLine(event, 120);
                 if (!details.empty()) record += " " + SingleLine(details, 7600);
                 record += '\n';

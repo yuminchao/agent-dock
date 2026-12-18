@@ -1,6 +1,4 @@
-#[path = "../../shared/logging.rs"]
-mod logging;
-use agent_dock_mcp::{client::Client, run_with_observer};
+use agent_dock_mcp::{client::Client, logging, run_with_observer};
 use serde_json::{Value, json};
 use std::{
     fs::{self, OpenOptions},

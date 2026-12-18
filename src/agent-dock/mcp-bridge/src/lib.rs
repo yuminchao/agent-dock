@@ -9,6 +9,8 @@ use std::{
 };
 pub const MAX: usize = 1_048_576;
 pub mod client;
+#[path = "../../shared/logging.rs"]
+pub mod logging;
 
 struct LimitedWriter(Vec<u8>);
 impl Write for LimitedWriter {

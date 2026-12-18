@@ -173,6 +173,7 @@
                 <StackPanel x:Name="SettingsMenu" Spacing="2">
                     <Button x:Name="AppearanceButton" Content="外观" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAppearanceButton" />
                     <Button x:Name="MemoryButton" Content="长期记忆" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockMemoryButton" AutomationProperties.Name="管理个人及当前项目长期记忆" />
+                    <Button x:Name="AgentExtensionsButton" Content="Agent 扩展" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAgentExtensionsButton" />
                     <Button x:Name="HistoryButton" Content="聊天历史" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockHistoryButton" AutomationProperties.Name="浏览和搜索聊天历史" />
                     <Button x:Name="UpdateButton" Content="更新" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockUpdateButton" />
                     <Button x:Name="NativeMenuButton" Content="终端菜单" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="原生终端菜单与设置" />

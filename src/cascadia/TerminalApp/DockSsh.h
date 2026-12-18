@@ -30,17 +30,20 @@ namespace agent_dock::ssh
                    value.find_first_not_of(std::wstring{ L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" } + std::wstring{ extra }) == std::wstring_view::npos;
         };
         if (connection.name.size() > 100 || connection.name.find_first_not_of(L" \t") == std::wstring::npos ||
-            std::any_of(connection.name.begin(), connection.name.end(), [](wchar_t ch) { return ch < 32; }) ||
-            !validToken(connection.host, L".-_:") || !validToken(connection.user, L".-_@\\") || connection.user.ends_with(L'\\') ||
-            connection.port.empty() || connection.port.size() > 5 ||
+            std::any_of(connection.name.begin(), connection.name.end(), [](wchar_t ch) { return ch < 32; }))
+            throw std::invalid_argument("name");
+        if (!validToken(connection.host, L".-_:")) throw std::invalid_argument("host");
+        if (!validToken(connection.user, L".-_@\\") || connection.user.ends_with(L'\\'))
+            throw std::invalid_argument("user");
+        if (connection.port.empty() || connection.port.size() > 5 ||
             connection.port.find_first_not_of(L"0123456789") != std::wstring::npos)
-            throw std::invalid_argument("SSH connection fields");
+            throw std::invalid_argument("port");
         const auto port = std::stoi(connection.port);
-        if (port < 1 || port > 65535 ||
-            (connection.useKey && (!std::filesystem::path{ connection.key }.is_absolute() ||
+        if (port < 1 || port > 65535) throw std::invalid_argument("port");
+        if (connection.useKey && (!std::filesystem::path{ connection.key }.is_absolute() ||
                                   std::any_of(connection.key.begin(), connection.key.end(), [](wchar_t ch) { return ch < 32 || ch == L'"'; }) ||
-                                  connection.key.ends_with(L'\\') || connection.key.ends_with(L'/'))))
-            throw std::invalid_argument("SSH port or identity file");
+                                  connection.key.ends_with(L'\\') || connection.key.ends_with(L'/')))
+            throw std::invalid_argument("key_path");
     }
 
     // 定位当前用户的连接配置。Returns: JSON 路径。Raises: 无法定位用户目录。

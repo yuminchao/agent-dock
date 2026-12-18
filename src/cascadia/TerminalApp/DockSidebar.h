@@ -44,6 +44,7 @@ namespace winrt::TerminalApp::implementation
         void UpdateRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, const std::wstring& detail = {});
         static std::wstring FormatRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions);
         std::function<void(uint32_t)> SessionPreviewLimitChanged;
+        std::filesystem::path ExtensionProject;
         std::function<void(const agent_dock::DockSettings&)> SettingsChanged;
     private:
         void _ApplyLoadedSettings(const agent_dock::DockSettings& next, bool notify);

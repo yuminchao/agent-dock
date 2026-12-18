@@ -153,7 +153,7 @@ namespace agent_dock
             }, std::move(sourceStatus), _cursorFile, std::move(history));
             _capture->UseSourceMetadata(std::move(metadata));
         }
-        // 后台有限等待真实 ConPTY 根句柄；成功后保持端点到明确关闭或根退出。
+        // 后台等待真实 ConPTY 根句柄；成功后保持端点到明确关闭或根退出。
         // Args: root: 仅返回捕获 Connection 的 RootProcessHandle；workspace: 固定可信项目。
         // Returns: 无。 Raises: 线程创建失败。
         void Bind(std::function<uint64_t()> root, std::string workspace)
@@ -162,28 +162,31 @@ namespace agent_dock
                 throw std::invalid_argument{"Script binding mismatch"};
             auto self = shared_from_this();
             std::thread([self, root = std::move(root), workspace = std::move(workspace)] {
-                winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                const auto started = GetTickCount64();
                 try
                 {
-                    wil::unique_handle process;
-                    for (unsigned retry = 0; retry < 100 && !self->_closed; ++retry)
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                    const auto process = self->WaitForRoot(root, started);
+                    if (!process || self->_closed)
                     {
-                        if (const auto handle = root())
-                        {
-                            HANDLE copy{};
-                            if (DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(handle), GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) { process.reset(copy); break; }
-                        }
-                        Sleep(50);
+                        diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "broker_bind_aborted",
+                                         winrt::to_hstring("workspace=" + workspace + " wait_ms=" + std::to_string(GetTickCount64() - started)));
+                        return;
                     }
-                    if (!process || self->_closed) return;
                     auto& service = DockServiceHosts::Shared();
                     { std::lock_guard lock{service.gate}; service.Ensure(); }
-                    self->StartBroker(service.host, workspace, process.get());
+                    self->StartBroker(service.host, workspace, process.get(), started);
                     while (!self->_closed && WaitForSingleObject(process.get(), 250) == WAIT_TIMEOUT) { if(self->_capture)self->_capture->Poll(); }
                     self->Stop();
                     std::error_code error; if (!self->_scriptMode) std::filesystem::remove_all(self->_directory, error);
                 }
-                catch (...) { self->Stop(); }
+                catch (...)
+                {
+                    const auto error = winrt::to_hresult();
+                    self->Stop();
+                    diagnostics::Log(diagnostics::Level::Warn, "memory-adapter", "broker_start_failed",
+                                     winrt::to_hstring("workspace=" + workspace + " error=" + std::to_string(error.value)));
+                }
             }).detach();
         }
         // 明确关闭时同步撤销端点，不终止任何终端进程。 Args: 无。 Returns: 无。 Raises: 无。
@@ -213,9 +216,29 @@ namespace agent_dock
             }
         }
     private:
+        // 等待延迟启动的终端，关闭会话时由撤销事件唤醒。
+        // Args: root 提供当前根句柄，started 为等待起点。Returns: 持有的进程句柄，撤销时为空。Raises: 句柄复制或等待失败。
+        wil::unique_handle WaitForRoot(const std::function<uint64_t()>& root, ULONGLONG started) const
+        {
+            while (!_closed)
+            {
+                if (const auto handle = root())
+                {
+                    HANDLE copy{};
+                    THROW_IF_WIN32_BOOL_FALSE(DuplicateHandle(GetCurrentProcess(), reinterpret_cast<HANDLE>(handle),
+                                                             GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0));
+                    return wil::unique_handle{copy};
+                }
+                const DWORD interval = GetTickCount64() - started < 5000 ? 50 : 200;
+                const auto wait = WaitForSingleObject(_cancellation->event.get(), interval);
+                THROW_LAST_ERROR_IF(wait == WAIT_FAILED);
+                if (wait == WAIT_OBJECT_0) break;
+            }
+            return {};
+        }
         // 在后台建立候选端点；服务 RPC 不持有 UI 关闭门，迟到结果不得发布。
-        // Args: host/workspace/root: 固定可信绑定。 Returns: 无。 Raises: 分配或服务错误。
-        void StartBroker(const std::shared_ptr<DockMemoryHost>& host, const std::string& workspace, HANDLE root)
+        // Args: host/workspace/root: 固定可信绑定；started: 等待起点。 Returns: 无。 Raises: 分配或服务错误。
+        void StartBroker(const std::shared_ptr<DockMemoryHost>& host, const std::string& workspace, HANDLE root, ULONGLONG started = GetTickCount64())
         {
             if (_closed) return;
             auto candidate = std::make_shared<DockAgentBroker>();
@@ -225,6 +248,16 @@ namespace agent_dock
             { std::lock_guard lock{_gate};
               if (!_closed && result.ok()) { _broker = candidate; ready = true; published = true; } }
             if (!published) candidate->Stop();
+            if (published)
+            {
+                diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "broker_ready",
+                                 winrt::to_hstring("workspace=" + workspace + " wait_ms=" + std::to_string(GetTickCount64() - started)));
+            }
+            else if (!result.ok())
+            {
+                diagnostics::Log(diagnostics::Level::Warn, "memory-adapter", "broker_start_failed",
+                                 winrt::to_hstring("workspace=" + workspace + " error=" + std::to_string(static_cast<int>(result.error))));
+            }
             if (_capture && !_closed)
             {
                 _capture->UseRootProcess(root);

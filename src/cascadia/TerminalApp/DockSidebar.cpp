@@ -4,6 +4,7 @@
 #include "DockSidebar.h"
 #include "DockRemoteSyncCredentials.h"
 #include "DockTreeView.h"
+#include "DockAgentExtensionsView.h"
 #include "DockSidebarLayout.h"
 #include "DockSidebar.g.cpp"
 #include <algorithm>
@@ -209,9 +210,22 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void DockSidebar::UpdateRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, const std::wstring& /*detail*/)
+    // 按同步状态显示会话数及最近的连接故障说明。
+    // Args: state 为状态，syncedSessions 为同步会话数，detail 为故障说明。
+    // Returns: 无。Raises: 控件访问失败时抛出 hresult_error。
+    void DockSidebar::UpdateRemoteSyncStatus(agent_dock::remote_sync::RemoteSyncState state, size_t syncedSessions, const std::wstring& detail)
     {
-        RemoteSyncStatusText().Text(hstring{ FormatRemoteSyncStatus(state, syncedSessions) });
+        using agent_dock::remote_sync::RemoteSyncState;
+        auto text = FormatRemoteSyncStatus(state, syncedSessions);
+        if (!detail.empty())
+        {
+            if (state == RemoteSyncState::Misconfigured)
+                text = L"状态：配置不完整";
+            else if (state == RemoteSyncState::Reconnecting)
+                text = L"状态：连接断开，重连中";
+            text += L"（" + detail + L"）";
+        }
+        RemoteSyncStatusText().Text(hstring{ text });
     }
 
     bool DockSidebar::ReloadSettingsFromDisk(bool reportError)
@@ -360,7 +374,14 @@ namespace winrt::TerminalApp::implementation
                 self->HideRemoteSyncPanel();
             }
         });
-        for (const auto& button : { AppearanceButton(), MemoryButton(), HistoryButton(),
+        AgentExtensionsButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->SettingsContent().Content(agent_dock::extensions::CreateView(self->ExtensionProject));
+                self->SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
+            }
+        });
+        for (const auto& button : { AppearanceButton(), MemoryButton(), AgentExtensionsButton(), HistoryButton(),
                                     UpdateButton(), NativeMenuButton(), WindowLayoutButton() })
         {
             button.Click([weak = get_weak()](auto&&, auto&&) {

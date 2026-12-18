@@ -92,9 +92,20 @@ namespace
         wchar_t target[1024]{};
         const auto length = GetEnvironmentVariableW(CredentialVariable, target, ARRAYSIZE(target));
         if (!length) return std::nullopt;
-        if (length >= ARRAYSIZE(target) || !std::wstring_view{ target }.starts_with(CredentialPrefix)) return 1;
+        using namespace agent_dock::diagnostics;
+        Log(Level::Info, "ssh", "askpass-start");
+        const auto reject = [](std::wstring_view detail) {
+            Log(Level::Warn, "ssh", "askpass-rejected", detail);
+            return 1;
+        };
+        const auto complete = [&](bool ok) {
+            if (!ok) return reject(L"reason=write_failed");
+            Log(Level::Info, "ssh", "askpass-succeeded");
+            return 0;
+        };
+        if (length >= ARRAYSIZE(target) || !std::wstring_view{ target }.starts_with(CredentialPrefix)) return reject(L"reason=invalid_target");
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
-        if (GetFileType(output) != FILE_TYPE_PIPE) return 1;
+        if (GetFileType(output) != FILE_TYPE_PIPE) return reject(L"reason=invalid_pipe");
         const auto last = prompt.find_last_not_of(L" \t\r\n");
         prompt = last == std::wstring_view::npos ? std::wstring_view{} : prompt.substr(0, last + 1);
         wchar_t expected[768]{};
@@ -102,24 +113,30 @@ namespace
         DWORD written{};
         if (GetEnvironmentVariableW(L"SSH_ASKPASS_PROMPT", hint, ARRAYSIZE(hint)) && std::wstring_view{ hint } == L"confirm")
         {
+            Log(Level::Info, "ssh", "askpass-confirm");
             if (MessageBoxW(nullptr, std::wstring{ prompt }.c_str(), L"SSH 主机指纹确认", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES)
-                return 1;
-            return WriteFile(output, "yes\n", 4, &written, nullptr) && written == 4 ? 0 : 1;
+                return reject(L"reason=declined");
+            return complete(WriteFile(output, "yes\n", 4, &written, nullptr) && written == 4);
         }
         const auto expectedLength = GetEnvironmentVariableW(PromptVariable, expected, ARRAYSIZE(expected));
-        if (!expectedLength || expectedLength >= ARRAYSIZE(expected) || prompt != expected) return 1;
+        if (!expectedLength || expectedLength >= ARRAYSIZE(expected) || prompt != expected)
+        {
+            wchar_t detail[128]{};
+            swprintf_s(detail, L"reason=prompt_mismatch expected_length=%lu actual_length=%zu", expectedLength, prompt.size());
+            return reject(detail);
+        }
         try
         {
             const auto credential = ReadPassword(target);
-            if (!credential) return 1;
+            if (!credential) return reject(L"reason=missing_credential");
             const auto record = credential.get();
             const auto clear = wil::scope_exit([&] { SecureZeroMemory(record->CredentialBlob, record->CredentialBlobSize); });
             if (!WriteFile(output, record->CredentialBlob, record->CredentialBlobSize, &written, nullptr) ||
                 written != record->CredentialBlobSize)
-                return 1;
-            return WriteFile(output, "\n", 1, &written, nullptr) && written == 1 ? 0 : 1;
+                return reject(L"reason=write_failed");
+            return complete(WriteFile(output, "\n", 1, &written, nullptr) && written == 1);
         }
-        catch (...) { return 1; }
+        catch (...) { return reject(L"reason=credential_error"); }
     }
 
     LPTOP_LEVEL_EXCEPTION_FILTER previousExceptionFilter{};

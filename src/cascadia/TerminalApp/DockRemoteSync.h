@@ -29,6 +29,13 @@ namespace agent_dock::remote_sync
         Reconnecting
     };
 
+    struct RemoteSyncStatus
+    {
+        RemoteSyncState state;
+        size_t syncedSessions;
+        std::wstring detail;
+    };
+
     struct RemoteSessionDescriptor
     {
         std::wstring sessionId;
@@ -65,6 +72,10 @@ namespace agent_dock::remote_sync
     // Returns: ReconnectDecision（是否继续重连、退避毫秒数及目标同步状态）。
     // Raises: 无。
     ReconnectDecision NextReconnectAction(uint16_t closeCode, uint32_t httpStatus, uint32_t attempt);
+
+    // 将 WinHTTP 错误转换为日志与设置页共用的说明。
+    // Args: code 为系统错误码。Returns: 中文说明。Raises: 内存不足时抛出 std::bad_alloc。
+    std::wstring DescribeWinHttpError(uint32_t code);
 
     // 获取当前 Windows 计算机名作为默认设备名称；获取失败时回退为 "Windows-PC"。
     // Args: 无。
@@ -152,6 +163,10 @@ namespace agent_dock::remote_sync
         // Returns: 当前 RemoteSyncState。
         // Raises: 无。
         RemoteSyncState CurrentState() const;
+
+        // 一次读取当前状态、会话数和对应的错误说明。
+        // Args: 无。Returns: 同步状态快照。Raises: 内存不足时抛出 std::bad_alloc。
+        RemoteSyncStatus CurrentStatus() const;
 
         // 获取当前跨窗口聚合的活跃会话总数。
         // Args: 无。

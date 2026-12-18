@@ -14,7 +14,7 @@ async function forward(event,requestId){
  return await new Promise((resolve,reject)=>{
   const argv=[fileURLToPath(new URL('./forward.mjs',import.meta.url))];
   if(requestId)argv.push(requestId);
-  const child=spawn(process.execPath,argv,{env:process.env,stdio:['pipe','pipe','ignore']});
+  const child=spawn(process.execPath,argv,{windowsHide:true,env:process.env,stdio:['pipe','pipe','ignore']});
   const chunks=[];let size=0,settled=false;
   const fail=reason=>{if(settled)return;settled=true;clearTimeout(timer);child.kill();reject(reason);};
   const timer=setTimeout(()=>fail(Error('HookDeadline')),7300);
