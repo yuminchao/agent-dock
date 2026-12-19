@@ -1,9 +1,31 @@
 #pragma once
+#include <atomic>
 #include <json/json.h>
 #include <stdexcept>
 
 namespace agent_dock
 {
+    class BotActivity
+    {
+        std::atomic_uint64_t _generation{};
+        std::atomic_bool _pending{}, _stored{};
+    public:
+        // 提交后等待原生记录，禁止旧的轮询结果重新开放切换。
+        void Submitted() noexcept { _pending = true; Busy(); }
+        // 标记来源变动并使旧交接失效。
+        void Busy() noexcept { _stored = false; ++_generation; }
+        // 已入库的轮次解除提交等待。
+        void Completed() noexcept { ++_generation; _pending = false; }
+        // 来源已读至完整轮次末尾。
+        void Stored() noexcept { _stored = true; }
+        // Returns: 当前无提交等待且已追平来源。
+        bool Idle() const noexcept { return _stored && !_pending; }
+        // Returns: 来源变动代数。
+        uint64_t Generation() const noexcept { return _generation; }
+        // Args: previous 为交接前代数。Returns: 仍然空闲且来源未变。
+        bool Unchanged(uint64_t previous) const noexcept { return Idle() && previous == Generation(); }
+    };
+
     class BotTurns
     {
         Json::Value _user;

@@ -17,7 +17,9 @@ namespace winrt::TerminalApp::implementation
         std::string native, receipt;
         uint64_t through{}, after{};
         bool received{};
-        std::atomic_bool bound{}, stored{};
+        agent_dock::BotActivity activity;
+        uint64_t sourceGeneration{};
+        std::atomic_bool bound{}, cancelled{};
         agent_dock::ConsumedPlan plan;
 
         // 释放当前实例对应的管道及一次性启动计划。
@@ -35,7 +37,7 @@ namespace winrt::TerminalApp::implementation
         using namespace agent_dock;
         const bool switching = !targetAgent.empty();
         if (_dockCandidate) { notify(L"正在交接，请先确认或取消。"); co_return; }
-        if (switching && (!_dockBot || !_dockBot->bound || !_dockBot->stored || !_dockBot->control ||
+        if (switching && (!_dockBot || !_dockBot->bound || !_dockBot->activity.Idle() || !_dockBot->control ||
                           _dockBot->control.ReadOnly() || _dockBot->context->client.id == targetAgent))
         {
             notify(L"请先打开当前助手，等待任务完成并确认对话已保存。");
@@ -73,6 +75,7 @@ namespace winrt::TerminalApp::implementation
         auto bot = std::make_shared<BotWindow>();
         if (switching)
         {
+            bot->sourceGeneration = _dockBot->activity.Generation();
             _dockBot->control.SetReadOnly(true);
             _dockCandidate = bot;
         }
@@ -110,8 +113,6 @@ namespace winrt::TerminalApp::implementation
                 launch->botOpening = [owner = std::weak_ptr{bot}, agent, previous, weak, queue, notify](const std::string& native) {
                     const auto active = owner.lock();
                     if (!active || native.empty() || (!previous.nativeId.empty() && native != to_string(previous.nativeId))) return Json::Value{};
-                    std::lock_guard lock{active->gate};
-                    if (!active->receipt.empty() || (!active->native.empty() && active->native != native)) return Json::Value{};
                     Json::Value params;
                     params["targetAgent"] = to_string(agent);
                     params["targetNativeId"] = native;
@@ -133,6 +134,8 @@ namespace winrt::TerminalApp::implementation
                     }
                     GUID nonce{};
                     check_hresult(CoCreateGuid(&nonce));
+                    std::lock_guard lock{active->gate};
+                    if (active->cancelled || !active->receipt.empty() || (!active->native.empty() && active->native != native)) return Json::Value{};
                     active->receipt = to_string(to_hstring(nonce));
                     active->native = native;
                     active->through = batch["through"].asUInt64();
@@ -159,9 +162,10 @@ namespace winrt::TerminalApp::implementation
             callbacks.status = [owner = std::weak_ptr{bot}](const std::string& status) {
                 if (const auto active = owner.lock())
                 {
-                    if (status == "BotStored") active->stored = true;
+                    if (status == "BotStored") active->activity.Stored();
+                    else if (status == "BotCompleted") active->activity.Completed();
                     else if (status == "BotBusy" || status == "BotHistoryUnavailable" || status == "TranscriptUnavailable")
-                        active->stored = false;
+                        active->activity.Busy();
                 }
             };
             callbacks.nativeBound = [owner = std::weak_ptr{bot}, directory, agent, queue, notify, switching](const std::string& id) {
@@ -226,6 +230,18 @@ namespace winrt::TerminalApp::implementation
                 {
                     const auto id = std::static_pointer_cast<PageTerminalIdentity>(bot->terminal->holder)->contentId;
                     bot->control = self->_GetTabImpl(self->_dockHostTabs.at(id))->GetRootPane()->GetTerminalControl();
+                    bot->control.KeySent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
+                        if (args.KeyDown() && args.VKey() == VK_RETURN)
+                            if (const auto active = owner.lock()) active->activity.Submitted();
+                    });
+                    bot->control.CharSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
+                        if (args.Character() == L'\r' || args.Character() == L'\n')
+                            if (const auto active = owner.lock()) active->activity.Submitted();
+                    });
+                    bot->control.StringSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
+                        if (std::wstring_view{args.Text()}.find_first_of(L"\r\n") != std::wstring_view::npos)
+                            if (const auto active = owner.lock()) active->activity.Submitted();
+                    });
                     if (switching)
                     {
                         notify(L"等待目标助手确认交接。可在新标签页发送第一条消息，或取消交接。");
@@ -261,6 +277,7 @@ namespace winrt::TerminalApp::implementation
     {
         auto bot = std::exchange(_dockCandidate, nullptr);
         if (!bot) return;
+        bot->cancelled = true;
         if (bot->control) bot->control.Connection().Close();
         if (_dockBot && _dockBot->control)
         {
@@ -270,14 +287,43 @@ namespace winrt::TerminalApp::implementation
     }
 
     // Args: bot 为已接收回执的候选，notify 在提交成功或失败后更新界面。
-    void TerminalPage::_DockCommitBot(const std::shared_ptr<BotWindow>& bot, std::function<void(std::wstring)> notify)
+    safe_void_coroutine TerminalPage::_DockCommitBot(std::shared_ptr<BotWindow> bot, std::function<void(std::wstring)> notify)
     {
-        if (!_dockBot || _dockCandidate != bot || !bot->terminal) return;
+        if (!_dockBot || _dockCandidate != bot || !bot->terminal) co_return;
+        const auto strong = get_strong();
         const auto old = _dockBot;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        bool current{};
         try
         {
+            Json::Value request;
+            request["targetAgent"] = to_string(bot->context->client.id);
+            {
+                std::lock_guard lock{bot->gate};
+                request["targetNativeId"] = bot->native;
+                request["after"] = Json::UInt64(bot->through);
+            }
+            request["budget"] = 131072;
+            const auto result = agent_dock::history_ui::Exchange("bot.context", request);
+            const auto& batch = result.response["result"];
+            current = result.ok() && batch["missing"] == false && batch["through"] == request["after"] &&
+                      batch["messages"].isArray() && batch["messages"].empty();
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); }
+        co_await ui;
+        if (_dockCandidate != bot || _dockBot != old) co_return;
+        try
+        {
+            const auto target = _dockHostTabs.at(bot->control.ContentId());
+            uint32_t index{};
+            if (!_tabs.IndexOf(target, index)) throw std::runtime_error{"Candidate detached"};
+            FocusTab(target);
+            const auto impl = _GetTabImpl(target);
+            if (!impl || _GetFocusedTab() != target || impl->GetRootPane()->IsConnectionClosed() ||
+                impl->GetActiveTerminalControl() != bot->control) throw std::runtime_error{"Candidate unavailable"};
             std::lock_guard lock{bot->gate};
-            if (!agent_dock::CanTransfer(old->control.ReadOnly(), old->stored, bot->bound, bot->received))
+            if (!old->control.ReadOnly() || !agent_dock::CanTransfer(old->activity.Unchanged(bot->sourceGeneration), current, bot->bound, bot->received))
                 throw std::runtime_error{"Source changed"};
             agent_dock::UpdateBotState(agent_dock::DefaultBotDirectory(), [&](agent_dock::BotState& state) {
                 if (state.agent != old->context->client.id) throw std::runtime_error{"Agent changed"};
@@ -294,7 +340,7 @@ namespace winrt::TerminalApp::implementation
         {
             _DockCancelBotTransfer();
             notify(L"交接失败，已恢复原助手。");
-            return;
+            co_return;
         }
         bot->claim = std::move(old->claim);
         _dockBot = std::exchange(_dockCandidate, nullptr);

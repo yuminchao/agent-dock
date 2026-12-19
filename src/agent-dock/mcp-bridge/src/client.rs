@@ -80,6 +80,10 @@ impl Client {
 }
 
 impl Backend for Client {
+    fn bot_handoff(&self) -> bool {
+        !self.bot_history_only && self.name.ends_with("-bot")
+    }
+
     fn bot_history_only(&self) -> bool {
         self.bot_history_only
     }

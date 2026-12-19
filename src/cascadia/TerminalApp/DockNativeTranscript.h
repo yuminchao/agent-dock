@@ -212,12 +212,24 @@ namespace agent_dock
         }
         // 处理完来源记录后持久提交 cursor；正文只进入独立 History/Memory 流程。
         // Args: record: 最近读取的下一条记录。 Returns: 无。 Raises: 非顺序提交或持久化错误。
-        void Commit(const Record& record)
+        // Args: path/native 为重新验证的助手来源。仅复用同一文件的已提交轮次位置。
+        void AttachBot(const std::filesystem::path& path, const std::string& native, const std::string& expectedIdentity)
+        {
+            if (_path.empty() && std::filesystem::exists(_checkpoint))
+            {
+                ResumeAttached(path, native);
+                if (!expectedIdentity.empty() && expectedIdentity != _identity) throw std::runtime_error{"Bot source changed"};
+                return;
+            }
+            Attach(path, native, true, expectedIdentity);
+        }
+
+        void Commit(const Record& record, bool durable = true)
         {
             if (record.begin != _offset || record.end <= record.begin) throw std::runtime_error{"CursorOrderMismatch"};
             const auto previousOffset=_offset;const auto previousPartial=_skipPartial;
             _offset = record.end; _skipPartial = false;
-            try{Save();}catch(...){_offset=previousOffset;_skipPartial=previousPartial;throw;}
+            try{if (durable) Save();}catch(...){_offset=previousOffset;_skipPartial=previousPartial;throw;}
         }
     };
 }

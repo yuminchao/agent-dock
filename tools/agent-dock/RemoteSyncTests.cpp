@@ -478,6 +478,16 @@ int main(int argc, char** argv)
         Require(!CanTransfer(true,true,true,false),"retain old CLI");
         Require(!CanTransfer(false,true,true,true),"still busy");
         Require(CanTransfer(true,true,true,true),"commit switch");
+        agent_dock::BotActivity activity;
+        activity.Stored();
+        Require(activity.Idle(), "observation baseline");
+        const auto watermark = activity.Generation();
+        activity.Submitted();
+        activity.Stored();
+        Require(!activity.Idle(), "stale stored after enter");
+        activity.Completed();
+        activity.Stored();
+        Require(activity.Idle() && !activity.Unchanged(watermark), "new turn invalidates handoff");
         agent_dock::BotTurns turns;
         Json::Value row;
         row["type"] = "event_msg";

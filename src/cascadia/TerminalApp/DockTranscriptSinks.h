@@ -283,7 +283,13 @@ namespace agent_dock
         void Attach(const std::filesystem::path& path,bool freshVerified=false,const std::string& expectedIdentity={})
         {
             std::exception_ptr failure;
-            try{_historyCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);_historyReady=true;}catch(...){failure=std::current_exception();if(_status)_status("TranscriptUnavailable");}
+            try
+            {
+                if (_binding.workspaceId == "bot:default") _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
+                else _historyCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);
+                _historyReady = true;
+            }
+            catch (...) { failure = std::current_exception(); if (_status) _status("TranscriptUnavailable"); }
             try{_memoryCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);_memoryReady=true;}catch(...){failure=std::current_exception();if(_status)_status("MemoryUnavailable");}
             if(!_historyReady&&!_memoryReady&&failure)std::rethrow_exception(failure);
         }
@@ -315,7 +321,8 @@ namespace agent_dock
                                 if (!receipt.ok() || !through.isUInt64() || through.asUInt64() == 0)
                                     throw std::runtime_error{"Bot history unavailable"};
                             }
-                            _historyCursor.Commit(record);
+                            _historyCursor.Commit(record, next.Idle());
+                            if (!turn.isNull() && _status) _status("BotCompleted");
                             _botTurns = std::move(next);
                         }
                     }

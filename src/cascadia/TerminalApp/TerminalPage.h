@@ -586,7 +586,7 @@ namespace winrt::TerminalApp::implementation
         // 取消本窗口待确认的交接并恢复原输入。
         void _DockCancelBotTransfer();
         // Args: bot 为当前目标，notify 接收结果。
-        void _DockCommitBot(const std::shared_ptr<BotWindow>& bot, std::function<void(std::wstring)> notify);
+        safe_void_coroutine _DockCommitBot(std::shared_ptr<BotWindow> bot, std::function<void(std::wstring)> notify);
         // Args: done 接收精确窗格关闭结果。
         void _DockCloseBot(std::function<void(bool)> done);
         // Args: content 为已退出的原生内容。
