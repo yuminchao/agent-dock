@@ -72,6 +72,36 @@
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
+            <StackPanel>
+            <Grid>
+                <TextBlock Text="Bots" VerticalAlignment="Center" />
+                <Button x:Name="BotSettingsButton" HorizontalAlignment="Right" Width="28" Height="28" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="助手设置" ToolTipService.ToolTip="助手设置">
+                    <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE713;" FontSize="14" />
+                    <Button.Flyout>
+                        <Flyout x:Name="BotSettingsFlyout">
+                            <StackPanel Width="256" Spacing="10">
+                                <ComboBox x:Name="BotChoice" Header="我的助手 · Agent" HorizontalAlignment="Stretch" />
+                                <TextBlock x:Name="BotHint" TextWrapping="Wrap" />
+                                <Button x:Name="BotApply" Content="保存" />
+                                <Button x:Name="BotCancel" Content="取消交接" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+            </Grid>
+            <Button x:Name="BotButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="6,5" Margin="0,0,0,6" AutomationProperties.Name="我的助手">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Orientation="Horizontal" Spacing="7">
+                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8BD;" FontSize="14" />
+                        <TextBlock Text="我的助手" />
+                    </StackPanel>
+                    <TextBlock Grid.Column="1" x:Name="BotAgentLabel" Margin="6,0,0,0" HorizontalAlignment="Right" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                </Grid>
+            </Button>
             <Grid x:Name="WorkspaceHeading" Background="Transparent">
                 <TextBlock Text="项目与会话" VerticalAlignment="Center" />
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -96,6 +126,7 @@
                     </Button.Flyout>
                 </Button>
             </Grid>
+            </StackPanel>
             <Grid Grid.Row="1">
                 <mux:TreeView x:Name="AgentTree" AutomationProperties.AutomationId="AgentTree" SelectionMode="None" CanDragItems="False" CanReorderItems="False" Background="Transparent" AutomationProperties.Name="项目与会话树" />
                 <Border x:Name="ProjectDropLine" Height="2" VerticalAlignment="Top" Background="{ThemeResource SystemControlHighlightAccentBrush}"

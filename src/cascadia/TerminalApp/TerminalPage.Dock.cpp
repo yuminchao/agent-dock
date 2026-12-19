@@ -3,6 +3,7 @@
 #include "DockSessionIcon.h"
 #include "TerminalPage.h"
 #include "DockSidebar.h"
+#include "DockBotState.h"
 #include "DockTreeView.h"
 #include "DockProjectSessions.h"
 #include "DockAgentPolicy.h"
@@ -543,10 +544,151 @@ namespace winrt::TerminalApp::implementation
                 }
         _DockLaunchSession({agent_dock::SessionAction::Activate, {{}, std::move(key), 0}});
     }
+    // 连接独立助手入口与设置菜单。配置失败时允许从设置重试。
+    // Raises: XAML 初始化错误。
+    void TerminalPage::_InitializeBotSidebar()
+    {
+        using namespace agent_dock;
+        using Windows::UI::Xaml::Visibility;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto weak = get_weak();
+        const auto label = [](const std::wstring& id) -> hstring {
+            if (id == L"codex") return L"Codex";
+            if (id == L"claude-code") return L"Claude Code";
+            return L"选择 Agent";
+        };
+        const auto notify = [weak, label](std::wstring message) {
+            if (const auto page = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                try
+                {
+                    const auto state = LoadBotState();
+                    nav->BotAgentLabel().Text(label(state.agent));
+                    nav->BotButton().IsEnabled(true);
+                    if (!state.pendingAgent.empty() && message.empty())
+                        message = L"请先恢复原助手，再从设置确认交接。";
+                }
+                catch (...)
+                {
+                    nav->BotButton().IsEnabled(false);
+                    nav->BotAgentLabel().Text(L"配置错误");
+                    message = L"无法读取助手配置，请检查 bot.json 和目录权限后从助手设置重试。";
+                }
+                if (!message.empty()) nav->StatusText().Text(message);
+            }
+        };
+        const auto clients = [weak] {
+            std::map<std::wstring, std::wstring> paths;
+            if (const auto page = weak.get())
+                if (const auto model = page->_DockSnapshot())
+                    for (const auto& workspace : model->Workspaces())
+                        for (const auto& client : model->Clients(workspace.id))
+                        {
+                            if (!client.distribution.empty() || client.executable.empty()) continue;
+                            if (client.kind == AgentKind::Codex) paths.try_emplace(L"codex", client.executable);
+                            if (client.kind == AgentKind::ClaudeCode) paths.try_emplace(L"claude-code", client.executable);
+                        }
+            return paths;
+        };
+        notify({});
+        sidebar->BotButton().Click([weak, clients, notify](auto&&, auto&&) {
+            const auto page = weak.get();
+            if (!page) return;
+            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+            try
+            {
+                notify({});
+                if (page->_dockCandidate) return nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                const auto state = LoadBotState();
+                const auto paths = clients();
+                switch (DecideBot(!!page->_dockBot, paths.contains(state.agent)))
+                {
+                case BotAction::Focus: page->_DockOpenBot({}, notify); break;
+                case BotAction::Open: page->_DockOpenBot(paths.at(state.agent), notify); break;
+                case BotAction::Configure: nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton()); break;
+                }
+            }
+            catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
+        });
+        sidebar->BotSettingsFlyout().Opening([weak, clients, label, notify](auto&&, auto&&) {
+            const auto page = weak.get();
+            if (!page) return;
+            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+            const auto choice = nav->BotChoice();
+            choice.Items().Clear();
+            nav->BotApply().IsEnabled(false);
+            nav->BotCancel().Visibility(page->_dockCandidate ? Visibility::Visible : Visibility::Collapsed);
+            notify({});
+            try
+            {
+                const auto state = LoadBotState();
+                const auto paths = clients();
+                for (const auto& entry : paths)
+                {
+                    Windows::UI::Xaml::Controls::ComboBoxItem item;
+                    item.Content(box_value(label(entry.first)));
+                    item.Tag(box_value(hstring{entry.first}));
+                    choice.Items().Append(item);
+                    if (entry.first == (state.pendingAgent.empty() ? state.agent : state.pendingAgent))
+                        choice.SelectedItem(item);
+                }
+                nav->BotApply().IsEnabled(!paths.empty() && !page->_dockCandidate);
+                nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
+                nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :
+                    paths.empty() ? L"请先在本机项目配置 Codex 或 Claude Code。" :
+                    page->_dockBot ? L"请先处理未提交的草稿。目标 Agent 将收到本助手已完成的对话和最终回复，不含草稿、工具输出和授权。" :
+                    !state.bindings.empty() ? L"改选后，请先打开原助手，再回到这里确认交接。" : L"保存后点击我的助手打开终端。");
+            }
+            catch (...) { nav->BotHint().Text(L"助手配置不可用，请检查 bot.json。"); }
+        });
+        sidebar->BotApply().Click([weak, clients, notify](auto&&, auto&&) {
+            const auto page = weak.get();
+            if (!page) return;
+            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+            try
+            {
+                const auto item = nav->BotChoice().SelectedItem().try_as<Windows::UI::Xaml::Controls::ComboBoxItem>();
+                if (!item) return nav->BotHint().Text(L"请选择 Agent。");
+                const std::wstring target{unbox_value<hstring>(item.Tag())};
+                const auto executable = clients().at(target);
+                if (page->_dockBot)
+                {
+                    if (nav->BotApply().Content().as<hstring>() != L"确认切换")
+                        return nav->BotHint().Text(L"助手已启动，请重新打开设置。");
+                    nav->BotSettingsFlyout().Hide();
+                    page->_DockOpenBot(executable, notify, target);
+                    return;
+                }
+                const auto claim = TryClaimDefaultBotWindow();
+                if (!claim) return nav->BotHint().Text(L"请在运行助手的窗口切换 Agent。");
+                UpdateBotState(DefaultBotDirectory(), [&](BotState& state) {
+                    state.Select(target);
+                    return true;
+                });
+                nav->BotSettingsFlyout().Hide();
+                notify({});
+            }
+            catch (...) { nav->BotHint().Text(L"保存失败，请检查 CLI 和助手目录权限。"); }
+        });
+        sidebar->BotCancel().Click([weak, notify](auto&&, auto&&) {
+            if (const auto page = weak.get())
+            {
+                get_self<implementation::DockSidebar>(page->DockNavigation())->BotSettingsFlyout().Hide();
+                if (page->_dockCandidate)
+                {
+                    page->_DockCancelBotTransfer();
+                    notify(L"已取消交接。");
+                }
+            }
+        });
+    }
+
     // 加载用户登记并连接弱引用事件；加载错误仅显示，不保存覆盖原文件。
     // Raises: XAML 初始化错误。
     void TerminalPage::_InitializeDock()
     {
+        _InitializeBotSidebar();
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         DockSessionBack().Click([weak = get_weak()](auto&&, auto&&) {
             if (const auto self = weak.get())

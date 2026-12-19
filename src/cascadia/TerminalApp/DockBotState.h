@@ -39,10 +39,26 @@ namespace agent_dock
         uint64_t appliedThrough{};
     };
 
+    enum class BotAction { Focus, Open, Configure };
+
+    // Args: running 表示已有助手，configured 表示已选择 Agent。Returns: 入口操作。
+    inline BotAction DecideBot(bool running, bool configured) noexcept
+    {
+        return running ? BotAction::Focus : configured ? BotAction::Open : BotAction::Configure;
+    }
+
     struct BotState
     {
         std::wstring agent;
         std::map<std::wstring, BotBinding> bindings;
+        std::wstring pendingAgent;
+
+        // Args: target 为下次使用的 Agent。已有历史时保留原选择，待交接成功再提交。
+        void Select(std::wstring target)
+        {
+            if (bindings.empty()) agent = target;
+            pendingAgent = target == agent ? L"" : target;
+        }
     };
 
     namespace bot_detail
@@ -77,6 +93,7 @@ namespace agent_dock
 
             BotState state;
             state.agent = winrt::to_hstring(root["agent"].asString());
+            state.pendingAgent = winrt::to_hstring(root.get("pendingAgent", "").asString());
             for (auto it = root["bindings"].begin(); it != root["bindings"].end(); ++it)
             {
                 const auto& binding = *it;
@@ -96,6 +113,7 @@ namespace agent_dock
             Json::Value root{ Json::objectValue };
             root["version"] = 1;
             root["agent"] = winrt::to_string(state.agent);
+            if (!state.pendingAgent.empty()) root["pendingAgent"] = winrt::to_string(state.pendingAgent);
             auto& bindings = root["bindings"] = Json::Value{ Json::objectValue };
             for (const auto& [agent, binding] : state.bindings)
             {

@@ -432,6 +432,8 @@ namespace winrt::TerminalApp::implementation
 
         // 初始化持久化侧栏。Raises: XAML 控件访问失败。
         void _InitializeDock();
+        // 初始化独立助手入口和交接设置。
+        void _InitializeBotSidebar();
         // 刷新项目列表及当前选择。
         void _RefreshDock();
         // 填充首页的项目与会话。Raises: XAML 控件访问失败。

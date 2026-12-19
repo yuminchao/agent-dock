@@ -61,7 +61,12 @@ namespace
             state.bindings[L"codex"] = { L"native-1", 42 };
             return true;
         });
+        UpdateBotState(directory, [](BotState& state) {
+            state.Select(L"claude-code");
+            return true;
+        });
         const auto secondWindow = LoadBotState(directory);
+        Require(secondWindow.pendingAgent == L"claude-code", "defer switch until history handoff");
         Require(secondWindow.agent == L"codex", "second window sees agent selection");
         Require(secondWindow.bindings.at(L"codex").nativeId == L"native-1", "exact saved native ID");
         Require(secondWindow.bindings.at(L"codex").appliedThrough == 42, "saved handoff progress");
@@ -472,6 +477,12 @@ int main(int argc, char** argv)
             : std::filesystem::temp_directory_path() / L"agent-dock-remote-sync-test";
         std::filesystem::create_directories(fixtureDir);
 
+        using agent_dock::BotAction;
+        using agent_dock::DecideBot;
+        Require(DecideBot(true,true)==BotAction::Focus,"reuse");
+        Require(DecideBot(true,false)==BotAction::Focus,"reuse after settings change");
+        Require(DecideBot(false,false)==BotAction::Configure,"select agent");
+        Require(DecideBot(false,true)==BotAction::Open,"open configured agent");
         Require(agent_dock::BotOwns(L"bot:default"), "default bot");
         Require(!agent_dock::BotOwns(L"local"), "keep normal project");
         using agent_dock::CanTransfer;
