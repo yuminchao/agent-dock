@@ -2,6 +2,7 @@ mod diagnostics;
 pub mod policy;
 pub mod protocol;
 mod reconcile;
+mod revisions;
 pub mod scope;
 pub mod store;
 pub mod vendor_bridge;

@@ -253,6 +253,7 @@ impl Store {
         conn.busy_timeout(std::time::Duration::from_millis(500))
             .map_err(err)?;
         crate::vendor_bridge::migrate(&conn)?;
+        reconcile::install_clock(&conn, now())?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_forgetting (bot TEXT NOT NULL,name TEXT NOT NULL,fingerprint TEXT NOT NULL,source TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(bot,name,fingerprint,source));").map_err(err)?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_organizer_seen (workspace TEXT NOT NULL,message TEXT NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(workspace,message));").map_err(err)?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS dock_organizer_pending (workspace TEXT NOT NULL,message TEXT NOT NULL,generation INTEGER NOT NULL,payload TEXT NOT NULL,received INTEGER NOT NULL,isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN (0,1)),ctime INTEGER NOT NULL DEFAULT 0,mtime INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(workspace,message));").map_err(err)?;
@@ -625,7 +626,7 @@ impl Store {
                 }
             }
         }
-        if dry {
+        if dry || content == before.exists.then_some(before.content.as_str()) {
             return Ok(before);
         }
         let j = Journal {
@@ -682,12 +683,21 @@ pub(crate) fn observed_time(path: &Path) -> Result<i64> {
         Err(e) => Err(err(e)),
     }
 }
-/// 原子提交版本、来源和遗忘元数据，不以数据库正文覆盖磁盘。
+/// 原子提交作用域变更序号、版本、来源和遗忘元数据。
 /// Args: conn: 连接；j: 已授权日志；observed: 实际磁盘修改时间（删除为零）。
 /// Returns: 空值。
 /// Raises: 失败时回滚所有元数据并返回 Unavailable。
 pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()> {
     let tx = conn.unchecked_transaction().map_err(err)?;
+    let scope = j.bot.as_deref().unwrap_or("");
+    let current = files::get(&tx, j.bot.as_deref(), &j.name).map_err(err)?;
+    let (version, hash) = current
+        .as_ref()
+        .map_or((0, ""), |file| (file.version as u64, file.hash.as_str()));
+    // 同一文件的基准版本只允许提交一次，有效内容相同也无需生成版本。
+    if version != j.old_version || hash == digest(j.content.as_deref()) {
+        return Ok(());
+    }
     let t = now();
     if j.content.is_none() {
         if let Some(old) = files::current(&tx, j.bot.as_deref(), &j.name).map_err(err)? {
@@ -742,6 +752,7 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
         .map_err(err)?;
         }
     }
+    let rev = crate::revisions::next(&tx, scope, t).map_err(err)?;
     let v = files::record(
         &tx,
         &Change {
@@ -765,7 +776,7 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
             size: j.content.as_ref().map_or(0, |s| s.len() as u64),
         },
         t,
-        0,
+        rev,
     )
     .map_err(err)?;
     if let Some(s) = &j.source {

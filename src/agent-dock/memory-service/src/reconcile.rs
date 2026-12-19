@@ -8,6 +8,26 @@ use std::{
     path::{Path, PathBuf},
 };
 type Result<T> = std::result::Result<T, MemoryError>;
+/// 建立计数表并导入旧数据库中已知的作用域最高序号。
+/// Args: conn: 已完成记忆表迁移的连接；t: UTC 毫秒。
+/// Returns: 计数表初始化结果。
+/// Raises: 数据库操作失败时返回 Unavailable。
+pub(crate) fn install_clock(conn: &Connection, t: i64) -> Result<()> {
+    let tx = conn.unchecked_transaction().map_err(err)?;
+    crate::revisions::install(&tx).map_err(err)?;
+    tx.execute(
+        "INSERT OR IGNORE INTO dock_memory_clock(scope,rev,ctime,mtime)
+         SELECT bot,MAX(rev),?1,?1 FROM (
+             SELECT bot,rev FROM memory_files
+             UNION ALL
+             SELECT bot,rev FROM memory_file_versions
+         ) GROUP BY bot",
+        [t],
+    )
+    .map_err(err)?;
+    tx.commit().map_err(err)
+}
+
 fn err<T>(_: T) -> MemoryError {
     MemoryError::Unavailable
 }
@@ -349,6 +369,14 @@ mod tests {
             let mut store = Store::new(d.path().into()).unwrap();
             let doc = store.read(&ctx, scope.clone(), "lesson.md").unwrap();
             assert_eq!(doc.content, if phase < 3 { "old" } else { "new" });
+            let conn = Connection::open(d.path().join("memory.sqlite")).unwrap();
+            let revs: Vec<_> = files::versions(&conn, Some("workspace:a"), "lesson.md", 10)
+                .unwrap()
+                .iter()
+                .map(|v| v.rev)
+                .collect();
+            assert_eq!(revs, if phase < 3 { vec![1] } else { vec![2, 1] });
+            drop(conn);
             let count = store
                 .versions(&ctx, scope.clone(), "lesson.md")
                 .unwrap()
