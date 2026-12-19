@@ -331,7 +331,6 @@ namespace agent_dock
                     if (!prompt.empty())
                     {
                         const auto ok = opening.isObject();
-                        if (result.response["duplicate"] == true) return Json::Value{};
                         const auto version = result.response["rules_version"].isString() ? result.response["rules_version"].asString() : "unknown";
                         diagnostics::Log(ok ? diagnostics::Level::Debug : diagnostics::Level::Warn, "memory-adapter",
                             ok ? "prompt_prepared" : "prompt_unavailable",

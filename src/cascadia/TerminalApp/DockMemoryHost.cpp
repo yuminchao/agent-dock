@@ -97,15 +97,6 @@ namespace agent_dock
         }
         const auto now = GetTickCount64();
         std::erase_if(channel->_pending, [now](const auto& item) { return item.second.expires <= now; });
-        std::erase_if(channel->_delivered, [now](const auto& item) { return item.second <= now; });
-        const auto key = std::make_tuple(agent, native, turn);
-        if (channel->_delivered.contains(key))
-        {
-            HistoryHostResult duplicate{};
-            duplicate.response["duplicate"] = true;
-            return duplicate;
-        }
-        if (channel->_delivered.size() >= 512 || channel->_pending.size() >= 256) return MemoryFailure(HistoryHostError::Busy);
         GUID token{};
         if (FAILED(CoCreateGuid(&token))) return MemoryFailure(HistoryHostError::Unavailable);
         request["method"] = "memory.notice.prepare";
@@ -130,14 +121,17 @@ namespace agent_dock
             if (data["mode"] == "delta") opening["notice"] = data["notice"];
             if (data["batch_id"].isString())
             {
-                const auto receipt = winrt::to_string(winrt::to_hstring(winrt::guid{token}));
+                const auto existing = std::find_if(channel->_pending.begin(), channel->_pending.end(), [&](const auto& entry) {
+                    return entry.second.request["batch_id"] == data["batch_id"];
+                });
+                if (existing == channel->_pending.end() && channel->_pending.size() >= 256) return MemoryFailure(HistoryHostError::Busy);
+                const auto receipt = existing == channel->_pending.end() ? winrt::to_string(winrt::to_hstring(winrt::guid{token})) : existing->first;
                 opening["receipt"] = receipt;
                 request["method"] = "memory.notice.ack";
                 request["batch_id"] = data["batch_id"];
                 request["upper"] = data["upper"];
                 channel->_pending.emplace(receipt, MemoryChannel::PendingNotice{std::move(request), now + 120000});
             }
-            channel->_delivered.emplace(key, now + 120000);
             result.response["rules_version"] = data["rules_version"];
             result.response["change_count"] = data["changes"].size() + data["remaining"].asUInt();
             result.response["result"] = std::move(opening);

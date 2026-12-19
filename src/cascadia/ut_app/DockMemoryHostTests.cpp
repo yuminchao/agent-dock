@@ -233,14 +233,14 @@ class DockMemoryHostTests
         const auto prompt = host.PrepareOpening(agent, "claude", "native-session", "turn-1");
         VERIFY_IS_TRUE(prompt.ok());
         const auto receipt = prompt.response["result"]["receipt"].asString();
-        VERIFY_IS_TRUE(host.PrepareOpening(agent, "claude", "native-session", "turn-1").response["result"].isNull());
-        const auto parallel = host.PrepareOpening(agent, "claude", "another-session", "turn-1");
+        VERIFY_IS_TRUE(host.PrepareOpening(agent, "claude", "native-session", "turn-1").response["result"]["receipt"] == receipt);
+        const auto parallel = host.PrepareOpening(agent, "claude", "native-session", "parallel");
         VERIFY_IS_TRUE(parallel.response["result"]["receipt"].isString());
         VERIFY_IS_FALSE(host.PrepareOpening(agent, "claude", "", "turn-2").ok());
         VERIFY_IS_FALSE(host.Receipt(other, receipt));
         VERIFY_IS_FALSE(host.Receipt(agent, "wrong"));
         VERIFY_IS_TRUE(host.Receipt(agent, receipt));
-        VERIFY_IS_TRUE(host.Receipt(agent, parallel.response["result"]["receipt"].asString()));
+        VERIFY_IS_FALSE(host.Receipt(agent, parallel.response["result"]["receipt"].asString()));
         VERIFY_IS_FALSE(host.Receipt(agent, receipt));
         const auto unchanged = host.PrepareOpening(agent, "claude", "native-session", "turn-2");
         VERIFY_IS_TRUE(unchanged.response["result"]["reminder"].isString());

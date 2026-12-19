@@ -88,6 +88,7 @@ namespace agent_dock
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
         CaptureHandler capture;
+        std::map<std::string, ULONGLONG> writtenPrompts;
         std::function<bool(const std::string&)> receiptHandler;
         FrameBegin beginFrame;
         SnapshotCaptureHandler snapshotCapture;
@@ -147,11 +148,19 @@ namespace agent_dock
                 Json::Value envelope;
                 std::string errors;
                 Json::Value response;
+                std::string promptTurn;
                 if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !snapshotCapture && !Allowed(envelope))) response = Failure(Json::nullValue, "InvalidRequest");
                 else
                 {
                     const auto now = GetTickCount64();
                     if (now >= deadline) return;
+                    if (snapshotCapture && envelope.isObject() && envelope["event"].isObject() &&
+                        envelope["event"]["hook_event_name"] == "UserPromptSubmit" && envelope["event_id"].isString())
+                    {
+                        promptTurn = envelope["event_id"].asString();
+                        std::erase_if(writtenPrompts, [now](const auto& item) { return item.second <= now; });
+                        if (writtenPrompts.contains(promptTurn) || writtenPrompts.size() >= 512) return;
+                    }
                     if (snapshotCapture) response = snapshotCapture(envelope, peerPid, originalTicket);
                     else if (capture) response = capture(envelope, peerPid);
                     else if (envelope["request"]["method"] == "memory.receipt")
@@ -202,6 +211,9 @@ namespace agent_dock
                     if (!Complete(op, started, error, deadline, bytes) || !bytes) return;
                     offset += bytes;
                 }
+                // 管道写完才去重，失败允许原轮重试。此处不确认模型接收。
+                if (!promptTurn.empty() && response.isObject() && response["prompt_context"].isObject())
+                    writtenPrompts.emplace(promptTurn, GetTickCount64() + 120000);
             }
         }
         // 等待内核认证的连接，根退出或停止后销毁端点；所有异常均撤销端点。

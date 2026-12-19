@@ -305,8 +305,7 @@ impl Notices {
                 &json!({"personal":prepared[0].window.upper,"project":prepared[1].window.upper}),
             ));
         }
-        if self.pending.len() >= LIMIT && !(snapshot && self.pending.values().any(|b| b.key == key))
-        {
+        if self.pending.len() >= LIMIT {
             return Err(MemoryError::Busy);
         }
         let batch_digest = instructions_digest.map(str::to_owned);
@@ -344,9 +343,6 @@ impl Notices {
             .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
             .map_err(unavailable)?;
         let upper = json!({"personal":prepared[0].window.upper,"project":prepared[1].window.upper});
-        if snapshot {
-            self.pending.retain(|_, batch| batch.key != key);
-        }
         let result = json!({"mode":mode,"rules_version":crate::contract::VERSION,"batch_id":id,"from":from,"upper":upper,
             "changes":changes,"remaining":remaining,"notice":notice,"opening":opening});
         self.pending.insert(
@@ -419,6 +415,9 @@ impl Notices {
         }
         tx.commit().map_err(unavailable)?;
         let batch = self.pending.remove(id).expect("validated pending batch");
+        if batch.result["mode"] == "snapshot" {
+            self.pending.retain(|_, other| other.key != key);
+        }
         let time = Instant::now();
         self.completed
             .retain(|b| b.expires > time && b.generation == generation);

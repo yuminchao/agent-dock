@@ -45,6 +45,20 @@ fn write(host: &mut Host, channel: &str, scope: &str, name: &str) -> u64 {
 }
 
 #[test]
+fn parallel_snapshots_keep_the_original_baseline_until_ack() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "one");
+    let first = prepare(&mut host, &channel, "first");
+    write(&mut host, &channel, "project", "later.md");
+    let second = prepare(&mut host, &channel, "second");
+    assert_eq!(first["from"], second["from"]);
+    assert_eq!(ack(&mut host, &channel, "first", &first)["result"]["acknowledged"], true);
+    assert!(ack(&mut host, &channel, "second", &second)["error"].is_object());
+    assert_eq!(prepare(&mut host, &channel, "after")["mode"], "delta");
+}
+
+#[test]
 fn host_acknowledges_only_the_prepared_upper_and_persists_it() {
     let root = tempfile::tempdir().unwrap();
     let mut host = Host::new(Service::new(root.path().into()).unwrap());
