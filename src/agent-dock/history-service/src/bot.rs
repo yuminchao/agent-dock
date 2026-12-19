@@ -69,9 +69,12 @@ pub(crate) struct BotHistory(Connection);
 
 impl BotHistory {
     /// 打开默认 Bot 的独立数据库。
+    /// Args: directory 为历史服务的数据目录。
+    /// Returns: 可复用的 Bot 数据库连接。
+    /// Raises: SQLite 打开、锁定或建表错误。
     pub(crate) fn open(directory: &Path) -> Result<Self, HistoryError> {
         let db = Connection::open(directory.join("bot-default.db"))?;
-        db.busy_timeout(Duration::from_secs(3))?;
+        db.busy_timeout(Duration::ZERO)?;
         db.execute_batch(
             "CREATE TABLE IF NOT EXISTS bot_turns(
                 sequence INTEGER PRIMARY KEY,
@@ -91,6 +94,9 @@ impl BotHistory {
     }
 
     /// 原子提交宿主已验证的完整轮次。重复提交复用原序号。
+    /// Args: p 为宿主验证的来源身份与用户及助手消息。
+    /// Returns: 已提交的轮次序号。
+    /// Raises: 输入无效、重复身份内容冲突、消息过大或存储失败。
     pub(crate) fn record(&mut self, p: BotRecord) -> Result<serde_json::Value, HistoryError> {
         let [user, assistant] = &p.messages;
         if !valid_id(&p.agent)
@@ -135,12 +141,15 @@ impl BotHistory {
     }
 
     /// 按提交倒序装入完整轮次，覆盖不足时保留原进度。
+    /// Args: p 为目标绑定、确认游标、JSON 结果字节预算与可选摘要。
+    /// Returns: 按提交顺序排列的消息、摘要与确认游标。
+    /// Raises: 输入无效、最小结果超出预算或存储失败。
     pub(crate) fn context(&self, p: BotContext) -> Result<serde_json::Value, HistoryError> {
         if !(1..=MAX_BUDGET).contains(&p.budget) {
             return Err(HistoryError::InvalidEvent);
         }
         let mut through = p.after;
-        let mut remaining = p.budget;
+        let mut message_bytes = 0;
         let mut turns = Vec::new();
         let mut missing = false;
         let mut summary = None;
@@ -151,10 +160,14 @@ impl BotHistory {
             |turn| {
                 through = through.max(turn.sequence);
                 let size = turn_size(&turn)?;
-                if size > remaining {
+                let wrapper = context_result(through, Vec::new(), false, None);
+                let wrapper_bytes = serde_json::to_vec(&wrapper)
+                    .map_err(|_| HistoryError::InvalidEvent)?
+                    .len();
+                // 非空数组的最后一条消息无需尾逗号。
+                if wrapper_bytes + message_bytes + size - 1 > p.budget {
                     if let Some(candidate) = p.summary.as_ref().filter(|s| {
-                        !turns.is_empty()
-                            && s.from > 0
+                        s.from > 0
                             && s.from <= p.after.saturating_add(1)
                             && s.through == turn.sequence
                             && !s.text.trim().is_empty()
@@ -162,7 +175,10 @@ impl BotHistory {
                         let size = serde_json::to_vec(candidate)
                             .map_err(|_| HistoryError::InvalidEvent)?
                             .len();
-                        if size <= remaining {
+                        // 摘要替换包装中占四字节的 null。
+                        if wrapper_bytes + message_bytes.saturating_sub(1) + size - b"null".len()
+                            <= p.budget
+                        {
                             summary = Some(candidate);
                             return Ok(false);
                         }
@@ -170,21 +186,32 @@ impl BotHistory {
                     missing = true;
                     return Ok(false);
                 }
-                remaining -= size;
+                message_bytes += size;
                 turns.push(turn);
                 Ok(true)
             },
         )?;
         turns.reverse();
-        Ok(serde_json::json!({
-            "through": if missing { p.after } else { through },
-            "messages": flatten(turns),
-            "missing": missing,
-            "summary": summary,
-        }))
+        let result = context_result(
+            if missing { p.after } else { through },
+            flatten(turns),
+            missing,
+            summary,
+        );
+        if serde_json::to_vec(&result)
+            .map_err(|_| HistoryError::InvalidEvent)?
+            .len()
+            > p.budget
+        {
+            return Err(HistoryError::ResultTooLarge);
+        }
+        Ok(result)
     }
 
     /// 为宿主绑定的目标读取有界原文页。
+    /// Args: p 为宿主目标绑定、起始游标及每页轮数。
+    /// Returns: 原文消息、下一游标及后续页标志。
+    /// Raises: 参数无效或数据库查询失败。
     pub(crate) fn read(&self, p: BotRead) -> Result<serde_json::Value, HistoryError> {
         if !(1..=100).contains(&p.limit) {
             return Err(HistoryError::InvalidEvent);
@@ -213,6 +240,9 @@ impl BotHistory {
     }
 
     /// 在一次 SQLite 查询内读取一致的提交快照。
+    /// Args: target 为目标绑定，after 为起始游标，descending 为倒序标志，visit 处理每轮。
+    /// Returns: 扫描结束或回调请求停止。
+    /// Raises: 绑定无效、数据库查询或回调失败。
     fn visit(
         &self,
         target: (&str, &str),
@@ -250,6 +280,15 @@ impl BotHistory {
         }
         Ok(())
     }
+}
+
+fn context_result(
+    through: i64,
+    messages: Vec<serde_json::Value>,
+    missing: bool,
+    summary: Option<&BotSummary>,
+) -> serde_json::Value {
+    serde_json::json!({"through": through, "messages": messages, "missing": missing, "summary": summary})
 }
 
 fn turn_size(turn: &Turn) -> Result<usize, HistoryError> {

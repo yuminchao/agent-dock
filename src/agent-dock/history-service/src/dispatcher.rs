@@ -181,6 +181,7 @@ pub struct Dispatcher {
     timeout: Duration,
     captures: HashMap<String, CaptureLease>,
     directory: std::path::PathBuf,
+    bot_history: Option<crate::bot::BotHistory>,
 }
 impl Dispatcher {
     /// 执行请求级只读取消；进度钩子覆盖 VM 启动前取消竞态。
@@ -287,6 +288,7 @@ impl Dispatcher {
             timeout,
             captures: HashMap::new(),
             directory: directory.to_owned(),
+            bot_history: None,
         })
     }
     /// 提供管理连接的既有 SQLite 中断入口，供宿主取消正在执行的查询。
@@ -316,6 +318,17 @@ impl Dispatcher {
             }),
         }
     }
+    /// 延迟初始化 Bot 数据库，成功后复用连接。
+    /// Args: 无。
+    /// Returns: 此分派器独占的 Bot 数据库连接。
+    /// Raises: 初始化失败或库被锁定。
+    fn bot_history(&mut self) -> Result<&mut crate::bot::BotHistory, HistoryError> {
+        if self.bot_history.is_none() {
+            self.bot_history = Some(crate::bot::BotHistory::open(&self.directory)?);
+        }
+        Ok(self.bot_history.as_mut().expect("Bot history initialized"))
+    }
+
     /// 将已校验方法交给唯一协调实例及真实存储。
     /// Args:
     ///     method: 解码后方法。
@@ -325,13 +338,16 @@ impl Dispatcher {
     ///     ErrorCode: 脱敏的服务、队列或数据库失败。
     fn execute(&mut self, method: Method) -> Result<Value, ErrorCode> {
         Ok(match method {
-            Method::BotRecord(p) => crate::bot::BotHistory::open(&self.directory)
-                .and_then(|mut history| history.record(p))
+            Method::BotRecord(p) => self
+                .bot_history()
+                .and_then(|history| history.record(p))
                 .map_err(history_error)?,
-            Method::BotContext(p) => crate::bot::BotHistory::open(&self.directory)
+            Method::BotContext(p) => self
+                .bot_history()
                 .and_then(|history| history.context(p))
                 .map_err(history_error)?,
-            Method::BotRead(p) => crate::bot::BotHistory::open(&self.directory)
+            Method::BotRead(p) => self
+                .bot_history()
                 .and_then(|history| history.read(p))
                 .map_err(history_error)?,
             Method::EnsureRegistered(p) => {

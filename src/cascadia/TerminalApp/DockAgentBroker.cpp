@@ -91,7 +91,10 @@ namespace agent_dock
         CaptureHandler capture;
         BotHistoryBinding botHistory;
 
-        // 将已验证的终端绑定写入历史服务请求。Args: envelope 与 timeout 为已验证帧与剩余时间。Returns: 关联响应。
+        // 将已验证的终端绑定写入历史服务请求。
+        // Args: envelope 为已验证帧，timeout 为剩余时间。
+        // Returns: 关联响应，参数无效或服务失败时返回固定错误。
+        // Raises: 内存分配失败。
         Json::Value ReadBotHistory(const Json::Value& envelope, unsigned timeout)
         {
             const auto& id = envelope["id"];

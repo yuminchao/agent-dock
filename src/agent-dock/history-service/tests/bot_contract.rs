@@ -26,7 +26,7 @@ fn bot_turns_are_committed_deduplicated_and_scope_bound() {
     assert_eq!(call("bot.record", draft)["error"]["code"], "InvalidParams");
 
     let context = |after, budget| json!({"targetAgent":"codex","targetNativeId":"shared","after":after,"budget":budget});
-    let missing = call("bot.context", context(1, 1));
+    let missing = call("bot.context", context(1, 60));
     assert_eq!(missing["result"]["missing"], true);
     assert_eq!(missing["result"]["through"], 1);
     let complete = call("bot.context", context(0, 4096));
@@ -53,4 +53,76 @@ fn bot_turns_are_committed_deduplicated_and_scope_bound() {
         call("list_sessions", json!({"limit":10}))["result"]["sessions"],
         json!([])
     );
+}
+
+#[test]
+fn context_budget_counts_the_whole_result_and_allows_summary_only() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(1)).unwrap();
+    let mut call = |method, params: Value| {
+        dispatcher.dispatch_bytes(
+            json!({"request_id":"test","method":method,"params":params})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    assert!(
+        call(
+            "bot.record",
+            json!({"agent":"codex","nativeId":"source","messages":[
+                {"messageId":"u","role":"user","text":"\"\n".repeat(128)},
+                {"messageId":"a","role":"assistant","text":"answer"}
+            ]})
+        )
+        .get("result")
+        .is_some()
+    );
+    let context = |budget| json!({"targetAgent":"claude","targetNativeId":"target","after":0,"budget":budget});
+    let full = call("bot.context", context(4096));
+    let boundary = serde_json::to_vec(&full["result"]).unwrap().len();
+    assert_eq!(call("bot.context", context(boundary)), full);
+    let smaller = call("bot.context", context(boundary - 1));
+    assert_eq!(smaller["result"]["missing"], true);
+    assert!(serde_json::to_vec(&smaller["result"]).unwrap().len() < boundary);
+    let mut summary = context(128);
+    summary["summary"] = json!({"from":1,"through":1,"text":"covered"});
+    let result = call("bot.context", summary);
+    assert_eq!(result["result"]["through"], 1);
+    assert_eq!(result["result"]["missing"], false);
+    assert_eq!(result["result"]["messages"], json!([]));
+    assert_eq!(result["result"]["summary"]["text"], "covered");
+    assert!(serde_json::to_vec(&result["result"]).unwrap().len() <= 128);
+    assert_eq!(
+        call("bot.context", context(1))["error"]["code"],
+        "ResultTooLarge"
+    );
+}
+
+#[test]
+fn locked_bot_store_fails_promptly_and_project_history_remains_available() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(1)).unwrap();
+    let mut call = |method, params: Value| {
+        dispatcher.dispatch_bytes(
+            json!({"request_id":"test","method":method,"params":params})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    let params = json!({"targetAgent":"claude","targetNativeId":"bound","after":0,"budget":1000});
+    assert_eq!(
+        call("bot.context", params.clone())["result"]["missing"],
+        false
+    );
+    let db = rusqlite::Connection::open(directory.path().join("bot-default.db")).unwrap();
+    db.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(call("bot.context", params.clone())["error"]["code"], "Busy");
+    assert_eq!(
+        call("list_sessions", json!({"limit":10}))["result"]["sessions"],
+        json!([])
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    db.execute_batch("ROLLBACK").unwrap();
+    assert_eq!(call("bot.context", params)["result"]["missing"], false);
 }

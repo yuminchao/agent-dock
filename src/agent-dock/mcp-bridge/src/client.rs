@@ -28,8 +28,10 @@ impl Client {
         }
     }
 
-    /// 调用已绑定会话管道，不重试任何请求。
-    /// Args: method/params 为白名单内层调用，timeout 为传输期限。Returns: 相关响应。Raises: 固定不可用错误。
+    /// 创建 Bot 历史专用桥接客户端。
+    /// Args: name 为本机代理管道名，pid 为宿主进程 ID。
+    /// Returns: 只暴露 Bot 历史查询的客户端。
+    /// Raises: 无，宿主不可用由首次调用报告。
     pub fn for_bot_history(name: String, pid: u32) -> Self {
         Self {
             bot_history_only: true,
@@ -37,6 +39,10 @@ impl Client {
         }
     }
 
+    /// 调用已绑定会话管道，不重试任何请求。
+    /// Args: method 和 params 为白名单内层调用，timeout 为传输期限。
+    /// Returns: 相关响应。
+    /// Raises: 固定不可用错误。
     fn exchange(
         &mut self,
         method: &str,
