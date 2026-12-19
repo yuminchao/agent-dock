@@ -306,9 +306,10 @@ namespace winrt::TerminalApp::implementation
                     auto button = RemoteRow(footer, session.agent + L"  " + session.name, 44);
                     using agent_dock::AgentKind;
                     static const std::map<std::wstring, AgentKind> kinds{
-                        { L"codex", AgentKind::Codex }, { L"claude-code", AgentKind::ClaudeCode },
-                        { L"opencode", AgentKind::OpenCode }, { L"antigravity", AgentKind::Antigravity },
-                        { L"pi", AgentKind::Pi }, { L"dsh", AgentKind::Dsh }
+                        { L"Codex", AgentKind::Codex }, { L"Claude Code", AgentKind::ClaudeCode },
+                        { L"OpenCode", AgentKind::OpenCode }, { L"Antigravity", AgentKind::Antigravity },
+                        { L"Pi", AgentKind::Pi }, { L"dsh", AgentKind::Dsh },
+                        { agent_dock::DockAgentName(AgentKind::Pi), AgentKind::Pi }
                     };
                     if (const auto kind = kinds.find(session.agent); kind != kinds.end())
                     {

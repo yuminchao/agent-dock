@@ -202,6 +202,11 @@ namespace
         const auto catalog = Discover(L"s", L"A", R"({"type":"desktop_catalog","devices":[{"deviceId":"A","sessions":[]},{"deviceId":"B","sessions":[{"workspaceId":"w","sessionId":"id","runId":"live"},{"workspaceId":"dead","sessionId":"id"}]},{"deviceId":"C","sessions":[]}]})");
         Require(catalog.devices.size() == 2 && catalog.projects.size() == 1 && catalog.sessions.size() == 1, "local, idle and legacy filtered");
         const ProjectKey key{ L"s", L"B", L"w" };
+        const auto named = Discover(L"s", L"A", R"({"type":"desktop_catalog","devices":[{"deviceId":"B","sessions":[
+            {"workspaceId":"w","sessionId":"a","runId":"1","agentId":"9d4b44c0-fa79-48b3-a832-3e8173406af0","agentName":"Claude Code"},
+            {"workspaceId":"w","sessionId":"b","runId":"2","agentId":"751991c9-4f61-47a9-bc73-4b913dae01e0"}]}]})");
+        Require(named.sessions.at(key).at(0).agent == L"Claude Code" && named.sessions.at(key).at(1).agent == L"Agent",
+                "agent labels use names and never GUIDs");
         Require(Add(original.remoteProjects, catalog, key) && Add(original.remoteProjects, catalog, key) &&
                 original.remoteProjects.size() == 1 && !Add(original.remoteProjects, {}, key), "dedupe and revalidate");
         original.remoteProjects.at(key).machineExpanded = false;

@@ -55,7 +55,9 @@ namespace agent_dock::remote_projects
             for (const auto& item : device["sessions"])
             {
                 const auto workspace = Field(item, "workspaceId");
-                Session session{ { server, id, workspace }, Field(item, "sessionId"), Field(item, "runId"), Field(item, "name"), Field(item, "agentId") };
+                Session session{ { server, id, workspace }, Field(item, "sessionId"), Field(item, "runId"), Field(item, "name"), Field(item, "agentName") };
+                if (session.agent.find_first_not_of(L" \t\r\n") == std::wstring::npos || session.agent == Field(item, "agentId"))
+                    session.agent = L"Agent";
                 if (workspace.empty() || session.id.empty() || session.runId.find_first_not_of(L" \r\n\t") == std::wstring::npos) continue;
                 const auto label = Field(item, "workspaceName");
                 result.projects[id][workspace] = label.empty() ? workspace : label;
