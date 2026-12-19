@@ -284,6 +284,9 @@
                             <ToggleSwitch x:Name="RemoteSyncToggle" Header="启用远程同步" OnContent="已开启" OffContent="已关闭" AutomationProperties.AutomationId="DockRemoteSyncToggle" />
                             <TextBox x:Name="RemoteSyncUrlBox" Header="服务端地址" PlaceholderText="例如 https://ymc.pub:8080/dock" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AutomationProperties.AutomationId="DockRemoteSyncUrlBox" />
                             <PasswordBox x:Name="RemoteSyncTokenBox" Header="接入密钥" PlaceholderText="输入与服务端 AGENT_SYNC_TOKEN 一致的密钥" AutomationProperties.AutomationId="DockRemoteSyncTokenBox" />
+                            <PasswordBox x:Name="DesktopTokenBox" Header="桌面访问密钥（可选，仅 HTTPS 或 WSS）" PlaceholderText="留空保留该服务器的密钥" />
+                            <CheckBox x:Name="AllowDesktopBox" Content="允许已授权的桌面查看并回复本机终端" />
+                            <Button x:Name="ClearDesktopToken" Content="清除该服务器的桌面访问密钥" />
                             <TextBox x:Name="RemoteSyncDeviceNameBox" Header="设备名称（可选）" PlaceholderText="留空时自动使用 Windows 计算机名" AutomationProperties.AutomationId="DockRemoteSyncDeviceNameBox" />
                             <TextBlock x:Name="RemoteSyncStatusText" Text="状态：未启用" TextWrapping="Wrap" Opacity="0.85" AutomationProperties.AutomationId="DockRemoteSyncStatusText" />
                             <StackPanel Orientation="Horizontal" Spacing="10">

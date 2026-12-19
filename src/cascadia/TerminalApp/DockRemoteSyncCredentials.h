@@ -164,6 +164,21 @@ namespace agent_dock::remote_sync
         return normalized;
     }
 
+    // 为安全端点生成凭据名，十六进制保留路径大小写。
+    // Args: url 为服务器地址。Returns: 凭据名，非安全地址返回空串。
+    inline std::wstring DesktopTarget(std::wstring_view url)
+    {
+        const auto ws = NormalizeAgentWsUrl(url);
+        if (!ws || !ws->starts_with(L"wss://") || ws->find_first_of(L"@?#\\") != ws->npos ||
+            ws->find(L'\0') != ws->npos || ws->size() > 8000)
+            return {};
+        std::wstring target = L"AgentDock/Desktop/";
+        for (const auto ch : *ws)
+            for (int shift = 12; shift >= 0; shift -= 4)
+                target += L"0123456789abcdef"[(ch >> shift) & 15];
+        return target;
+    }
+
     // 返回已有的非空设备标识，若为空则通过 CoCreateGuid 生成小写连字符格式 UUID。
     // Args: existing: 既有设备标识字符串。
     // Returns: 去空白后的已有标识或新生成的 36 字符小写 UUID。

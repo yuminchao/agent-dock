@@ -2190,18 +2190,23 @@ namespace winrt::TerminalApp::implementation
         _dockRemoteSyncRegisteredWindow = windowId;
         const auto dispatcher = Dispatcher();
         const auto weak = get_weak();
-        _dockRemoteSync->RegisterWindow(windowId, [weak, dispatcher](std::wstring sessionId, std::string utf8Input) {
+        _dockRemoteSync->RegisterWindow(windowId, [weak, dispatcher](std::wstring sessionId, std::string utf8Input, std::wstring runId, uint64_t epoch) {
             if (!dispatcher || utf8Input.empty())
             {
                 return;
             }
             dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,
-                                [weak, sessionId = std::move(sessionId), utf8Input = std::move(utf8Input)]() {
+                                [weak, sessionId = std::move(sessionId), utf8Input = std::move(utf8Input), runId = std::move(runId), epoch]() {
                                     if (const auto self = weak.get())
                                     {
                                         if (const auto control = self->_DockFindRunningControl(sessionId))
                                         {
-                                            control.SendInput(winrt::to_hstring(utf8Input));
+                                            const auto it = self->_dockRemoteOutputRevokers.find(sessionId);
+                                            if (it != self->_dockRemoteOutputRevokers.end() &&
+                                                it->second.contentId == control.ContentId() &&
+                                                agent_dock::remote_sync::AcceptRun(runId, it->second.runId) &&
+                                                (!epoch || self->_dockRemoteSync->AllowsDesktopInput(epoch)))
+                                                control.SendInput(winrt::to_hstring(utf8Input));
                                         }
                                     }
                                 });
@@ -2313,7 +2318,8 @@ namespace winrt::TerminalApp::implementation
             const bool enabled = sidebar->Settings().remoteSync.enabled;
             if (!enabled)
             {
-                _dockRemoteOutputRevokers.clear();
+                for (auto& entry : _dockRemoteOutputRevokers)
+                    entry.second.revoker.revoke();
                 if (_dockRemoteSyncRegisteredWindow != 0)
                 {
                     _dockRemoteSync->UpdateWindowSessions(_dockRemoteSyncRegisteredWindow, {});
@@ -2330,6 +2336,7 @@ namespace winrt::TerminalApp::implementation
 
             struct OwnedSession
             {
+                std::wstring runId;
                 std::wstring sessionId;
                 winrt::Microsoft::Terminal::Control::TermControl control{ nullptr };
                 int32_t cols{ 120 };
@@ -2374,6 +2381,9 @@ namespace winrt::TerminalApp::implementation
                 {
                 }
 
+                const auto existing = _dockRemoteOutputRevokers.find(session.appSessionId);
+                const auto runId = existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == control.ContentId() ?
+                    existing->second.runId : agent_dock::remote_sync::EnsureDeviceId(L"");
                 descriptors.push_back({
                     session.appSessionId,
                     session.workspaceId,
@@ -2382,10 +2392,11 @@ namespace winrt::TerminalApp::implementation
                     session.agentName,
                     session.name,
                     cols,
-                    rows
+                    rows,
+                    runId
                 });
                 activeSessionIds.insert(session.appSessionId);
-                ownedSessions.push_back({ session.appSessionId, control, cols, rows });
+                ownedSessions.push_back({ runId, session.appSessionId, control, cols, rows });
             }
 
             _dockRemoteSync->UpdateWindowSessions(windowId, std::move(descriptors));
@@ -2406,7 +2417,7 @@ namespace winrt::TerminalApp::implementation
             {
                 const auto contentId = owned.control.ContentId();
                 const auto existing = _dockRemoteOutputRevokers.find(owned.sessionId);
-                if (existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == contentId)
+                if (existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == contentId && existing->second.revoker)
                 {
                     continue;
                 }
@@ -2429,16 +2440,16 @@ namespace winrt::TerminalApp::implementation
                     LOG_CAUGHT_EXCEPTION();
                 }
 
-                _dockRemoteSync->SeedSessionSnapshot(owned.sessionId, owned.cols, owned.rows, utf8Snapshot);
+                _dockRemoteSync->SeedSessionSnapshot(owned.sessionId, owned.cols, owned.rows, utf8Snapshot, owned.runId);
                 auto revoker = owned.control.TerminalOutput(
                     winrt::auto_revoke,
-                    [remoteSync = _dockRemoteSync, sessionId = owned.sessionId](auto&&, winrt::hstring const& chunk) {
+                    [remoteSync = _dockRemoteSync, sessionId = owned.sessionId, runId = owned.runId](auto&&, winrt::hstring const& chunk) {
                         if (!chunk.empty())
                         {
-                            remoteSync->PushSessionOutput(sessionId, winrt::to_string(chunk));
+                            remoteSync->PushSessionOutput(sessionId, winrt::to_string(chunk), runId);
                         }
                     });
-                _dockRemoteOutputRevokers[owned.sessionId] = { contentId, std::move(revoker) };
+                _dockRemoteOutputRevokers[owned.sessionId] = { contentId, std::move(revoker), owned.runId };
             }
         }
         catch (...)
@@ -2479,6 +2490,29 @@ namespace winrt::TerminalApp::implementation
             }
         });
 
+        sidebar->RemoteSyncUrlBox().TextChanged([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                nav->DesktopTokenBox().Password(L"");
+                nav->AllowDesktopBox().IsChecked(false);
+            }
+        });
+        sidebar->ClearDesktopToken().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                try
+                {
+                    const auto target = agent_dock::remote_sync::DesktopTarget(nav->RemoteSyncUrlBox().Text());
+                    if (target.empty()) return nav->RemoteSyncStatusText().Text(L"请填写 HTTPS 或 WSS 地址");
+                    agent_dock::remote_sync::RemoveToken(target);
+                    nav->DesktopTokenBox().Password(L"");
+                    self->_DockApplyRemoteSyncSettings(nav->Settings());
+                }
+                catch (...) { nav->RemoteSyncStatusText().Text(L"无法清除桌面访问密钥"); }
+            }
+        });
         sidebar->RemoteSyncSaveButton().Click([weak](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
@@ -2487,7 +2521,10 @@ namespace winrt::TerminalApp::implementation
                 const std::wstring serverUrl{ nav->RemoteSyncUrlBox().Text() };
                 const std::wstring deviceName{ nav->RemoteSyncDeviceNameBox().Text() };
                 std::wstring newToken{ nav->RemoteSyncTokenBox().Password() };
+                std::wstring desktopToken{ nav->DesktopTokenBox().Password() };
+                const bool allowDesktop = nav->AllowDesktopBox().IsChecked().Value();
                 const auto wipeToken = wil::scope_exit([&] {
+                    SecureZeroMemory(desktopToken.data(), desktopToken.size() * sizeof(wchar_t));
                     if (!newToken.empty())
                     {
                         SecureZeroMemory(newToken.data(), newToken.size() * sizeof(wchar_t));
@@ -2496,6 +2533,14 @@ namespace winrt::TerminalApp::implementation
 
                 try
                 {
+                    const auto target = agent_dock::remote_sync::DesktopTarget(serverUrl);
+                    if ((allowDesktop || !desktopToken.empty()) && target.empty())
+                        return nav->RemoteSyncStatusText().Text(L"桌面访问需要 HTTPS 或 WSS 地址");
+                    if (!desktopToken.empty())
+                    {
+                        agent_dock::remote_sync::SaveToken(desktopToken, target);
+                        nav->DesktopTokenBox().Password(L"");
+                    }
                     if (!newToken.empty())
                     {
                         agent_dock::remote_sync::SaveToken(newToken);
@@ -2513,6 +2558,7 @@ namespace winrt::TerminalApp::implementation
                     const auto deviceId = agent_dock::remote_sync::EnsureDeviceId(nav->Settings().remoteSync.deviceId);
                     nav->UpdateSettings([&](agent_dock::DockSettings& s) {
                         s.remoteSync.enabled = enabled;
+                        s.remoteSync.allowDesktop = allowDesktop;
                         s.remoteSync.serverUrl = serverUrl;
                         s.remoteSync.deviceName = deviceName;
                         s.remoteSync.deviceId = deviceId;

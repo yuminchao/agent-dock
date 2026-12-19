@@ -47,6 +47,7 @@ namespace agent_dock
         std::wstring serverUrl;
         std::wstring deviceName;
         std::wstring deviceId;
+        bool allowDesktop{};
     };
 
     struct DockSettings
@@ -214,6 +215,7 @@ namespace agent_dock
             << "  \"remoteSync\": {\n"
             << "    // 是否启用远程会话同步（true 开启，false 关闭）\n"
             << "    \"enabled\": " << (settings.remoteSync.enabled ? "true" : "false") << ",\n"
+            << "    \"allowDesktop\": " << (settings.remoteSync.allowDesktop ? "true" : "false") << ",\n"
             << "    // 中转服务端地址（支持 https://、http://、wss://、ws://）\n"
             << "    \"serverUrl\": " << detail::EscapeJsonString(winrt::to_string(settings.remoteSync.serverUrl)) << ",\n"
             << "    // 当前设备在远端展示的名称\n"
@@ -317,6 +319,8 @@ namespace agent_dock
         {
             if (remoteSync["enabled"].isBool())
                 result.remoteSync.enabled = remoteSync["enabled"].asBool();
+            if (remoteSync["allowDesktop"].isBool())
+                result.remoteSync.allowDesktop = remoteSync["allowDesktop"].asBool();
             if (remoteSync["serverUrl"].isString())
                 result.remoteSync.serverUrl = std::wstring{ winrt::to_hstring(remoteSync["serverUrl"].asString()) };
             if (remoteSync["deviceName"].isString())

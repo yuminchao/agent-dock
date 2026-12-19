@@ -181,6 +181,8 @@ namespace winrt::TerminalApp::implementation
         RemoteSyncUrlBox().Text(hstring{ settings.serverUrl });
         RemoteSyncDeviceNameBox().Text(hstring{ settings.deviceName });
         RemoteSyncTokenBox().Password(L"");
+        DesktopTokenBox().Password(L"");
+        AllowDesktopBox().IsChecked(settings.allowDesktop);
         RemoteSyncTokenBox().PlaceholderText(
             hasToken ? L"已保存密钥（留空保持不变）" : L"输入与服务端 AGENT_SYNC_TOKEN 一致的密钥");
         RemoteSyncClearTokenButton().IsEnabled(hasToken);

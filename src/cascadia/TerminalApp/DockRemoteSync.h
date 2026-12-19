@@ -46,6 +46,22 @@ namespace agent_dock::remote_sync
         std::wstring name;
         int32_t cols{ 120 };
         int32_t rows{ 36 };
+        std::wstring runId;
+    };
+
+    // 校验输入的实例绑定。Args: bound 为绑定值，live 为实际值。Returns: 是否非空且一致。
+    inline bool AcceptRun(std::wstring_view bound, std::wstring_view live) noexcept
+    {
+        return !bound.empty() && bound == live;
+    }
+
+    enum class DesktopState { Offline, Unsupported, Unauthorized, Ready };
+    struct DesktopStatus
+    {
+        uint64_t epoch{};
+        DesktopState state{ DesktopState::Offline };
+        std::wstring server;
+        std::string catalog;
     };
 
     struct ReconnectDecision
@@ -120,7 +136,16 @@ namespace agent_dock::remote_sync
         // Args: windowId: 窗口唯一标识；onInput: 接收 (sessionId, utf8Input) 的回调。
         // Returns: 无。
         // Raises: 无。
-        void RegisterWindow(uint64_t windowId, std::function<void(std::wstring sessionId, std::string utf8Input)> onInput);
+        void RegisterWindow(uint64_t windowId, std::function<void(std::wstring, std::string, std::wstring, uint64_t)> onInput);
+
+        // 读取当前连接与目录。Returns: 一致的内存快照。
+        DesktopStatus Desktop() const;
+        // 监听连接和原始协议帧。Args: windowId 为窗口，callback 为空时取消，空帧表示重新读取状态。
+        void ListenDesktop(uint64_t windowId, std::function<void(uint64_t, const std::string&)> callback);
+        // 排队发送查看端请求。Args: epoch 为连接代号，frame 为 UTF-8 JSON。Returns: 当前连接接受请求。
+        bool SendDesktop(uint64_t epoch, std::string frame);
+        // 复核源机授权。Args: epoch 为收到输入时的连接代号。Returns: 是否仍可回复。
+        bool AllowsDesktopInput(uint64_t epoch) const;
 
         // 注销窗口并移除其名下会话，触发 sessions_sync 校准远端状态。
         // Args: windowId: 待注销窗口唯一标识。
@@ -138,13 +163,13 @@ namespace agent_dock::remote_sync
         // Args: sessionId: 会话唯一标识；cols: 终端列数；rows: 终端行数；utf8Text: UTF-8 终端文本快照。
         // Returns: 无。
         // Raises: 无。
-        void SeedSessionSnapshot(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Text);
+        void SeedSessionSnapshot(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Text, std::wstring_view runId = {});
 
         // 写入会话实时终端输出至本地 256KB 环形缓冲，并合入 40ms 节流待发队列（不阻塞调用线程）。
         // Args: sessionId: 会话唯一标识；utf8Chunk: UTF-8 终端输出增量。
         // Returns: 无。
         // Raises: 无。
-        void PushSessionOutput(const std::wstring& sessionId, std::string_view utf8Chunk);
+        void PushSessionOutput(const std::wstring& sessionId, std::string_view utf8Chunk, std::wstring_view runId = {});
 
         // 路由一条远端输入至所属窗口回调（与 WebSocket input 帧共用同一路由路径，供单元测试直接调用）。
         // Args: sessionId: 目标会话唯一标识；utf8Input: UTF-8 输入内容。

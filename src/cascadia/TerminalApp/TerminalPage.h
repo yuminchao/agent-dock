@@ -609,6 +609,7 @@ namespace winrt::TerminalApp::implementation
         {
             uint64_t contentId{};
             winrt::Microsoft::Terminal::Control::TermControl::TerminalOutput_revoker revoker;
+            std::wstring runId;
         };
         std::shared_ptr<agent_dock::remote_sync::DockRemoteSync> _dockRemoteSync;
         std::shared_ptr<uint64_t> _dockRemoteSyncRegistration;

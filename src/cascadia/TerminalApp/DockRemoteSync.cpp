@@ -41,7 +41,7 @@ namespace agent_dock::remote_sync
         constexpr auto OutputFlushInterval = std::chrono::milliseconds(40);
         constexpr auto PingInterval = std::chrono::seconds(30);
         constexpr auto PongTimeout = std::chrono::seconds(15);
-        constexpr size_t MaxInboundFrameBytes = 256 * 1024;
+        constexpr size_t MaxInboundFrameBytes = 4 * 1024 * 1024;
         constexpr size_t MaxInboundInputBytes = 64 * 1024;
 
         void WipeString(std::string& value) noexcept
@@ -170,7 +170,7 @@ namespace agent_dock::remote_sync
 
         struct WindowEntry
         {
-            std::function<void(std::wstring, std::string)> onInput;
+            std::function<void(std::wstring, std::string, std::wstring, uint64_t)> onInput;
             std::vector<RemoteSessionDescriptor> sessions;
         };
 
@@ -184,6 +184,9 @@ namespace agent_dock::remote_sync
         {
             ParsedWsUrl endpoint;
             std::string token;
+            std::wstring server;
+            bool allowDesktop{};
+            bool viewer{};
             std::wstring deviceId;
             std::wstring deviceName;
         };
@@ -345,6 +348,8 @@ namespace agent_dock::remote_sync
         void RebuildAggregatedSessionsLocked()
         {
             aggregatedSessions.clear();
+            auto previous = std::move(runs);
+            runs.clear();
             sessionOwners.clear();
             std::set<std::wstring> activeIds;
 
@@ -357,6 +362,13 @@ namespace agent_dock::remote_sync
                     if (activeIds.insert(session.sessionId).second)
                     {
                         aggregatedSessions.push_back(session);
+                        runs[session.sessionId] = session.runId;
+                        if (previous[session.sessionId] != session.runId)
+                        {
+                            sessionBuffers.erase(session.sessionId);
+                            pendingOutput.erase(session.sessionId);
+                            pendingSnapshots.erase(session.sessionId);
+                        }
                         sessionOwners[session.sessionId] = windowId;
                     }
                 }
@@ -405,14 +417,17 @@ namespace agent_dock::remote_sync
             return true;
         }
 
-        bool DispatchRemoteInput(const std::wstring& sessionId, std::string utf8Input)
+        bool DispatchRemoteInput(const std::wstring& sessionId, std::string utf8Input, std::wstring run = {}, uint64_t epoch = 0, uint64_t expected = 0)
         {
-            std::function<void(std::wstring, std::string)> targetCallback;
+            std::function<void(std::wstring, std::string, std::wstring, uint64_t)> targetCallback;
             {
                 std::lock_guard lock{ mutex };
+                if (expected && generation != expected) return false;
                 const auto ownerIt = sessionOwners.find(sessionId);
                 if (ownerIt != sessionOwners.end())
                 {
+                    if (epoch && (!sourceAllowed || desktop.epoch != epoch || !AcceptRun(run, runs.at(sessionId)))) return false;
+                    run = runs.at(sessionId);
                     const auto winIt = windows.find(ownerIt->second);
                     if (winIt != windows.end() && winIt->second.onInput)
                         targetCallback = winIt->second.onInput;
@@ -425,7 +440,7 @@ namespace agent_dock::remote_sync
                 }
             }
 
-            targetCallback(sessionId, std::move(utf8Input));
+            targetCallback(sessionId, std::move(utf8Input), std::move(run), epoch);
             return true;
         }
 
@@ -502,6 +517,8 @@ namespace agent_dock::remote_sync
         {
             Json::Value root(Json::objectValue);
             root["type"] = "hello";
+            root["desktopV1"] = true;
+            root["allowDesktop"] = cfg.allowDesktop;
             root["deviceId"] = WideToUtf8(cfg.deviceId);
             root["deviceName"] = WideToUtf8(cfg.deviceName);
             root["appVersion"] = WideToUtf8(appVersion);
@@ -517,6 +534,7 @@ namespace agent_dock::remote_sync
             {
                 Json::Value item(Json::objectValue);
                 item["sessionId"] = WideToUtf8(s.sessionId);
+                item["runId"] = WideToUtf8(s.runId);
                 item["workspaceId"] = WideToUtf8(s.workspaceId);
                 item["workspaceName"] = WideToUtf8(s.workspaceName);
                 item["agentId"] = WideToUtf8(s.agentId);
@@ -530,22 +548,24 @@ namespace agent_dock::remote_sync
             return SerializeCompactJson(root);
         }
 
-        static std::string BuildSnapshotJson(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Data)
+        static std::string BuildSnapshotJson(const std::wstring& sessionId, const std::wstring& run, int32_t cols, int32_t rows, std::string_view utf8Data)
         {
             Json::Value root(Json::objectValue);
             root["type"] = "session_snapshot";
             root["sessionId"] = WideToUtf8(sessionId);
+            root["runId"] = WideToUtf8(run);
             root["cols"] = cols;
             root["rows"] = rows;
             root["data"] = Base64Encode(utf8Data);
             return SerializeCompactJson(root);
         }
 
-        static std::string BuildOutputJson(const std::wstring& sessionId, std::string_view utf8Data)
+        static std::string BuildOutputJson(const std::wstring& sessionId, const std::wstring& run, std::string_view utf8Data)
         {
             Json::Value root(Json::objectValue);
             root["type"] = "output";
             root["sessionId"] = WideToUtf8(sessionId);
+            root["runId"] = WideToUtf8(run);
             root["data"] = Base64Encode(utf8Data);
             return SerializeCompactJson(root);
         }
@@ -558,7 +578,35 @@ namespace agent_dock::remote_sync
             return SerializeCompactJson(root);
         }
 
-        void HandleServerMessage(const std::string& payload, std::atomic<bool>& awaitingPong)
+        // 清除上一连接的权限与待发输入。调用方持有 mutex。
+        void ResetDesktopLocked()
+        {
+            desktop = { desktop.epoch + 1, DesktopState::Offline, config.server, {} };
+            sourceAllowed = false;
+            outbox.clear();
+            queuedBytes = 0;
+        }
+
+        // 在锁外通知各窗口。Args: payload 为空表示状态发生变化。
+        void NotifyDesktop(const std::string& payload = {}, uint64_t expectedEpoch = 0)
+        {
+            decltype(listeners) callbacks;
+            uint64_t epoch;
+            {
+                std::lock_guard lock{ mutex };
+                epoch = desktop.epoch;
+                if (expectedEpoch && epoch != expectedEpoch) return;
+                callbacks = listeners;
+            }
+            for (const auto& entry : callbacks)
+            {
+                try { entry.second(epoch, payload); }
+                catch (...) {}
+            }
+        }
+
+        // 校验当前连接的协商和输入。Args: payload 为原始帧，awaitingPong 为心跳标志，expected 为配置代号。
+        void HandleServerMessage(const std::string& payload, std::atomic<bool>& awaitingPong, uint64_t expected)
         {
             Json::CharReaderBuilder builder;
             builder["collectComments"] = false;
@@ -573,11 +621,36 @@ namespace agent_dock::remote_sync
                 return;
 
             const std::string type = typeNode.asString();
+            uint64_t epoch{};
+            {
+                std::lock_guard lock{ mutex };
+                if (generation != expected || stopping) return;
+                epoch = desktop.epoch;
+                if (type == "welcome")
+                {
+                    if (desktop.state != DesktopState::Offline) return;
+                    const bool supported = root["desktopV1"].isBool();
+                    sourceAllowed = supported && config.allowDesktop;
+                    desktop.state = !supported ? DesktopState::Unsupported :
+                        config.viewer && root["desktopV1"].asBool() ? DesktopState::Ready : DesktopState::Unauthorized;
+                }
+                else if (type != "input" && type != "desktop_input" && type != "pong")
+                {
+                    if (desktop.state != DesktopState::Ready) return;
+                    if (type == "desktop_catalog" && root["devices"].isArray()) desktop.catalog = payload;
+                    else if (type != "snapshot" && type != "output" && type != "session_closed" && type != "desktop_error") return;
+                }
+            }
             if (type == "welcome" || type == "pong")
             {
                 awaitingPong.store(false, std::memory_order_release);
+                if (type == "welcome") NotifyDesktop();
             }
-            else if (type == "input")
+            else if (type != "input" && type != "desktop_input")
+            {
+                NotifyDesktop(payload, epoch);
+            }
+            else
             {
                 const auto& sidNode = root["sessionId"];
                 const auto& dataNode = root["data"];
@@ -591,7 +664,10 @@ namespace agent_dock::remote_sync
                     return;
                 try
                 {
-                    DispatchRemoteInput(sessionId, std::move(inputData));
+                    if (type == "input")
+                        DispatchRemoteInput(sessionId, std::move(inputData), {}, 0, expected);
+                    else if (root["runId"].isString())
+                        DispatchRemoteInput(sessionId, std::move(inputData), Utf8ToWide(root["runId"].asString()), epoch, expected);
                 }
                 catch (...)
                 {
@@ -677,6 +753,27 @@ namespace agent_dock::remote_sync
                 authHeader.append(L"\r\n");
                 WipeWString(wideToken);
                 const auto wipeAuth = wil::scope_exit([&] { WipeWString(authHeader); });
+                DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
+                    return fail(L"redirect-policy", GetLastError());
+                if (cfg.viewer && cfg.endpoint.secure)
+                {
+                    try
+                    {
+                        auto secret = ReadToken(DesktopTarget(cfg.server));
+                        if (secret)
+                        {
+                            const auto wipeSecret = wil::scope_exit([&] { WipeString(*secret); });
+                            if (secret->find_first_of("\r\n") == secret->npos && secret->find('\0') == secret->npos)
+                            {
+                                auto wide = Utf8ToWide(*secret);
+                                authHeader.append(L"X-Dock-Desktop-Token: ").append(wide).append(L"\r\n");
+                                WipeWString(wide);
+                            }
+                        }
+                    }
+                    catch (...) {}
+                }
 
                 if (!WinHttpAddRequestHeaders(
                         hRequest,
@@ -742,7 +839,7 @@ namespace agent_dock::remote_sync
                 return;
 
             std::vector<RemoteSessionDescriptor> initialSessions;
-            std::vector<std::tuple<std::wstring, int32_t, int32_t, std::string>> initialSnapshots;
+            std::vector<std::tuple<std::wstring, std::wstring, int32_t, int32_t, std::string>> initialSnapshots;
             {
                 std::lock_guard lock{ mutex };
                 if (stopping || generation != myGeneration)
@@ -754,7 +851,7 @@ namespace agent_dock::remote_sync
                 {
                     const auto bufIt = sessionBuffers.find(s.sessionId);
                     if (bufIt != sessionBuffers.end() && !bufIt->second.empty())
-                        initialSnapshots.emplace_back(s.sessionId, s.cols, s.rows, bufIt->second);
+                        initialSnapshots.emplace_back(s.sessionId, s.runId, s.cols, s.rows, bufIt->second);
                     pendingOutput.erase(s.sessionId);
                 }
             }
@@ -762,9 +859,9 @@ namespace agent_dock::remote_sync
             if (!SendWsText(hWebSocket, BuildSessionsSyncJson(initialSessions), result))
                 return;
 
-            for (const auto& [sid, cols, rows, data] : initialSnapshots)
+            for (const auto& [sid, run, cols, rows, data] : initialSnapshots)
             {
-                if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data), result))
+                if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, run, cols, rows, data), result))
                     return;
             }
 
@@ -840,7 +937,7 @@ namespace agent_dock::remote_sync
                     if (bufferType == WINHTTP_WEB_SOCKET_UTF8_MESSAGE_BUFFER_TYPE)
                     {
                         if (!dropMessage && !message.empty())
-                            HandleServerMessage(message, awaitingPong);
+                            HandleServerMessage(message, awaitingPong, myGeneration);
                         message.clear();
                         dropMessage = false;
                     }
@@ -860,8 +957,9 @@ namespace agent_dock::remote_sync
             {
                 bool shouldSendSync = false;
                 std::vector<RemoteSessionDescriptor> syncSessions;
-                std::vector<std::tuple<std::wstring, int32_t, int32_t, std::string>> snapshotsToSend;
-                std::vector<std::pair<std::wstring, std::string>> outputsToSend;
+                std::vector<std::tuple<std::wstring, std::wstring, int32_t, int32_t, std::string>> snapshotsToSend;
+                std::vector<std::tuple<std::wstring, std::wstring, std::string>> outputsToSend;
+                std::vector<std::string> requests;
 
                 {
                     std::unique_lock lock{ mutex };
@@ -875,14 +973,14 @@ namespace agent_dock::remote_sync
                         nextWake = (std::min)(nextWake, lastFlush + OutputFlushInterval);
 
                     if (!stopping && generation == myGeneration && !disconnected.load(std::memory_order_acquire) &&
-                        !sessionsSyncDirty && pendingSnapshots.empty())
+                        !sessionsSyncDirty && outbox.empty() && pendingSnapshots.empty())
                     {
                         if (!hasOutput)
                         {
                             cv.wait_until(lock, nextWake, [&] {
                                 return stopping || generation != myGeneration ||
                                        disconnected.load(std::memory_order_acquire) ||
-                                       sessionsSyncDirty || !pendingSnapshots.empty() || !pendingOutput.empty();
+                                       sessionsSyncDirty || !outbox.empty() || !pendingSnapshots.empty() || !pendingOutput.empty();
                             });
                         }
                         else if (now < lastFlush + OutputFlushInterval)
@@ -890,7 +988,7 @@ namespace agent_dock::remote_sync
                             cv.wait_until(lock, nextWake, [&] {
                                 return stopping || generation != myGeneration ||
                                        disconnected.load(std::memory_order_acquire) ||
-                                       sessionsSyncDirty || !pendingSnapshots.empty();
+                                       sessionsSyncDirty || !outbox.empty() || !pendingSnapshots.empty();
                             });
                         }
                     }
@@ -898,6 +996,8 @@ namespace agent_dock::remote_sync
                     if (stopping || generation != myGeneration || disconnected.load(std::memory_order_acquire))
                         break;
 
+                    requests.swap(outbox);
+                    queuedBytes = 0;
                     if (sessionsSyncDirty)
                     {
                         shouldSendSync = true;
@@ -911,7 +1011,7 @@ namespace agent_dock::remote_sync
                         {
                             const auto bufIt = sessionBuffers.find(sid);
                             if (bufIt != sessionBuffers.end() && !bufIt->second.empty())
-                                snapshotsToSend.emplace_back(sid, req.cols, req.rows, bufIt->second);
+                                snapshotsToSend.emplace_back(sid, runs.at(sid), req.cols, req.rows, bufIt->second);
                             pendingOutput.erase(sid);
                         }
                         pendingSnapshots.clear();
@@ -928,7 +1028,7 @@ namespace agent_dock::remote_sync
                                 continue;
                             }
                             const size_t chunkLen = SafeUtf8ChunkLength(it->second, MaxOutputFrameBytes);
-                            outputsToSend.emplace_back(it->first, it->second.substr(0, chunkLen));
+                            outputsToSend.emplace_back(it->first, runs.at(it->first), it->second.substr(0, chunkLen));
                             it->second.erase(0, chunkLen);
                             if (it->second.empty())
                                 it = pendingOutput.erase(it);
@@ -942,10 +1042,18 @@ namespace agent_dock::remote_sync
                 if (shouldSendSync && !SendWsText(hWebSocket, BuildSessionsSyncJson(syncSessions), result))
                     break;
 
+                for (const auto& frame : requests)
+                    if (!SendWsText(hWebSocket, frame, result))
+                    {
+                        disconnected = true;
+                        break;
+                    }
+                if (disconnected) break;
+
                 bool sendFailed = false;
-                for (const auto& [sid, cols, rows, data] : snapshotsToSend)
+                for (const auto& [sid, run, cols, rows, data] : snapshotsToSend)
                 {
-                    if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, cols, rows, data), result))
+                    if (!SendWsText(hWebSocket, BuildSnapshotJson(sid, run, cols, rows, data), result))
                     {
                         sendFailed = true;
                         break;
@@ -954,9 +1062,9 @@ namespace agent_dock::remote_sync
                 if (sendFailed)
                     break;
 
-                for (const auto& [sid, data] : outputsToSend)
+                for (const auto& [sid, run, data] : outputsToSend)
                 {
-                    if (!SendWsText(hWebSocket, BuildOutputJson(sid, data), result))
+                    if (!SendWsText(hWebSocket, BuildOutputJson(sid, run, data), result))
                     {
                         sendFailed = true;
                         break;
@@ -1029,6 +1137,11 @@ namespace agent_dock::remote_sync
 
                 ConnectionResult result;
                 RunSingleConnection(localCfg, myGeneration, result);
+                {
+                    std::lock_guard lock{ mutex };
+                    ResetDesktopLocked();
+                }
+                NotifyDesktop();
 
                 uint32_t delayMs = 0;
                 RemoteSyncState nextState = RemoteSyncState::Reconnecting;
@@ -1100,6 +1213,12 @@ namespace agent_dock::remote_sync
         bool configValid{};
         bool halted{};
         uint64_t generation{};
+        std::unordered_map<std::wstring, std::wstring> runs;
+        DesktopStatus desktop;
+        bool sourceAllowed{};
+        size_t queuedBytes{};
+        std::vector<std::string> outbox;
+        std::map<uint64_t, std::function<void(uint64_t, const std::string&)>> listeners;
         uint32_t reconnectAttempt{};
         RemoteSyncState state{ RemoteSyncState::Disabled };
         std::wstring statusDetail;
@@ -1146,6 +1265,8 @@ namespace agent_dock::remote_sync
                 _impl->halted = false;
                 _impl->reconnectAttempt = 0;
                 ++_impl->generation;
+                _impl->config.server.clear();
+                _impl->ResetDesktopLocked();
                 WipeString(_impl->config.token);
                 _impl->config.endpoint = {};
                 _impl->statusDetail.clear();
@@ -1156,6 +1277,7 @@ namespace agent_dock::remote_sync
                 count = _impl->aggregatedSessions.size();
             }
             _impl->CancelActiveHandles();
+            _impl->NotifyDesktop();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Disabled, count, L"");
@@ -1200,6 +1322,8 @@ namespace agent_dock::remote_sync
                 _impl->halted = false;
                 _impl->reconnectAttempt = 0;
                 ++_impl->generation;
+                _impl->config.server.clear();
+                _impl->ResetDesktopLocked();
                 WipeString(_impl->config.token);
                 _impl->config.endpoint = {};
                 _impl->statusDetail = detail;
@@ -1208,6 +1332,7 @@ namespace agent_dock::remote_sync
                 count = _impl->aggregatedSessions.size();
             }
             _impl->CancelActiveHandles();
+            _impl->NotifyDesktop();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Misconfigured, count, detail);
@@ -1232,6 +1357,9 @@ namespace agent_dock::remote_sync
             std::lock_guard lock{ _impl->mutex };
             WipeString(_impl->config.token);
             _impl->config.endpoint = *endpoint;
+            _impl->config.server = *normalizedUrl;
+            _impl->config.viewer = !tokenOverride && !DesktopTarget(settings.serverUrl).empty();
+            _impl->config.allowDesktop = settings.allowDesktop && !DesktopTarget(settings.serverUrl).empty();
             _impl->config.token = std::move(*resolvedToken);
             _impl->config.deviceId = std::move(deviceId);
             _impl->config.deviceName = deviceName;
@@ -1240,6 +1368,7 @@ namespace agent_dock::remote_sync
             _impl->halted = false;
             _impl->reconnectAttempt = 0;
             ++_impl->generation;
+            _impl->ResetDesktopLocked();
             _impl->state = RemoteSyncState::Connecting;
             _impl->statusDetail.clear();
             _impl->EnsureWorkerStartedLocked();
@@ -1247,9 +1376,54 @@ namespace agent_dock::remote_sync
             count = _impl->aggregatedSessions.size();
         }
         _impl->CancelActiveHandles();
+        _impl->NotifyDesktop();
         _impl->cv.notify_all();
         if (cb)
             cb(RemoteSyncState::Connecting, count, L"");
+    }
+
+    DesktopStatus DockRemoteSync::Desktop() const
+    {
+        std::lock_guard lock{ _impl->mutex };
+        return _impl->desktop;
+    }
+
+    void DockRemoteSync::ListenDesktop(uint64_t windowId, std::function<void(uint64_t, const std::string&)> callback)
+    {
+        std::lock_guard lock{ _impl->mutex };
+        if (callback) _impl->listeners[windowId] = std::move(callback);
+        else _impl->listeners.erase(windowId);
+    }
+
+    bool DockRemoteSync::AllowsDesktopInput(uint64_t epoch) const
+    {
+        std::lock_guard lock{ _impl->mutex };
+        return _impl->desktop.epoch == epoch && _impl->sourceAllowed;
+    }
+
+    bool DockRemoteSync::SendDesktop(uint64_t epoch, std::string frame)
+    {
+        if (frame.size() > 512 * 1024) return false;
+        Json::CharReaderBuilder builder;
+        builder["rejectDupKeys"] = true;
+        builder["failIfExtra"] = true;
+        Json::Value root;
+        std::istringstream input{ frame };
+        std::string errors;
+        if (!Json::parseFromStream(builder, input, &root, &errors) || !root.isObject() || !root["type"].isString()) return false;
+        const auto type = root["type"].asString();
+        if (type == "desktop_input")
+        {
+            if (!root["data"].isString() || root["data"].asString().size() > MaxInboundInputBytes) return false;
+        }
+        else if (type != "subscribe" && type != "unsubscribe") return false;
+        std::lock_guard lock{ _impl->mutex };
+        if (_impl->desktop.state != DesktopState::Ready || _impl->desktop.epoch != epoch ||
+            _impl->queuedBytes + frame.size() > 4 * 1024 * 1024 || _impl->outbox.size() >= 4096) return false;
+        _impl->queuedBytes += frame.size();
+        _impl->outbox.emplace_back(std::move(frame));
+        _impl->cv.notify_all();
+        return true;
     }
 
     void DockRemoteSync::ReconnectNow()
@@ -1264,6 +1438,7 @@ namespace agent_dock::remote_sync
             _impl->halted = false;
             _impl->reconnectAttempt = 0;
             ++_impl->generation;
+            _impl->ResetDesktopLocked();
             _impl->state = RemoteSyncState::Connecting;
             _impl->EnsureWorkerStartedLocked();
             _impl->statusDetail.clear();
@@ -1274,13 +1449,14 @@ namespace agent_dock::remote_sync
         if (started)
         {
             _impl->CancelActiveHandles();
+            _impl->NotifyDesktop();
             _impl->cv.notify_all();
             if (cb)
                 cb(RemoteSyncState::Connecting, count, L"");
         }
     }
 
-    void DockRemoteSync::RegisterWindow(uint64_t windowId, std::function<void(std::wstring sessionId, std::string utf8Input)> onInput)
+    void DockRemoteSync::RegisterWindow(uint64_t windowId, std::function<void(std::wstring, std::string, std::wstring, uint64_t)> onInput)
     {
         std::lock_guard lock{ _impl->mutex };
         _impl->windows[windowId].onInput = std::move(onInput);
@@ -1294,6 +1470,7 @@ namespace agent_dock::remote_sync
         size_t count = 0;
         {
             std::lock_guard lock{ _impl->mutex };
+            _impl->listeners.erase(windowId);
             if (_impl->windows.erase(windowId) == 0)
                 return;
             _impl->RebuildAggregatedSessionsLocked();
@@ -1329,24 +1506,28 @@ namespace agent_dock::remote_sync
             cb(currentState, count, std::move(detail));
     }
 
-    void DockRemoteSync::SeedSessionSnapshot(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Text)
+    void DockRemoteSync::SeedSessionSnapshot(const std::wstring& sessionId, int32_t cols, int32_t rows, std::string_view utf8Text, std::wstring_view runId)
     {
         if (sessionId.empty())
             return;
         {
             std::lock_guard lock{ _impl->mutex };
+            const auto live = _impl->runs.find(sessionId);
+            if (live == _impl->runs.end() || live->second != runId) return;
             AppendUtf8RingBuffer(_impl->sessionBuffers[sessionId], utf8Text, DefaultSessionBufferBytes);
             _impl->pendingSnapshots[sessionId] = SnapshotRequest{ cols, rows };
         }
         _impl->cv.notify_all();
     }
 
-    void DockRemoteSync::PushSessionOutput(const std::wstring& sessionId, std::string_view utf8Chunk)
+    void DockRemoteSync::PushSessionOutput(const std::wstring& sessionId, std::string_view utf8Chunk, std::wstring_view runId)
     {
         if (sessionId.empty() || utf8Chunk.empty())
             return;
         {
             std::lock_guard lock{ _impl->mutex };
+            const auto live = _impl->runs.find(sessionId);
+            if (live == _impl->runs.end() || live->second != runId) return;
             AppendUtf8RingBuffer(_impl->sessionBuffers[sessionId], utf8Chunk, DefaultSessionBufferBytes);
             if (_impl->desiredEnabled && _impl->configValid)
                 AppendUtf8RingBuffer(_impl->pendingOutput[sessionId], utf8Chunk, DefaultSessionBufferBytes);

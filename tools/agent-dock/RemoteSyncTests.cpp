@@ -191,6 +191,7 @@ namespace
         original.appearance.sessionPreviewLimit = 12;
         original.startup.behavior = L"restoreActiveSessions";
         original.remoteSync.enabled = true;
+        original.remoteSync.allowDesktop = true;
         original.remoteSync.serverUrl = L"https://ymc.pub:8080/dock";
         original.remoteSync.deviceName = L"Office-PC";
         original.remoteSync.deviceId = L"123e4567-e89b-12d3-a456-426614174000";
@@ -203,6 +204,7 @@ namespace
 
         const auto parsed = agent_dock::ParseSettingsFile(settingsPath);
         Require(parsed.remoteSync.enabled == true, "Parsed remoteSync.enabled");
+        Require(parsed.remoteSync.allowDesktop, "Explicit desktop grant persisted");
         Require(parsed.remoteSync.serverUrl == original.remoteSync.serverUrl, "Parsed remoteSync.serverUrl");
         Require(parsed.remoteSync.deviceName == original.remoteSync.deviceName, "Parsed remoteSync.deviceName");
         Require(parsed.remoteSync.deviceId == original.remoteSync.deviceId, "Parsed remoteSync.deviceId");
@@ -231,6 +233,7 @@ namespace
         Require(parsed.appearance.theme == L"light", "Legacy appearance.theme");
         Require(parsed.appearance.sessionPreviewLimit == 8, "Legacy sessionPreviewLimit");
         Require(parsed.remoteSync.enabled == false, "Legacy remoteSync.enabled default false");
+        Require(!parsed.remoteSync.allowDesktop, "No automatic desktop grant");
         Require(parsed.remoteSync.serverUrl.empty(), "Legacy remoteSync.serverUrl default empty");
         Require(parsed.remoteSync.deviceName.empty(), "Legacy remoteSync.deviceName default empty");
         Require(parsed.remoteSync.deviceId.empty(), "Legacy remoteSync.deviceId default empty");
@@ -458,12 +461,12 @@ namespace
         std::string w1Input, w2Input;
         int w1Calls = 0, w2Calls = 0;
 
-        sync.RegisterWindow(1, [&](std::wstring sid, std::string data) {
+        sync.RegisterWindow(1, [&](std::wstring sid, std::string data, std::wstring, uint64_t) {
             ++w1Calls;
             w1Session = std::move(sid);
             w1Input = std::move(data);
         });
-        sync.RegisterWindow(2, [&](std::wstring sid, std::string data) {
+        sync.RegisterWindow(2, [&](std::wstring sid, std::string data, std::wstring, uint64_t) {
             ++w2Calls;
             w2Session = std::move(sid);
             w2Input = std::move(data);
@@ -507,6 +510,11 @@ namespace
 
         DockRemoteSync sync{ L"0.1.18" };
         Require(sync.CurrentState() == RemoteSyncState::Disabled, "Initial state is Disabled");
+        Require(!sync.SendDesktop(sync.Desktop().epoch, R"({"type":"subscribe"})"), "No offline subscriptions");
+        Require(DesktopTarget(L"http://host").empty(), "No insecure desktop credentials");
+        Require(DesktopTarget(L"https://user@host").empty(), "No inline credentials");
+        Require(DesktopTarget(L"https://a/A") != DesktopTarget(L"https://a/a"), "Case sensitive paths");
+        Require(DesktopTarget(L"https://a/") == DesktopTarget(L"wss://a/ws/agent"), "Normalized endpoint");
 
         RemoteSyncState lastCallbackState = RemoteSyncState::Disabled;
         int callbackCount = 0;
@@ -548,6 +556,10 @@ namespace
 
 int main(int argc, char** argv)
 {
+    using agent_dock::remote_sync::AcceptRun;
+    Require(!AcceptRun(L"old", L"new"), "no stale input");
+    Require(!AcceptRun(L"", L""), "no legacy grant");
+    Require(AcceptRun(L"live", L"live"), "live input");
     try
     {
         const std::filesystem::path fixtureDir = argc > 1
