@@ -51,7 +51,8 @@ export async function prepare(request, runtime = {}) {
   config('mcp_servers.agent_dock_hook.command', node);
   config('mcp_servers.agent_dock_hook.args', [hook]);
   config('mcp_servers.agent_dock_hook.env_vars', ['AGENT_DOCK_EVENT_PIPE', 'CODEX_HOME']);
-  argv.push('-c', hookConfig, '-c', bindingHookConfig);
+  if (memoryMode === 'opening') argv.push('-c', hookConfig);
+  argv.push('-c', bindingHookConfig);
   if (resume) argv.push('resume', request.session.nativeSessionId);
   const launch = { configuredPath: request.client.configuredPath, resolvedExecutable: verified.resolvedExecutable, version: verified.version, argv, cwd, mode: resume ? 'resume' : 'new', allowedEnvironmentChanges: { AGENT_DOCK_EVENT_PIPE: host.eventPipe } };
   if (resume) launch.expectedNativeSessionId = request.session.nativeSessionId;

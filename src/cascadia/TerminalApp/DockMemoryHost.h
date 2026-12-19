@@ -14,6 +14,7 @@ namespace agent_dock
         std::shared_ptr<Session> _session;
         std::string _wire;
         Json::Value _pendingNotice;
+        std::string _receipt;
         std::string _workspace;
         MemoryActor _actor;
         std::atomic<bool> _active{true};
@@ -53,7 +54,7 @@ namespace agent_dock
         HistoryHostResult Call(const std::shared_ptr<MemoryChannel>& channel, const Json::Value& request, unsigned timeoutMs = 10000);
         // 为原生开场准备快照。Args: channel 为宿主绑定，agent/native 为客户端及会话标识。
         // Returns: 仅开场正文或错误。Raises: 分配失败。
-        HistoryHostResult PrepareOpening(const std::shared_ptr<MemoryChannel>& channel, const std::string& agent, const std::string& native, bool prompt = false);
+        HistoryHostResult PrepareOpening(const std::shared_ptr<MemoryChannel>& channel, const std::string& agent, const std::string& native, const std::string& turn = {});
         // 校验一次性回执。Args: channel 为本会话开场通道，receipt 为模型返回的随机值。
         // Returns: 是否确认。Raises: 分配失败。
         bool Receipt(const std::shared_ptr<MemoryChannel>& channel, const std::string& receipt);

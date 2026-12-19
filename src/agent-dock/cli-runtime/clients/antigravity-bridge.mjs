@@ -34,7 +34,7 @@ async function hook() {
   const frame = { protocol: 'agent-dock-antigravity-hook-v1', event_id: randomUUID(),
     event: { hookEventName, conversationId, cwd } };
   const response = await requestOpening(pipe, frame);
-  if (response.unchanged) return {};
+  if (memoryMode !== 'opening' || response.unchanged) return {};
   const context = memoryContext(response.opening);
   if (!context) return {};
   return { injectSteps: [{ systemMessage: { systemMessage:

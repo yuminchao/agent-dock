@@ -76,7 +76,9 @@ process.stdin.on('end', () => {
       (prompt && typeof event.prompt !== 'string') ||
       typeof event.session_id !== 'string' || typeof event.cwd !== 'string') return;
   const frame = {
-    protocol: 'agent-dock-claude-hook-v2', event_id: randomUUID(),
+    protocol: 'agent-dock-claude-hook-v2',
+    event_id: prompt && typeof event.turn_id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(event.turn_id)
+      ? event.turn_id : randomUUID(),
     event: {hook_event_name: event.hook_event_name, session_id: event.session_id, cwd: event.cwd}
   };
   // 正文只由已绑定文件的原生 UUID 记录采集，钩子只提供生命周期和路径。

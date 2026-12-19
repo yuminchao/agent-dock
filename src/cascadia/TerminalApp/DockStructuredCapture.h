@@ -21,12 +21,12 @@ namespace agent_dock
         std::function<void(const CapturedEvent&)> _memory;
         std::function<void(const std::string&)> _nativeSession;
         std::function<Json::Value()> _opening;
-        std::function<Json::Value(const std::string&, bool)> _prepareOpening;
+        std::function<Json::Value(const std::string&, const std::string&)> _prepareOpening;
 
         // 按已验证身份取快照。Args: native 为原生会话。Returns: 模型上下文或空值。Raises: 回调错误。
         Json::Value Opening(const std::string& native)
         {
-            if (_prepareOpening) return _prepareOpening(native, false);
+            if (_prepareOpening) return _prepareOpening(native, {});
             return _opening ? _opening() : Json::Value{};
         }
         std::function<void(const std::string&)> _status;
@@ -63,7 +63,7 @@ namespace agent_dock
         }
     public:
         // 启动前安装宿主快照回调。Args: prepare 为可信开场读取器。Returns: 无。Raises: 无。
-        void UseOpening(std::function<Json::Value(const std::string&, bool)> prepare) { _prepareOpening = std::move(prepare); }
+        void UseOpening(std::function<Json::Value(const std::string&, const std::string&)> prepare) { _prepareOpening = std::move(prepare); }
         // 固定本应用会话身份；nativeSessionId 必须来自明确启动参数，不能由第一条 hook 任意绑定。
         // Args: binding: 固定身份；kind: 客户端；cwd: 项目；memory: 独立可信提炼回调。
         // Returns: 接收器。 Raises: 内存分配失败。
@@ -268,7 +268,7 @@ namespace agent_dock
             if (claude && event["hook_event_name"] == "UserPromptSubmit" && _prepareOpening)
             {
                 response["awaiting_transcript"] = true;
-                response["prompt_context"] = _prepareOpening(_binding.nativeSessionId, true);
+                response["prompt_context"] = _prepareOpening(_binding.nativeSessionId, frame["event_id"].asString());
                 return response;
             }
             if(claude && _transcript)

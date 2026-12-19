@@ -230,14 +230,16 @@ class DockMemoryHostTests
         VERIFY_IS_FALSE(snapshot.response["result"].isMember("batch_id"));
         VERIFY_IS_FALSE(snapshot.response["result"].isMember("upper"));
         VERIFY_IS_FALSE(host.PrepareOpening(agent, "codex", "").ok());
-        const auto prompt = host.PrepareOpening(agent, "claude", "native-session", true);
+        const auto prompt = host.PrepareOpening(agent, "claude", "native-session", "turn-1");
         VERIFY_IS_TRUE(prompt.ok());
         const auto receipt = prompt.response["result"]["receipt"].asString();
+        VERIFY_IS_TRUE(host.PrepareOpening(agent, "claude", "native-session", "turn-1").response["result"]["receipt"] == receipt);
+        VERIFY_IS_FALSE(host.PrepareOpening(agent, "claude", "", "turn-2").ok());
         VERIFY_IS_FALSE(host.Receipt(other, receipt));
         VERIFY_IS_FALSE(host.Receipt(agent, "wrong"));
         VERIFY_IS_TRUE(host.Receipt(agent, receipt));
         VERIFY_IS_FALSE(host.Receipt(agent, receipt));
-        const auto unchanged = host.PrepareOpening(agent, "claude", "native-session", true);
+        const auto unchanged = host.PrepareOpening(agent, "claude", "native-session", "turn-2");
         VERIFY_IS_TRUE(unchanged.response["result"]["reminder"].isString());
         VERIFY_IS_FALSE(unchanged.response["result"].isMember("receipt"));
         VERIFY_ARE_EQUAL(Json::ArrayIndex{0}, host.Call(other, opening).response["result"]["notes"].size());

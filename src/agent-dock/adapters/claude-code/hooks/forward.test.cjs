@@ -34,7 +34,9 @@ test('official hook forwards bounded payload without CLI identities', async () =
 });
 test('only user prompts carry the pending notice and receipt', async () => {
   const pipe = '\\\\.\\pipe\\agent-dock-prompt-' + process.pid;
-  const server = net.createServer(socket => socket.once('data', () => {
+  const server = net.createServer(socket => socket.once('data', data => {
+    const frame = JSON.parse(data);
+    if (frame.event.hook_event_name === 'UserPromptSubmit') assert.equal(frame.event_id, 'turn-42');
     socket.end(JSON.stringify({prompt_context:{reminder:'check', notice:'<memory_update>synthetic</memory_update>',receipt:'abc'}})+'\n');
   }));
   await new Promise(resolve => server.listen(pipe, resolve));
@@ -46,7 +48,7 @@ test('only user prompts carry the pending notice and receipt', async () => {
       let output = '';
       child.stdout.on('data', chunk => output += chunk);
       const exited = new Promise(resolve => child.once('close', resolve));
-      child.stdin.end(JSON.stringify({...fixture,hook_event_name}));
+      child.stdin.end(JSON.stringify({...fixture,hook_event_name,turn_id:'turn-42'}));
       assert.equal(await exited,0);
       if (hook_event_name !== 'UserPromptSubmit') assert.equal(output,'');
       else {

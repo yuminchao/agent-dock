@@ -44,7 +44,9 @@ export async function prepare(request, runtime = {}) {
     try { if (!path.isAbsolute(resource) || !(await stat(resource)).isFile()) fail('RuntimeResourceMissing'); }
     catch { fail('RuntimeResourceMissing'); }
   }
-  files['plugin/hooks/hooks.json'] = JSON.stringify({ hooks: Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop', 'PostToolUse', 'SessionEnd'].map(event => [event, [{ hooks: [{ type: 'command', command: node, args: ['${CLAUDE_PLUGIN_ROOT}/hooks/forward.cjs'], timeout: event === 'UserPromptSubmit' ? 3 : 8 }] }]])) });
+  const events = ['SessionStart', 'Stop', 'PostToolUse', 'SessionEnd'];
+  if (['pending', 'confirmed'].includes(memoryMode)) events.splice(1, 0, 'UserPromptSubmit');
+  files['plugin/hooks/hooks.json'] = JSON.stringify({ hooks: Object.fromEntries(events.map(event => [event, [{ hooks: [{ type: 'command', command: node, args: ['${CLAUDE_PLUGIN_ROOT}/hooks/forward.cjs'], timeout: event === 'UserPromptSubmit' ? 3 : 8 }] }]])) });
   const argv = ['--plugin-dir', path.join(request.privateResourceDirectory, 'plugin')];
   if (host.memoryPipe) {
     files['mcp.json'] = JSON.stringify({ mcpServers: { agent_dock_memory: { type: 'stdio', command: bridge, args: memoryBridgeArgs(request) } } });

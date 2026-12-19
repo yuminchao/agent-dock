@@ -82,22 +82,27 @@ namespace agent_dock
     // 每次启动或恢复重新获取快照，Hook 的返回值不能证明接收，故不确认批次。
     // Args: channel 为当前用户专属记忆库的授权通道，agent/native 为已校验身份。
     // Returns: 仅开场正文或错误。Raises: 分配失败。
-    HistoryHostResult DockMemoryHost::PrepareOpening(const std::shared_ptr<MemoryChannel>& channel, const std::string& agent, const std::string& native, bool prompt)
+    HistoryHostResult DockMemoryHost::PrepareOpening(const std::shared_ptr<MemoryChannel>& channel, const std::string& agent, const std::string& native, const std::string& turn)
     {
         std::unique_lock lock{_requests, std::try_to_lock};
         if (!lock.owns_lock()) return MemoryFailure(HistoryHostError::Busy);
         if (!Valid(channel) || channel->_actor != MemoryActor::Agent || native.empty() || agent.empty()) return MemoryFailure();
-        GUID turn{};
-        if (FAILED(CoCreateGuid(&turn))) return MemoryFailure(HistoryHostError::Unavailable);
         Json::Value request;
+        if (turn.empty())
+        {
+            request["id"] = "source-opening";
+            request["method"] = "memory.opening";
+            request["params"] = Json::Value{Json::objectValue};
+            return Dispatch(channel, {}, request, 1500);
+        }
+        GUID token{};
+        if (FAILED(CoCreateGuid(&token))) return MemoryFailure(HistoryHostError::Unavailable);
         request["method"] = "memory.notice.prepare";
         request["channel"] = channel->_wire;
         request["user"] = "local";
         request["agent"] = agent;
         request["native_session"] = native;
-        request["turn"] = winrt::to_string(winrt::to_hstring(winrt::guid{turn}));
-        channel->_pendingNotice = Json::Value{};
-        request["force_snapshot"] = !prompt;
+        request["turn"] = turn;
         auto result = Sanitize(_transport.ExchangeValidated(request, 1500, [](const Json::Value& value) {
             if (ManagementError(value)) return true;
             const auto& data = value["result"];
@@ -110,20 +115,22 @@ namespace agent_dock
         {
             const auto& data = result.response["result"];
             auto opening = data["opening"];
-            if (prompt)
+            if (data["mode"] == "none" || data["mode"] == "delta" || data["mode"] == "snapshot")
             {
                 opening["reminder"] = "答复前检查是否有长期约定、纠正或已验证经验。按当前记忆要求处理，有依据才更新。";
                 if (data["mode"] == "delta") opening["notice"] = data["notice"];
                 if (data["batch_id"].isString())
                 {
-                    opening["receipt"] = request["turn"];
-                    request.removeMember("force_snapshot");
+                    if (channel->_pendingNotice["batch_id"] != data["batch_id"])
+                        channel->_receipt = winrt::to_string(winrt::to_hstring(winrt::guid{token}));
+                    opening["receipt"] = channel->_receipt;
                     request["method"] = "memory.notice.ack";
                     request["batch_id"] = data["batch_id"];
                     request["upper"] = data["upper"];
                     channel->_pendingNotice = std::move(request);
                 }
             }
+            result.response["change_count"] = data["changes"].size() + data["remaining"].asUInt();
             result.response["result"] = std::move(opening);
         }
         return result;
@@ -133,12 +140,14 @@ namespace agent_dock
     bool DockMemoryHost::Receipt(const std::shared_ptr<MemoryChannel>& channel, const std::string& receipt)
     {
         std::unique_lock lock{_requests, std::try_to_lock};
-        if (!lock.owns_lock() || !Valid(channel) || receipt.empty() || channel->_pendingNotice["turn"] != receipt) return false;
-        auto request = std::exchange(channel->_pendingNotice, Json::Value{});
-        const auto result = _transport.ExchangeValidated(request, 1500, [](const Json::Value& value) {
+        if (!lock.owns_lock() || !Valid(channel) || receipt.empty() || channel->_receipt != receipt) return false;
+        const auto result = _transport.ExchangeValidated(channel->_pendingNotice, 1500, [](const Json::Value& value) {
             return ManagementError(value) || (value.size() == 1 && value["result"]["acknowledged"] == true);
         });
-        return result.ok() && result.response["result"]["acknowledged"] == true;
+        if (!result.ok() || result.response["result"]["acknowledged"] != true) return false;
+        channel->_pendingNotice = Json::Value{};
+        channel->_receipt.clear();
+        return true;
     }
     MemoryCaptureResult DockMemoryHost::Capture(const std::shared_ptr<MemoryChannel>& channel)
     {
