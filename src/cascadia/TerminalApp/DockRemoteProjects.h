@@ -17,24 +17,48 @@ namespace agent_dock::remote_projects
     // 仅保留常用绘制指令，跨帧保存未完序列。Args: text 为解码文本。Returns: 供本地终端解析的安全输出。
     struct DisplayFilter
     {
+        enum class State { Plain, Escape, Intermediate, Csi, SkipCsi, String, StringEscape };
+        State state{};
+        bool osc{};
         std::wstring pending;
+
+        // 跨帧消费控制串直到终止符，避免将控制载荷显示为正文。
         std::wstring Feed(std::wstring_view text)
         {
             std::wstring result;
             for (const wchar_t ch : text)
             {
-                if (ch == 27)
-                    pending.assign(1, ch);
-                else if (pending == L"\033" && ch == '[')
-                    pending += ch;
-                else if (pending.size() >= 2 && pending.size() < 128 &&
-                         ((ch >= '0' && ch <= '9') || ch == ';' || ch == ':'))
-                    pending += ch;
-                else if (!pending.empty())
+                if (ch == 24 || ch == 26 || ch == 156)
+                    state = State::Plain;
+                else if (state == State::String || state == State::StringEscape)
                 {
-                    if (pending.size() >= 2 && ch && std::wstring_view{ L"ABCDEFGHJKLMPSTXdfm" }.find(ch) != std::wstring_view::npos)
-                        result += pending + ch;
-                    pending.clear();
+                    if ((osc && ch == 7) || (state == State::StringEscape && ch == '\\')) state = State::Plain;
+                    else state = ch == 27 ? State::StringEscape : State::String;
+                }
+                else if (ch == 27) state = State::Escape;
+                else if (ch == 155 || (state == State::Escape && ch == '['))
+                {
+                    pending = L"\033[";
+                    state = State::Csi;
+                }
+                else if (ch == 144 || ch == 152 || (ch >= 157 && ch <= 159) ||
+                         (state == State::Escape && std::wstring_view{ L"]PX^_" }.find(ch) != std::wstring_view::npos))
+                {
+                    osc = ch == 157 || ch == ']';
+                    state = State::String;
+                }
+                else if (state == State::Escape || state == State::Intermediate)
+                    state = ch >= 32 && ch <= 47 ? State::Intermediate : State::Plain;
+                else if (state == State::Csi || state == State::SkipCsi)
+                {
+                    if (ch >= 64 && ch <= 126)
+                    {
+                        if (state == State::Csi && std::wstring_view{ L"ABCDEFGHJKLMPSTXdfm" }.find(ch) != std::wstring_view::npos)
+                            result += pending + ch;
+                        state = State::Plain;
+                    }
+                    else if (pending.size() < 128 && ch >= '0' && ch <= ';') pending += ch;
+                    else state = State::SkipCsi;
                 }
                 else if ((ch >= 32 && (ch < 127 || ch >= 160)) || ch == '\r' || ch == '\n' || ch == '\t' || ch == '\b')
                     result += ch;

@@ -43,7 +43,7 @@ namespace agent_dock::remote_projects
         DisplayFilter filter;
         std::string tail;
         std::wstring deferred;
-        bool initialized{};
+        bool initialized{}, focusRequested{ true };
 
         // 逐帧解码并保留不完整的 UTF-8 尾部。Args: encoded 为服务器 Base64 数据。
         void Output(const std::wstring& encoded)
@@ -64,7 +64,11 @@ namespace agent_dock::remote_projects
             const auto text = filter.Feed(to_hstring(std::string_view{ tail }.substr(0, end)));
             tail.erase(0, end);
             deferred += text;
-            if (deferred.size() > 2 * 1024 * 1024) throw hresult_out_of_bounds();
+            if (deferred.size() > 2 * 1024 * 1024)
+            {
+                deferred.clear();
+                throw std::length_error{ "remote display backlog" };
+            }
             Flush();
         }
 
@@ -214,12 +218,17 @@ namespace agent_dock::remote_projects
 
     void HideViews(RemoteWindow& window)
     {
-        for (auto& view : window.views) view->panel.Visibility(Visibility::Collapsed);
+        for (auto& view : window.views)
+        {
+            view->focusRequested = false;
+            view->panel.Visibility(Visibility::Collapsed);
+        }
     }
 
     void OpenView(RemoteWindow& window, const Session& session, const std::wstring& title)
     {
         std::shared_ptr<View> selected;
+        HideViews(window);
         for (auto& view : window.views)
         {
             if (view->target.key == session.key && view->target.id == session.id && view->target.runId == session.runId)
@@ -229,7 +238,7 @@ namespace agent_dock::remote_projects
         if (selected)
         {
             selected->panel.Visibility(Visibility::Visible);
-            selected->reply.Focus(FocusState::Programmatic);
+            selected->focusRequested = !selected->reply.Focus(FocusState::Programmatic);
             Receive(window, window.sync->Desktop().epoch, {});
             return;
         }
@@ -271,6 +280,8 @@ namespace agent_dock::remote_projects
         Grid::SetRow(view->reply, 2);
         view->reply.IsEnabled(false);
         view->reply.PlaceholderText(L"回复");
+        view->reply.AcceptsReturn(true);
+        view->reply.MaxHeight(160);
         panel.Children().Append(view->reply);
         const auto weak = window.weak_from_this();
         const std::weak_ptr<View> target = view;
@@ -278,20 +289,40 @@ namespace agent_dock::remote_projects
             auto owner = weak.lock();
             if (auto item = target.lock(); owner && item) owner->Close(*item);
         });
-        view->reply.KeyDown([weak, target](auto&&, const Input::KeyRoutedEventArgs& args) {
-            if (args.Key() != Windows::System::VirtualKey::Enter) return;
-            args.Handled(true);
+        view->reply.PreviewKeyDown([weak, target](auto&&, const Input::KeyRoutedEventArgs& args) {
             auto owner = weak.lock();
             auto item = target.lock();
             if (!owner || !item) return;
+            using Windows::System::VirtualKey;
+            const auto pressed = [](VirtualKey key) {
+                return ::GetKeyState(static_cast<int>(key)) < 0;
+            };
+            std::wstring data;
+            switch (args.Key())
+            {
+            case VirtualKey::Enter:
+                if (pressed(VirtualKey::Shift)) return;
+                data = std::wstring{ item->reply.Text() } + L"\r";
+                break;
+            case VirtualKey::Up: data = L"\033[A"; break;
+            case VirtualKey::Down: data = L"\033[B"; break;
+            case VirtualKey::Right: data = L"\033[C"; break;
+            case VirtualKey::Left: data = L"\033[D"; break;
+            case VirtualKey::Escape: data = L"\033"; break;
+            case VirtualKey::C:
+                if (!pressed(VirtualKey::Control) || item->reply.SelectionLength()) return;
+                data = L"\003";
+                break;
+            default: return;
+            }
+            args.Handled(true);
             const auto state = owner->sync->Desktop();
             const auto catalog = Discover(state.server, {}, state.catalog);
             owner->Refresh(*item, state, catalog);
             if (!CanReply(item->reply.FocusState() != FocusState::Unfocused && item->panel.Visibility() == Visibility::Visible,
                           item->ready, state.state == DesktopState::Ready, !item->replaced)) return;
-            const std::wstring data{ item->reply.Text() };
-            if (owner->Send(*item, "desktop_input", data + L"\r")) item->reply.Text(L"");
-            else item->status.Text(L"发送失败");
+            if (!owner->Send(*item, "desktop_input", data)) item->status.Text(L"发送失败");
+            else if (args.Key() == VirtualKey::Enter) item->reply.Text(L"");
         });
         window.host.get().Children().Append(panel);
         Receive(window, window.sync->Desktop().epoch, {});
@@ -339,6 +370,7 @@ namespace agent_dock::remote_projects
                     view.tail.clear();
                     view.deferred.clear();
                     view.initialized = false;
+                    view.focusRequested |= view.reply.FocusState() != FocusState::Unfocused;
                     view.reply.IsEnabled(false);
                     const int cols = row["cols"].asInt();
                     const int rows = row["rows"].asInt();
@@ -360,7 +392,8 @@ namespace agent_dock::remote_projects
                         current->ready = true;
                         current->status.Text(L"已连接");
                         current->reply.IsEnabled(true);
-                        if (current->panel.Visibility() == Visibility::Visible) current->reply.Focus(FocusState::Programmatic);
+                        if (std::exchange(current->focusRequested, false) && current->panel.Visibility() == Visibility::Visible)
+                            current->reply.Focus(FocusState::Programmatic);
                     });
                     view.screen.Child(view.terminal);
                     return;
@@ -369,6 +402,13 @@ namespace agent_dock::remote_projects
                 if (type == L"output") view.Output(Field(row, "data"));
                 if (type == L"session_closed") window.Stop(view, L"会话已结束");
                 if (type == L"desktop_error") view.status.Text(L"发送失败");
+            }
+            catch (const std::length_error&)
+            {
+                window.Stop(view, L"重新请求快照");
+                const auto state = window.sync->Desktop();
+                window.Refresh(view, state, Discover(state.server, {}, state.catalog));
+                return;
             }
             catch (...) { window.Stop(view, L"远程数据无效"); }
         }
