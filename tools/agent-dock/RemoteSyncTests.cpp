@@ -50,6 +50,10 @@ namespace
         using namespace agent_dock;
         const auto directory = fixtureDir / L"default-bot";
         const auto path = directory / L"bot.json";
+        Require(UpdateBotState(directory, [](BotState& state) {
+                    state.agent = L"codex";
+                    return false;
+                }).agent.empty(), "cancelled edit returns committed state");
         Require(LoadBotState(directory).agent.empty(), "initialize empty bot state");
         UpdateBotState(directory, [](BotState& state) {
             state.agent = L"codex";
@@ -469,6 +473,10 @@ int main(int argc, char** argv)
 
         Require(agent_dock::BotOwns(L"bot:default"), "default bot");
         Require(!agent_dock::BotOwns(L"local"), "keep normal project");
+        using agent_dock::CanTransfer;
+        Require(!CanTransfer(true,true,true,false),"retain old CLI");
+        Require(!CanTransfer(false,true,true,true),"still busy");
+        Require(CanTransfer(true,true,true,true),"commit switch");
         TestDefaultBot(fixtureDir);
         TestSettingsRoundTripAndNoToken(fixtureDir);
         TestLegacySettingsBackwardCompatible(fixtureDir);

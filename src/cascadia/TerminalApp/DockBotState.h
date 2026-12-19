@@ -26,6 +26,13 @@ namespace agent_dock
         return owner == DefaultBotOwner;
     }
 
+    // Args: idle、stored、ready、received 分别表示空闲、入库、就绪和已确认接收。
+    // Returns: 所有条件成立时允许切换。
+    inline bool CanTransfer(bool idle, bool stored, bool ready, bool received) noexcept
+    {
+        return idle && stored && ready && received;
+    }
+
     struct BotBinding
     {
         std::wstring nativeId;
@@ -146,7 +153,13 @@ namespace agent_dock
         const auto path = directory / L"bot.json";
         const auto exists = std::filesystem::exists(path);
         auto state = exists ? bot_detail::Read(path) : BotState{};
-        if (edit(state) || !exists)
+        auto draft = state;
+        if (edit(draft))
+        {
+            bot_detail::Write(path, draft);
+            return draft;
+        }
+        if (!exists)
             bot_detail::Write(path, state);
         return state;
     }
