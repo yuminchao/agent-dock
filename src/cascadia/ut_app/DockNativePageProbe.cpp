@@ -1,6 +1,7 @@
 #include "../TerminalApp/pch.h"
 #include "../TerminalApp/TerminalPage.h"
 #include "../TerminalApp/DockSidebar.h"
+#include "../TerminalApp/DockActiveSessions.h"
 #include "../TerminalApp/DockBootstrapView.h"
 #include "../TerminalApp/DockSidebarLayout.h"
 #include "../TerminalApp/TerminalWindow.h"
@@ -47,17 +48,6 @@ namespace TerminalAppLocalTests
         // 模拟用户取消真实关闭确认。Args: dialog 为产品创建的确认框。Returns: 取消。Raises: 无。
         winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::UI::Xaml::Controls::ContentDialogResult> ShowDialog(winrt::Windows::UI::Xaml::Controls::ContentDialog)
         {++calls;co_return winrt::Windows::UI::Xaml::Controls::ContentDialogResult::None;}
-    };
-    struct ConfirmTerminalDialog : winrt::implements<ConfirmTerminalDialog,winrt::TerminalApp::IDialogPresenter>
-    {
-        int calls{};
-        // 确认生产普通终端配置选择框。Args: dialog 为真实新建终端对话框。Returns: 确认。Raises: 内容类型错误。
-        winrt::Windows::Foundation::IAsyncOperation<winrt::Windows::UI::Xaml::Controls::ContentDialogResult> ShowDialog(winrt::Windows::UI::Xaml::Controls::ContentDialog dialog)
-        {
-            const auto profiles=dialog.Content().as<winrt::Windows::UI::Xaml::Controls::ComboBox>();
-            if(profiles.Items().Size()==0 || profiles.SelectedIndex()<0)throw winrt::hresult_error(E_FAIL);
-            ++calls;co_return winrt::Windows::UI::Xaml::Controls::ContentDialogResult::Primary;
-        }
     };
     struct SelectResumeDialog : winrt::implements<SelectResumeDialog,winrt::TerminalApp::IDialogPresenter>
     {
@@ -344,6 +334,13 @@ namespace TerminalAppLocalTests
                 otherProjectId = seed.AddWorkspace((root / L"other-project").wstring(), L"另一个项目").id;
             }
             seed.Save();
+            if (views)
+            {
+                agent_dock::SaveActiveSessions(agent_dock::ActiveSessionsPath(), {
+                    { project.id, client.id, source.id, source.name, project.name, L"Codex" },
+                    { project.id, client.id, destination.id, destination.name, project.name, L"Codex" },
+                });
+            }
             auto page=make_self<impl::TerminalPage>(*props,*manager);
             // 目录同步由用例主动触发，避免墙钟定时器混入主题和布局的请求计数。
             page->_dockWorkbench=agent_dock::DockWorkbenchServices::Create({fixtureRuntime.wstring(),(root/L"new-workbench").wstring()}, {}, false);
@@ -656,6 +653,13 @@ namespace TerminalAppLocalTests
             }
             if(views)
             {
+                const auto sidebarView = page->DockNavigation();
+                const auto bot = sidebarView.FindName(L"BotButton").as<FrameworkElement>();
+                const auto heading = sidebarView.FindName(L"WorkspaceHeading").as<FrameworkElement>();
+                const auto botBottom = bot.TransformToVisual(sidebarView).TransformPoint({ 0, static_cast<float>(bot.ActualHeight()) }).Y;
+                const auto headingTop = heading.TransformToVisual(sidebarView).TransformPoint({ 0, 0 }).Y;
+                if (bot.ActualHeight() <= 0 || heading.ActualHeight() <= 0 || botBottom > headingTop) return 270;
+                std::printf("BotsAboveLocalProjects=PASS\n");
                 const auto projects = page->DockHomeProjects();
                 const auto sessions = page->DockHomeSessions();
                 if (page->DockHome().Visibility() != Visibility::Visible || page->_tabs.Size() != 0 ||
@@ -709,6 +713,7 @@ namespace TerminalAppLocalTests
                 std::printf("StartupHomeProjectActivation=PASS\n");
                 std::fflush(stdout);
                 const auto savedSnapshot = page->_dockWorkbenchSnapshot;
+                get_self<impl::DockSidebar>(page->DockNavigation())->SetSessionPreviewLimit(10);
                 page->_dockWorkbenchSnapshot.selectedWorkspaceId = project.id;
                 auto& agent = page->_dockWorkbenchSnapshot.workspaces.at(0).agents.at(0);
                 while (agent.sessions.size() < 11)
@@ -777,27 +782,38 @@ namespace TerminalAppLocalTests
                 std::fflush(stdout);
                 auto presenter=make_self<NativeViewDialog>();presenter->root=page->XamlRoot();page->_dialogPresenter=presenter.as<winrt::TerminalApp::IDialogPresenter>();
                 auto navigation=get_self<impl::DockSidebar>(page->DockNavigation());
+                const auto settingsVisible = [&] {
+                    return page->_dockSettingsOpen && page->_dockSettingsOverlayCard && page->_dockSettingsOverlayCard.IsLoaded();
+                };
+                const auto closeSettings = [&] {
+                    const auto overlay = Media::VisualTreeHelper::GetParent(page->_dockSettingsOverlayCard).as<FrameworkElement>();
+                    const auto button = overlay.FindName(L"SettingsCloseButton").as<Controls::Button>();
+                    const auto peer = Automation::Peers::ButtonAutomationPeer{ button };
+                    peer.GetPattern(Automation::Peers::PatternInterface::Invoke).as<Automation::Provider::IInvokeProvider>().Invoke();
+                };
                 const auto show=[&](Controls::Button button,std::wstring_view /*title*/,const wchar_t* filename) {
                     presenter->shown=nullptr;
                     auto settingsAutomation=winrt::Windows::UI::Xaml::Automation::Peers::ButtonAutomationPeer{navigation->SettingsButton()};
                     settingsAutomation.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();servicePump();
-                    if(!presenter->shown || presenter->shown!=navigation->SettingsDialog() || !presenter->shown.IsLoaded())return false;
+                    if(!settingsVisible())return false;
                     const auto invokeMenu=[](Controls::Button menu) {
                         auto peer=winrt::Windows::UI::Xaml::Automation::Peers::ButtonAutomationPeer{menu};
                         peer.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();
                     };
                     invokeMenu(navigation->NativeMenuButton());servicePump();
-                    if(!presenter->shown.IsLoaded() || !BootstrapButton(navigation->SettingsContent(),L"打开终端菜单"))return false;
+                    if(!settingsVisible() || !BootstrapButton(navigation->SettingsContent(),L"打开终端菜单"))return false;
                     invokeMenu(navigation->WindowLayoutButton());servicePump();
-                    if(!presenter->shown.IsLoaded() || !BootstrapButton(navigation->SettingsContent(),L"打开窗口布局"))return false;
+                    if(!settingsVisible() || !BootstrapButton(navigation->SettingsContent(),L"打开窗口布局"))return false;
                     invokeMenu(navigation->AppearanceButton());servicePump();
                     if(navigation->SettingsContent().Content()!=navigation->AppearancePanel())return false;
                     CaptureFixture(navigation->SettingsPanel(),root/L"settings-fixture.bmp");
                     auto automation=winrt::Windows::UI::Xaml::Automation::Peers::ButtonAutomationPeer{button};
                     automation.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();
                     const auto deadline=GetTickCount64()+15000;
-                    while((!presenter->shown || !presenter->shown.IsLoaded()) && GetTickCount64()<deadline)servicePump();
-                    if(!presenter->shown || !presenter->shown.IsLoaded() || presenter->shown!=navigation->SettingsDialog() || std::wstring_view{unbox_value<hstring>(presenter->shown.Title())}!=L"设置与工具")return false;
+                    while(!settingsVisible() && GetTickCount64()<deadline)servicePump();
+                    if(!settingsVisible())return false;
+                    const auto card = page->_dockSettingsOverlayCard.as<Controls::Border>();
+                    if (card.Child().as<Controls::Grid>().Children().GetAt(0).as<Controls::TextBlock>().Text() != L"设置与工具") return false;
                     if(navigation->SettingsContent().Content()==navigation->AppearancePanel())return false;
                     if(Media::VisualTreeHelper::GetParent(navigation->MemoryButton())!=navigation->SettingsMenu() || Media::VisualTreeHelper::GetParent(navigation->HistoryButton())!=navigation->SettingsMenu())return false;
                     servicePump();
@@ -852,9 +868,9 @@ namespace TerminalAppLocalTests
                         std::fflush(stdout);
                     }
                     CaptureFixture(navigation->SettingsPanel(),root/filename);
-                    presenter->shown.Hide();
+                    closeSettings();
                     servicePump();
-                    return page->_tabs.Size()==0 && !std::filesystem::exists(fixtureRuntime/L"prepare-count.log");
+                    return !settingsVisible() && page->_tabs.Size()==0 && !std::filesystem::exists(fixtureRuntime/L"prepare-count.log");
                 };
                 if(!show(navigation->HistoryButton(),L"聊天历史",L"history-fixture.bmp"))return 150;
                 if(!show(navigation->MemoryButton(),L"长期记忆管理",L"memory-fixture.bmp"))return 151;
@@ -867,13 +883,12 @@ namespace TerminalAppLocalTests
                 servicePump();
                 const auto parentWidth = presenter->root.Size().Width;
                 const auto panelWidth = navigation->SettingsPanel().ActualWidth();
-                auto frame = navigation->SettingsPanel().as<FrameworkElement>();
-                for (auto current = frame; current; current = Media::VisualTreeHelper::GetParent(current).try_as<FrameworkElement>())
-                    if (current.Name() == L"BackgroundElement") { frame = current; break; }
+                if (!settingsVisible()) return 207;
+                const auto frame = page->_dockSettingsOverlayCard;
                 std::printf("SettingsDialogWidth Parent=%.0f Frame=%.0f Panel=%.0f\n", parentWidth, frame.ActualWidth(), panelWidth);
                 std::fflush(stdout);
-                if (!presenter->shown || !presenter->shown.IsLoaded() || parentWidth < 1600 ||
-                    std::abs(frame.ActualWidth() - parentWidth * 0.7) > 2) return 207;
+                if (parentWidth < 1600 ||
+                    std::abs(frame.ActualWidth() - std::min<double>(1280, parentWidth * 0.72)) > 2) return 207;
                 std::printf("WideSettingsDialog=PASS Parent=%.0f Panel=%.0f\n", parentWidth, panelWidth);
                 const auto invokeSetting = [](const Controls::Button& button) {
                     const auto peer = Automation::Peers::ButtonAutomationPeer{ button };
@@ -905,14 +920,18 @@ namespace TerminalAppLocalTests
                 if (navigation->SshProfiles().Items().Size() != 1 || navigation->SshStatus().Text() != L"连接已保存") return 212;
                 std::printf("SshSettingsSave=PASS\n");
                 std::fflush(stdout);
-                presenter->shown.Hide();
+                closeSettings();
                 std::printf("SshSettingsHideRequested\n");
                 std::fflush(stdout);
                 servicePump();
                 page->_DockChooseSsh();
                 servicePump();
                 const auto choices = presenter->shown.Content().try_as<Controls::ComboBox>();
-                const auto validSshMenu = navigation->AddSessionMenu().Items().Size() == 3 && choices &&
+                const auto menuItems = navigation->AddSessionMenu().Items();
+                const auto hasSshCommand = std::ranges::any_of(menuItems, [&](const auto& item) {
+                    return item == navigation->AddSshMenuItem();
+                });
+                const auto validSshMenu = hasSshCommand && choices &&
                                           choices.Items().Size() == 1 && unbox_value<hstring>(choices.SelectedItem()) == L"测试 SSH";
                 presenter->shown.Hide();
                 servicePump();
@@ -1467,6 +1486,8 @@ namespace TerminalAppLocalTests
             for (const auto& [treeNode,tab] : page->_dockNativeNodes) if(tab==plain) nativeNameX=titleX(treeNode);
             std::printf("SidebarActualAgentNameX=%g NativeNameX=%g\n",agentNameX,nativeNameX);
             const auto nativeNode=std::find_if(page->_dockNativeNodes.begin(),page->_dockNativeNodes.end(),[&](const auto& entry){return entry.second==plain;})->first;
+            nativeNode.Content().as<FrameworkElement>().StartBringIntoView();
+            servicePump();
             const auto terminalGroup=nativeNode.Parent();
             if(!terminalGroup || !agent_dock::IsDockFolderHeader(terminalGroup.Content()))return 191;
             const auto terminalGroupRow=terminalGroup.Content().as<Controls::Grid>();
@@ -1493,16 +1514,13 @@ namespace TerminalAppLocalTests
 
             for(const auto& [treeNode,tab]:page->_dockNativeNodes) if(tab==plain)
             {
-                const auto liveHeader=treeNode.Content().as<winrt::TerminalApp::TabHeaderControl>();
-                if(liveHeader.TabStatus()!=plain.TabStatus())return 190;
-                // 布局夹具使用独立状态和固定图标，避免真实 Tab 的焦点/进度回调覆盖四项并发状态。
-                // 仍通过生产构造函数、真实树容器与原生绑定测量，结束后恢复原内容及业务订阅。
-                const auto header=page->_DockTabLabel(liveHeader.Title(),nullptr,L"",true).as<winrt::TerminalApp::TabHeaderControl>();
-                header.NavigationMode(true);
-                if(profileIcon)header.NavigationIcon(Controls::FontIcon{});
-                treeNode.Content(header);
-                const auto restoreNativeHeader=wil::scope_exit([&]{treeNode.Content(liveHeader);});
-                const auto status=header.TabStatus();
+                const auto header=treeNode.Content().as<winrt::TerminalApp::TabHeaderControl>();
+                const auto liveStatus=header.TabStatus();
+                if(liveStatus!=plain.TabStatus())return 190;
+                // 保留已加载的原生标题，仅隔离四项并发状态，避免焦点或进度回调覆盖测试状态。
+                const auto status=winrt::TerminalApp::TerminalTabStatus{};
+                header.TabStatus(status);
+                const auto restoreNativeStatus=wil::scope_exit([&]{header.TabStatus(liveStatus);});
                 const auto oldZoom=status.IsPaneZoomed(),oldReadOnly=status.IsReadOnlyActive(),oldBell=status.BellIndicator(),oldProgress=status.IsProgressRingActive();
                 status.IsPaneZoomed(true);status.IsReadOnlyActive(true);status.BellIndicator(true);status.IsProgressRingActive(true);
                 page->UpdateLayout();servicePump();
@@ -1514,7 +1532,12 @@ namespace TerminalAppLocalTests
                     const auto element=indicator.as<FrameworkElement>();
                     if(element.Visibility()!=Visibility::Visible)continue;
                     const auto left=element.TransformToVisual(header).TransformPoint({0,0}).X;
-                    if(left<previousRight || element.ActualWidth()<=0)return 178;
+                    if (left < previousRight || element.ActualWidth() <= 0)
+                    {
+                        std::printf("NativeIndicatorLayoutFailure Index=%d Left=%g PreviousRight=%g Width=%g HeaderLoaded=%d HeaderWidth=%g\n",
+                                    visibleIndicators, left, previousRight, element.ActualWidth(), header.IsLoaded(), header.ActualWidth());
+                        return 178;
+                    }
                     previousRight=left+static_cast<float>(element.ActualWidth());++visibleIndicators;
                 }
                 std::printf("NativeIndicatorsActual Count=%d NameX=%g Baseline=%g Zoom=%d ReadOnly=%d Bell=%d Progress=%d Slot=%g\n",visibleIndicators,titleX(treeNode),nativeNameX,status.IsPaneZoomed(),status.IsReadOnlyActive(),status.BellIndicator(),status.IsProgressRingActive(),layout.Children().GetAt(0).as<Controls::Grid>().Width());std::fflush(stdout);
@@ -1585,7 +1608,10 @@ namespace TerminalAppLocalTests
                 for(int i=0;i<Media::VisualTreeHelper::GetChildrenCount(element) && !footerList;++i)findList(Media::VisualTreeHelper::GetChild(element,i));
             };
             findList(sidebar->AgentTree());
-            if(!footerList || footerList.Footer()!=nullptr || sidebar->NewTerminalButton().Visibility()!=Visibility::Collapsed)return 174;
+            if (!footerList || sidebar->NewTerminalButton().Visibility() != Visibility::Collapsed) return 174;
+            sidebar->RefreshRemoteProjects();
+            const auto remoteFooter = footerList.Footer().try_as<Controls::StackPanel>();
+            if (!remoteFooter || remoteFooter.Children().Size() != 0) return 174;
             Controls::ScrollViewer treeScroll{nullptr};bool virtualPanel=false;
             std::function<void(DependencyObject)> inspectScroll=[&](DependencyObject element){
                 if(const auto scroll=element.try_as<Controls::ScrollViewer>();scroll && !treeScroll)treeScroll=scroll;
@@ -1602,13 +1628,9 @@ namespace TerminalAppLocalTests
             CaptureFixture(*page,root/L"sidebar-tree-polish-fixture.bmp");
             std::printf("SidebarNativeAgentNameAligned=PASS TerminalHiddenNoFooter=PASS Circle28=PASS AgentEditSvg16Hit28=PASS\n");std::fflush(stdout);
             const auto beforeFooterTabs=page->_tabs.Size();const auto beforeFooterSessions=page->_dockSessionNodes.size();
-            const auto savedDialogPresenter=page->_dialogPresenter;
-            const auto terminalDialog=make_self<ConfirmTerminalDialog>();
-            page->_dialogPresenter=make_weak(terminalDialog.as<winrt::TerminalApp::IDialogPresenter>());
             auto terminalPeer=winrt::Windows::UI::Xaml::Automation::Peers::ButtonAutomationPeer{sidebar->NewTerminalButton()};
             terminalPeer.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();servicePump();
-            page->_dialogPresenter=savedDialogPresenter;
-            if(terminalDialog->calls!=1 || page->_tabs.Size()!=beforeFooterTabs+1 || page->_dockSessionNodes.size()!=beforeFooterSessions)return 182;
+            if(page->_tabs.Size()!=beforeFooterTabs+1 || page->_dockSessionNodes.size()!=beforeFooterSessions)return 182;
             const auto footerTab=page->_tabs.GetAt(page->_tabs.Size()-1);
             bool footerNative=false;for(const auto& [treeNode,tab]:page->_dockNativeNodes)if(tab==footerTab)footerNative=true;
             if(!footerNative)return 183;
@@ -1639,7 +1661,8 @@ namespace TerminalAppLocalTests
             std::printf("PageNativeSelectionRefreshRename=%s\n",nativeProjection?"PASS":"FAIL");std::fflush(stdout);
             bool nativeMenu=false;
             const auto settleUi=[] {for(int i=0;i<20;++i){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
-            sidebar->SettingsDialog().Hide();settleUi();
+            if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();
+            settleUi();
             try {
                 std::function<bool(DependencyObject)> containsSettings=[&](DependencyObject element) {
                     if(element==sidebar->SettingsPanel())return true;

@@ -335,11 +335,10 @@ namespace winrt::TerminalApp::implementation
         _DockEnsureWorkbench();
         // Hookup the key bindings
         _HookupKeyBindings(_settings.ActionMap());
-        _InitializeDock();
-
         _tabContent = this->TabContent();
         _tabRow = this->TabRow();
         _tabView = _tabRow.TabView();
+        _InitializeDock();
         _rearranging = false;
 
         const auto canDragDrop = _tabDragDropEnabled();

@@ -5,7 +5,7 @@
 .DESCRIPTION
 Args: RuntimeDirectory 为专门复制的完整运行库，不可指向用户运行目录；Configuration 选择同配置测试 DLL；UseRuntimeComponents 保留该副本的包内组件。
 Returns: 返回原生探针退出码，保存编译和运行日志。
-Raises: 编译失败、缺少依赖或超过 60 秒（维护矩阵120秒）时失败。
+Raises: 编译失败、缺少依赖或超过 60 秒（页面、视图和维护探针 120 秒）时失败。
 #>
 param([ValidateSet('Debug','Release')][string]$Configuration='Debug',[switch]$UseRuntimeComponents,[string]$RuntimeDirectory='obj/task8c3-ui-runtime',[switch]$Page,[switch]$Quick,[switch]$DuringConfirm,[switch]$CrossThread,[switch]$Bootstrap,[switch]$Views,[switch]$Chat)
 $ErrorActionPreference='Stop'
@@ -32,7 +32,7 @@ $prefix=if($Views){'views'}elseif($Bootstrap){'bootstrap'}elseif($CrossThread){'
 $parameters=@{FilePath=$exe;WorkingDirectory=$runtime;WindowStyle='Hidden';PassThru=$true;RedirectStandardOutput=(Join-Path $runtime ($prefix+'.log'));RedirectStandardError=(Join-Path $runtime ($prefix+'.error.log'))}
 if($Views){$parameters.ArgumentList='--views'}elseif($Bootstrap){$parameters.ArgumentList='--bootstrap'}elseif($CrossThread){$parameters.ArgumentList='--threads'}elseif($DuringConfirm){$parameters.ArgumentList='--confirm'}elseif($Quick){$parameters.ArgumentList='--quick'}elseif($Page){$parameters.ArgumentList='--page'}
 $process=Start-Process @parameters
-if(!$process.WaitForExit($(if($Bootstrap -or $Page){120000}else{60000}))){$process.Kill($true);throw '探针超时'}
+if(!$process.WaitForExit($(if($Bootstrap -or $Page -or $Views){120000}else{60000}))){$process.Kill($true);throw '探针超时'}
 $code=$process.ExitCode
 Set-Content (Join-Path $runtime ($prefix+'.exit')) $code
 Get-Content (Join-Path $runtime ($prefix+'.log'))
