@@ -1,10 +1,160 @@
 ﻿#include "pch.h"
 #include "TerminalPage.h"
+#include "DockBotState.h"
 #include "DockSidebar.h"
 #include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 
 namespace winrt::TerminalApp::implementation
 {
+    struct TerminalPage::BotWindow
+    {
+        wil::unique_handle claim;
+        std::optional<agent_dock::NativeTerminal> terminal;
+        std::shared_ptr<const agent_dock::TerminalContext> context;
+        std::shared_ptr<agent_dock::DockCliRuntime> runtime;
+        agent_dock::ConsumedPlan plan;
+
+        // 释放当前实例对应的管道及一次性启动计划。
+        ~BotWindow()
+        {
+            if (context) context->launch->Stop();
+            if (runtime && !plan.launchPlanId.empty()) runtime->DiscardPlan(plan.launchPlanId);
+        }
+    };
+
+    // 在后台准备独立启动计划，仅在原生来源完成身份校验后写入绑定。
+    // Args: executable 为 CLI 路径，notify 在窗口线程提示异常。
+    safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify)
+    {
+        using namespace agent_dock;
+        if (_dockBot)
+        {
+            if (!_dockBot->terminal) co_return;
+            const auto id = std::static_pointer_cast<PageTerminalIdentity>(_dockBot->terminal->holder)->contentId;
+            for (const auto& tab : _tabs)
+            {
+                const auto impl = _GetTabImpl(tab);
+                if (!impl || !impl->GetRootPane()) continue;
+                std::shared_ptr<Pane> target;
+                impl->GetRootPane()->WalkTree([&](const auto& pane) {
+                    const auto control = pane->GetTerminalControl();
+                    if (control && control.ContentId() == id) target = pane;
+                });
+                if (!target) continue;
+                _dockHostTabs.insert_or_assign(id, tab);
+                FocusTab(tab);
+                impl->GetRootPane()->FocusPane(target);
+                _FocusCurrentTab(true);
+                co_return;
+            }
+            notify(L"助手终端正在关闭。");
+            co_return;
+        }
+        const auto weak = get_weak();
+        const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+        const auto window = WindowProperties().WindowId();
+        if (!_dockWorkbench || !window) co_return;
+        const auto runtimeRoot = _dockWorkbench->RuntimeRoot();
+        const auto resources = std::filesystem::path{_dockWorkbench->PrivateRoot()};
+        auto bot = std::make_shared<BotWindow>();
+        _dockBot = bot;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        std::wstring error;
+        try
+        {
+            bot->claim = TryClaimDefaultBotWindow();
+            if (!bot->claim) throw winrt::hresult_error(E_FAIL, L"助手已在其他窗口打开。");
+            const auto directory = DefaultBotDirectory();
+            const auto state = LoadBotState(directory);
+            const auto agent = state.agent;
+            if (agent != L"codex" && agent != L"claude-code")
+                throw winrt::hresult_error(E_FAIL, L"请先为助手配置 Agent。");
+            const auto kind = agent == L"codex" ? AgentKind::Codex : AgentKind::ClaudeCode;
+            const Workspace workspace{L"bot:default", L"我的助手", directory.wstring()};
+            const Client client{agent, workspace.id, executable, {}, kind};
+            GUID guid{};
+            check_hresult(CoCreateGuid(&guid));
+            const std::wstring token{to_hstring(guid)};
+            const OperationContext operation{token, {workspace.id, agent, L"bot-default-" + agent}, window};
+            const InstanceKey instance{token, 1};
+            std::filesystem::create_directories(resources);
+            const auto launch = DockAgentLaunch::AllocateForScript(resources / token, directory / (agent + L".cursor"), operation, instance);
+            TerminalCaptureCallbacks callbacks;
+            callbacks.nativeBound = [owner = std::weak_ptr{bot}, directory, agent, queue, notify](const std::string& id) {
+                const auto active = owner.lock();
+                if (!active || id.empty()) return;
+                try
+                {
+                    const std::wstring native{to_hstring(id)};
+                    UpdateBotState(directory, [&](BotState& current) {
+                        if (current.agent != agent) throw std::runtime_error{"Bot agent changed"};
+                        const auto [it, added] = current.bindings.try_emplace(agent, BotBinding{native, 0});
+                        if (it->second.nativeId != native) throw std::runtime_error{"Bot identity mismatch"};
+                        return added;
+                    });
+                }
+                catch (...)
+                {
+                    if (const auto dispatcher = queue.get())
+                        dispatcher.TryEnqueue([notify] { notify(L"无法确认助手会话绑定，请检查配置。"); });
+                }
+            };
+            bot->context = std::make_shared<const TerminalContext>(TerminalContext{client, workspace, operation, instance, launch, callbacks});
+            // 已位于后台线程，在该线程顺序完成准备与单次消费。
+            const CliScheduler direct = [](std::function<void()> task) { task(); };
+            bot->runtime = std::make_shared<DockCliRuntime>(runtimeRoot, direct, direct);
+            PrepareRequest request{{kind, executable}, operation, instance, workspace.path};
+            request.privateResourceDirectory = launch->PrivateResourceDirectory();
+            request.hostIntegration = launch->ScriptHostIntegration();
+            if (const auto found = state.bindings.find(agent); found != state.bindings.end())
+            {
+                request.mode = PrepareMode::Resume;
+                request.nativeId = found->second.nativeId;
+            }
+            PrepareReply prepared;
+            bot->runtime->Prepare(request, {}, [&](PrepareReply reply) { prepared = std::move(reply); });
+            if (!prepared.ok || !prepared.launchPlanId) throw winrt::hresult_error(E_FAIL, L"助手启动准备失败，请检查客户端和原生会话。");
+            bot->runtime->ConsumePlan(*prepared.launchPlanId, operation, instance, {}, [&](ConsumedPlan reply) { bot->plan = std::move(reply); });
+            if (!bot->plan.ok || (request.nativeId && bot->plan.expectedNativeSessionId != *request.nativeId))
+                throw winrt::hresult_error(E_FAIL, L"无法精确恢复助手会话。");
+            launch->ApplyScriptPlan(bot->plan);
+        }
+        catch (const winrt::hresult_error& e) { error = e.message(); }
+        catch (...) { error = L"无法读取助手配置或准备终端。"; }
+        co_await ui;
+        const auto self = weak.get();
+        if (!self || self->_dockBot != bot) co_return;
+        if (error.empty())
+        {
+            try
+            {
+                TerminalOpenRequest open{TerminalPurpose::NativeTerminal, {}, bot->plan.instance, bot->plan.operation};
+                bot->terminal = self->_DockHostOpen(open, bot->plan, bot->context);
+                if (bot->terminal) co_return;
+            }
+            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+            error = L"无法打开助手终端。";
+        }
+        self->_dockBot.reset();
+        notify(error);
+    }
+
+    // Args: done 接收关闭或取消结果。
+    void TerminalPage::_DockCloseBot(std::function<void(bool)> done)
+    {
+        if (_dockBot && _dockBot->terminal) _DockHostClose(*_dockBot->terminal, std::move(done));
+        else done(false);
+    }
+
+    // Args: content 为当前窗口已退出的内容 ID。
+    void TerminalPage::_DockBotExited(uint64_t content) noexcept
+    {
+        if (_dockBot && _dockBot->terminal &&
+            std::static_pointer_cast<agent_dock::PageTerminalIdentity>(_dockBot->terminal->holder)->contentId == content)
+            _dockBot.reset();
+    }
+
     void TerminalPage::_DockEnsureWorkbench()
     {
         if (_dockWorkbenchSubscription || !WindowProperties().WindowId()) return;

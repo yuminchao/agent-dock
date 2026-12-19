@@ -3594,6 +3594,7 @@ namespace winrt::TerminalApp::implementation
     // Args: contentId: 内容身份；closed: 真实关闭状态。Returns: 无。Raises: 不抛出。
     void TerminalPage::_DockContentState(uint64_t contentId, bool closed) noexcept
     {
+        if (closed) _DockBotExited(contentId);
         if (const auto entry = _dockHostInstances.find(contentId); entry != _dockHostInstances.end())
         {
             if (closed)
@@ -3621,6 +3622,7 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_DockForgetTab(const winrt::TerminalApp::Tab& tab) noexcept
     {
         agent_dock::DockPageTerminalOwnership::ForgetTab(tab, _dockHostTabs, _dockHostInstances, _dockHostPurposes, [&](uint64_t id) {
+            _DockBotExited(id);
             try
             {
                 const auto impl = _GetTabImpl(tab);

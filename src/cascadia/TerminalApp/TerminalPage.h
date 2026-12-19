@@ -578,6 +578,14 @@ namespace winrt::TerminalApp::implementation
         HRESULT _OpenNewTab(const Microsoft::Terminal::Settings::Model::INewContentArgs& newContentArgs, winrt::TerminalApp::Tab* createdTab = nullptr);
         // 在 UI 线程创建固定来源的真实 ConPTY。Args: request/plan/context 为可信启动数据。Returns: 原生身份。Raises: 原生创建异常。
         std::optional<agent_dock::NativeTerminal> _DockHostOpen(const agent_dock::TerminalOpenRequest& request, const agent_dock::ConsumedPlan& plan, const std::shared_ptr<const agent_dock::TerminalContext>& context);
+        struct BotWindow;
+        std::shared_ptr<BotWindow> _dockBot;
+        // 打开或聚焦独立助手。Args: executable 为已配置的客户端路径，notify 接收失败说明。
+        safe_void_coroutine _DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify);
+        // Args: done 接收精确窗格关闭结果。
+        void _DockCloseBot(std::function<void(bool)> done);
+        // Args: content 为已退出的原生内容。
+        void _DockBotExited(uint64_t content) noexcept;
         std::map<uint64_t, winrt::TerminalApp::Tab> _dockHostTabs;
         std::shared_ptr<agent_dock::DockPageTerminalBackend::Endpoint> _dockHostEndpoint;
         std::shared_ptr<agent_dock::DockWorkbenchServices> _dockWorkbench;
