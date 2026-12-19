@@ -753,9 +753,6 @@ namespace agent_dock::remote_sync
                 authHeader.append(L"\r\n");
                 WipeWString(wideToken);
                 const auto wipeAuth = wil::scope_exit([&] { WipeWString(authHeader); });
-                DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
-                if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
-                    return fail(L"redirect-policy", GetLastError());
                 if (cfg.viewer && cfg.endpoint.secure)
                 {
                     try
@@ -764,8 +761,11 @@ namespace agent_dock::remote_sync
                         if (secret)
                         {
                             const auto wipeSecret = wil::scope_exit([&] { WipeString(*secret); });
-                            if (secret->find_first_of("\r\n") == secret->npos && secret->find('\0') == secret->npos)
+                            if (HasDesktopHeader(*secret))
                             {
+                                DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+                                if (!WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy)))
+                                    return fail(L"redirect-policy", GetLastError());
                                 auto wide = Utf8ToWide(*secret);
                                 authHeader.append(L"X-Dock-Desktop-Token: ").append(wide).append(L"\r\n");
                                 WipeWString(wide);

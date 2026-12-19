@@ -512,6 +512,12 @@ namespace
         Require(sync.CurrentState() == RemoteSyncState::Disabled, "Initial state is Disabled");
         Require(!sync.SendDesktop(sync.Desktop().epoch, R"({"type":"subscribe"})"), "No offline subscriptions");
         Require(DesktopTarget(L"http://host").empty(), "No insecure desktop credentials");
+        Require(!HasDesktopHeader("") && !HasDesktopHeader("bad\n"), "No redirect restriction without a usable desktop header");
+        Require(HasDesktopHeader("test"), "Desktop token needs redirect protection");
+        const auto moved = TerminalRunId(42, L"first");
+        Require(moved == TerminalRunId(42, L"first"), "Transfer retains instance");
+        Require(moved != TerminalRunId(42, L"second"), "Reconnect replaces instance");
+        Require(moved != TerminalRunId(43, L"first"), "New content replaces instance");
         Require(DesktopTarget(L"https://user@host").empty(), "No inline credentials");
         Require(DesktopTarget(L"https://a/A") != DesktopTarget(L"https://a/a"), "Case sensitive paths");
         Require(DesktopTarget(L"https://a/") == DesktopTarget(L"wss://a/ws/agent"), "Normalized endpoint");

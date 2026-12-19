@@ -209,4 +209,17 @@ namespace agent_dock::remote_sync
             guid.Data4[7]);
         return std::wstring{ buffer };
     }
+
+    // 判断是否追加桌面头并禁用重定向。Args: token 为凭据值。Returns: 是否可发送。
+    inline bool HasDesktopHeader(std::string_view token) noexcept
+    {
+        return !token.empty() && token.find_first_of("\r\n") == token.npos && token.find('\0') == token.npos;
+    }
+
+    // 生成跨窗口稳定的实例标识。Args: content 为终端内容编号，session 为连接标识。Returns: 进程内稳定的标识。
+    inline std::wstring TerminalRunId(uint64_t content, std::wstring_view session)
+    {
+        static const auto process = EnsureDeviceId(L"");
+        return process + L"/" + std::to_wstring(content) + L"/" + std::wstring{ session };
+    }
 }

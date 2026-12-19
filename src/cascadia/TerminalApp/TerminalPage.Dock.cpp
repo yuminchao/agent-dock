@@ -2205,6 +2205,8 @@ namespace winrt::TerminalApp::implementation
                                             if (it != self->_dockRemoteOutputRevokers.end() &&
                                                 it->second.contentId == control.ContentId() &&
                                                 agent_dock::remote_sync::AcceptRun(runId, it->second.runId) &&
+                                                control.Connection() && runId == agent_dock::remote_sync::TerminalRunId(
+                                                    control.ContentId(), winrt::to_hstring(control.Connection().SessionId())) &&
                                                 (!epoch || self->_dockRemoteSync->AllowsDesktopInput(epoch)))
                                                 control.SendInput(winrt::to_hstring(utf8Input));
                                         }
@@ -2381,9 +2383,9 @@ namespace winrt::TerminalApp::implementation
                 {
                 }
 
-                const auto existing = _dockRemoteOutputRevokers.find(session.appSessionId);
-                const auto runId = existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == control.ContentId() ?
-                    existing->second.runId : agent_dock::remote_sync::EnsureDeviceId(L"");
+                const auto connection = control.Connection();
+                if (!connection) continue;
+                const auto runId = agent_dock::remote_sync::TerminalRunId(control.ContentId(), winrt::to_hstring(connection.SessionId()));
                 descriptors.push_back({
                     session.appSessionId,
                     session.workspaceId,
@@ -2417,7 +2419,7 @@ namespace winrt::TerminalApp::implementation
             {
                 const auto contentId = owned.control.ContentId();
                 const auto existing = _dockRemoteOutputRevokers.find(owned.sessionId);
-                if (existing != _dockRemoteOutputRevokers.end() && existing->second.contentId == contentId && existing->second.revoker)
+                if (existing != _dockRemoteOutputRevokers.end() && existing->second.runId == owned.runId && existing->second.revoker)
                 {
                     continue;
                 }
