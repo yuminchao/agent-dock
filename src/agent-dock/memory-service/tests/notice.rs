@@ -208,6 +208,9 @@ fn delivered_batches_free_pending_slots_and_empty_turns_bypass_capacity() {
         );
         assert_eq!(call(&mut host, repeat)["result"]["mode"], "none");
     }
+    let mut first = turn("memory.notice.prepare", &channel, "0");
+    first["force_snapshot"] = json!(true);
+    assert_eq!(call(&mut host, first)["result"]["mode"], "none");
     for i in 0..256 {
         let mut request = turn("memory.notice.prepare", &channel, "unconfirmed");
         request["native_session"] = json!(format!("other-{i}"));

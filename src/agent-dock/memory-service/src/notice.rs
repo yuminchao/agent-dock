@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap},
     time::{Duration, Instant},
 };
 
@@ -43,7 +43,7 @@ impl Turn {
 #[derive(Default)]
 pub(crate) struct Notices {
     pending: HashMap<String, Batch>,
-    completed: VecDeque<Completed>,
+    completed: Vec<Completed>,
 }
 
 struct Batch {
@@ -63,8 +63,8 @@ struct Completed {
     generation: u64,
     expires: Instant,
     force_snapshot: bool,
-    from: Value,
-    upper: Value,
+    from: [Option<i64>; 2],
+    upper: [i64; 2],
 }
 
 struct Prepared {
@@ -236,7 +236,10 @@ impl Notices {
             .iter()
             .find(|b| b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot)
         {
-            return Ok(empty(&batch.from, &batch.upper));
+            return Ok(empty(
+                &json!({"personal":batch.from[0],"project":batch.from[1]}),
+                &json!({"personal":batch.upper[0],"project":batch.upper[1]}),
+            ));
         }
         if let Some((id, batch)) = self.pending.iter().find(|(_, b)| {
             b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot
@@ -377,17 +380,17 @@ impl Notices {
         }
         tx.commit().map_err(unavailable)?;
         let batch = self.pending.remove(id).expect("validated pending batch");
-        if self.completed.len() >= LIMIT {
-            self.completed.pop_front();
-        }
-        self.completed.push_back(Completed {
+        let time = Instant::now();
+        self.completed
+            .retain(|b| b.expires > time && b.generation == generation);
+        self.completed.push(Completed {
             channel: batch.channel,
             turn: batch.turn,
             generation,
             expires: batch.expires,
             force_snapshot: batch.force_snapshot,
-            from: batch.result["from"].clone(),
-            upper: batch.result["upper"].clone(),
+            from: [batch.scopes[0].from, batch.scopes[1].from],
+            upper: [batch.scopes[0].upper, batch.scopes[1].upper],
         });
         Ok(())
     }
