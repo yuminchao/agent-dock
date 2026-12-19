@@ -583,7 +583,8 @@ namespace winrt::TerminalApp::implementation
         struct BotWindow;
         std::shared_ptr<BotWindow> _dockBot;
         // 打开或聚焦独立助手。Args: executable 为已配置的客户端路径，notify 接收失败说明。
-        safe_void_coroutine _DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify, std::wstring targetAgent = {});
+        safe_void_coroutine _DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
+                                        std::wstring targetAgent = {}, std::wstring expectedAgent = {}, bool rebuild = false);
         std::shared_ptr<BotWindow> _dockCandidate;
         // 取消本窗口待确认的交接并恢复原输入。
         void _DockCancelBotTransfer();

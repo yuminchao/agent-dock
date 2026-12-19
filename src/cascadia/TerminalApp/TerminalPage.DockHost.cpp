@@ -9,7 +9,10 @@ namespace winrt::TerminalApp::implementation
     struct TerminalPage::BotWindow
     {
         wil::unique_handle claim;
-        std::shared_ptr<std::function<void()>> focus;
+        Windows::System::DispatcherQueueTimer focus{nullptr};
+        bool rebuilding{};
+        std::wstring sourceAgent;
+        agent_dock::BotBinding replaced;
         std::optional<agent_dock::NativeTerminal> terminal;
         std::shared_ptr<const agent_dock::TerminalContext> context;
         std::shared_ptr<agent_dock::DockCliRuntime> runtime;
@@ -33,12 +36,14 @@ namespace winrt::TerminalApp::implementation
 
     // 在后台准备独立启动计划，仅在原生来源完成身份校验后写入绑定。
     // Args: executable 为 CLI 路径，notify 在窗口线程提示异常。
-    safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify, std::wstring targetAgent)
+    safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
+                                                   std::wstring targetAgent, std::wstring expectedAgent, bool rebuild)
     {
         using namespace agent_dock;
         const bool switching = !targetAgent.empty();
         if (_dockCandidate) { notify(L"正在交接，请先确认或取消。"); co_return; }
-        if (switching && (!_dockBot || !_dockBot->bound || !_dockBot->activity.Idle() || !_dockBot->control ||
+        if (rebuild && (_dockBot || !switching)) co_return;
+        if (switching && !rebuild && (!_dockBot || !_dockBot->bound || !_dockBot->activity.Idle() || !_dockBot->control ||
                           _dockBot->control.ReadOnly() || _dockBot->context->client.id == targetAgent))
         {
             notify(L"请先打开当前助手，等待任务完成并确认对话已保存。");
@@ -76,8 +81,12 @@ namespace winrt::TerminalApp::implementation
         auto bot = std::make_shared<BotWindow>();
         if (switching)
         {
-            bot->sourceGeneration = _dockBot->activity.Generation();
-            _dockBot->control.SetReadOnly(true);
+            bot->rebuilding = rebuild;
+            if (!rebuild)
+            {
+                bot->sourceGeneration = _dockBot->activity.Generation();
+                _dockBot->control.SetReadOnly(true);
+            }
             _dockCandidate = bot;
         }
         else _dockBot = bot;
@@ -86,31 +95,20 @@ namespace winrt::TerminalApp::implementation
         std::wstring error;
         try
         {
-            if (!switching)
+            if (!switching || rebuild)
             {
                 bot->claim = TryClaimDefaultBotWindow();
-                static std::mutex ownerGate;
-                static std::weak_ptr<std::function<void()>> focusOwner;
-                std::lock_guard ownerLock{ownerGate};
                 if (!bot->claim)
                 {
-                    if (const auto focus = focusOwner.lock()) (*focus)();
+                    RequestBotFocus();
                     throw winrt::hresult_error(E_FAIL, L"助手已在其他窗口打开。");
                 }
-                bot->focus = std::make_shared<std::function<void()>>([weak, queue, window, notify] {
-                    if (const auto dispatcher = queue.get())
-                        dispatcher.TryEnqueue([weak, window, notify] {
-                            if (const auto page = weak.get(); page && page->_dockBot)
-                            {
-                                page->SummonWindowByIdRequested.raise(*page, winrt::make<SummonWindowByIdRequestedArgs>(window));
-                                page->_DockOpenBot({}, notify);
-                            }
-                        });
-                });
-                focusOwner = bot->focus;
             }
             const auto directory = DefaultBotDirectory();
             const auto state = LoadBotState(directory);
+            if ((!switching || rebuild) && !state.AcceptsLaunch(expectedAgent))
+                throw winrt::hresult_error(E_FAIL, L"助手选择已改变，请重新打开。");
+            bot->sourceAgent = state.agent;
             const auto agent = switching ? targetAgent : state.agent;
             if (agent != L"codex" && agent != L"claude-code")
                 throw winrt::hresult_error(E_FAIL, L"请先为助手配置 Agent。");
@@ -127,7 +125,8 @@ namespace winrt::TerminalApp::implementation
             if (switching)
             {
                 const auto it = state.bindings.find(agent);
-                const auto previous = it == state.bindings.end() ? BotBinding{} : it->second;
+                if (it != state.bindings.end()) bot->replaced = it->second;
+                const auto previous = rebuild ? BotBinding{} : bot->replaced;
                 bot->after = previous.appliedThrough;
                 launch->botOpening = [owner = std::weak_ptr{bot}, agent, previous, weak, queue, notify](const std::string& native) {
                     const auto active = owner.lock();
@@ -222,7 +221,7 @@ namespace winrt::TerminalApp::implementation
             PrepareRequest request{{kind, executable}, operation, instance, workspace.path};
             request.privateResourceDirectory = launch->PrivateResourceDirectory();
             request.hostIntegration = launch->ScriptHostIntegration();
-            if (const auto found = state.bindings.find(agent); found != state.bindings.end())
+            if (const auto found = state.bindings.find(agent); !rebuild && found != state.bindings.end())
             {
                 request.mode = PrepareMode::Resume;
                 request.nativeId = found->second.nativeId;
@@ -250,6 +249,20 @@ namespace winrt::TerminalApp::implementation
                 {
                     const auto id = std::static_pointer_cast<PageTerminalIdentity>(bot->terminal->holder)->contentId;
                     bot->control = self->_GetTabImpl(self->_dockHostTabs.at(id))->GetRootPane()->GetTerminalControl();
+                    if (bot->claim)
+                    {
+                        bot->focus = Windows::System::DispatcherQueue::GetForCurrentThread().CreateTimer();
+                        bot->focus.Interval(std::chrono::milliseconds{250});
+                        bot->focus.Tick([weak, window, notify](const auto& timer, auto&&) {
+                            const auto page = weak.get();
+                            const auto owner = page ? (page->_dockBot ? page->_dockBot : page->_dockCandidate) : nullptr;
+                            if (!owner || owner->focus != timer) return timer.Stop();
+                            if (WaitForSingleObject(owner->claim.get(), 0) != WAIT_OBJECT_0) return;
+                            page->SummonWindowByIdRequested.raise(*page, winrt::make<SummonWindowByIdRequestedArgs>(window));
+                            if (!page->_dockCandidate) page->_DockOpenBot({}, notify);
+                        });
+                        bot->focus.Start();
+                    }
                     bot->control.KeySent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
                         if (args.KeyDown() && args.VKey() == VK_RETURN)
                             if (const auto active = owner.lock()) active->activity.Submitted();
@@ -309,7 +322,7 @@ namespace winrt::TerminalApp::implementation
     // Args: bot 为已接收回执的候选，notify 在提交成功或失败后更新界面。
     safe_void_coroutine TerminalPage::_DockCommitBot(std::shared_ptr<BotWindow> bot, std::function<void(std::wstring)> notify)
     {
-        if (!_dockBot || _dockCandidate != bot || !bot->terminal) co_return;
+        if ((!_dockBot && !bot->rebuilding) || _dockCandidate != bot || !bot->terminal) co_return;
         const auto strong = get_strong();
         const auto old = _dockBot;
         winrt::apartment_context ui;
@@ -343,14 +356,17 @@ namespace winrt::TerminalApp::implementation
             if (!impl || _GetFocusedTab() != target || impl->GetRootPane()->IsConnectionClosed() ||
                 impl->GetActiveTerminalControl() != bot->control) throw std::runtime_error{"Candidate unavailable"};
             std::lock_guard lock{bot->gate};
-            if (!old->control.ReadOnly() || !agent_dock::CanTransfer(old->activity.Unchanged(bot->sourceGeneration), current, bot->bound, bot->received))
+            const bool stable = old ? old->control.ReadOnly() && old->activity.Unchanged(bot->sourceGeneration) : bot->rebuilding;
+            if (!agent_dock::CanTransfer(stable, current, bot->bound, bot->received))
                 throw std::runtime_error{"Source changed"};
             agent_dock::UpdateBotState(agent_dock::DefaultBotDirectory(), [&](agent_dock::BotState& state) {
-                if (state.agent != old->context->client.id) throw std::runtime_error{"Agent changed"};
+                if (state.agent != bot->sourceAgent || (old && state.agent != old->context->client.id))
+                    throw std::runtime_error{"Agent changed"};
                 state.agent = bot->context->client.id;
                 state.pendingAgent.clear();
                 auto& binding = state.bindings[state.agent];
-                if (binding.appliedThrough != bot->after || (!binding.nativeId.empty() && to_string(binding.nativeId) != bot->native))
+                if (binding.appliedThrough != bot->replaced.appliedThrough || binding.nativeId != bot->replaced.nativeId ||
+                    (!bot->rebuilding && !binding.nativeId.empty() && to_string(binding.nativeId) != bot->native))
                     throw std::runtime_error{"Binding changed"};
                 binding.nativeId = to_hstring(bot->native);
                 binding.appliedThrough = bot->through;
@@ -363,11 +379,14 @@ namespace winrt::TerminalApp::implementation
             notify(L"交接失败，已恢复原助手。");
             co_return;
         }
-        bot->claim = std::move(old->claim);
-        bot->focus = std::move(old->focus);
+        if (old)
+        {
+            bot->claim = std::move(old->claim);
+            bot->focus = std::move(old->focus);
+        }
         _dockBot = std::exchange(_dockCandidate, nullptr);
         _DockOpenBot({}, notify);
-        old->control.Connection().Close();
+        if (old) old->control.Connection().Close();
         notify(L"已切换助手。");
     }
 

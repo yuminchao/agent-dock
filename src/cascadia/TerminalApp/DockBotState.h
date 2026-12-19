@@ -53,6 +53,12 @@ namespace agent_dock
         std::map<std::wstring, BotBinding> bindings;
         std::wstring pendingAgent;
 
+        // Args: expected 为解析可执行路径时的 Agent。Returns: 获得所有权后是否仍然匹配。
+        bool AcceptsLaunch(std::wstring_view expected) const noexcept
+        {
+            return !expected.empty() && agent == expected;
+        }
+
         // Args: target 为下次使用的 Agent。已有历史时保留原选择，待交接成功再提交。
         void Select(std::wstring target)
         {
@@ -193,11 +199,19 @@ namespace agent_dock
     inline wil::unique_handle TryClaimDefaultBotWindow()
     {
         const auto name = bot_detail::ObjectName(L"Window");
-        wil::unique_handle claim{ CreateEventW(nullptr, TRUE, FALSE, name.c_str()) };
+        wil::unique_handle claim{ CreateEventW(nullptr, FALSE, FALSE, name.c_str()) };
         const auto error = GetLastError();
         THROW_HR_IF(HRESULT_FROM_WIN32(error), !claim.get());
         if (error == ERROR_ALREADY_EXISTS)
             return {};
         return claim;
+    }
+
+    // Returns: 是否已通知同一用户的助手窗口。Raises: 无法获取用户身份。
+    inline bool RequestBotFocus()
+    {
+        const auto name = bot_detail::ObjectName(L"Window");
+        wil::unique_handle owner{ OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str()) };
+        return owner && SetEvent(owner.get());
     }
 }

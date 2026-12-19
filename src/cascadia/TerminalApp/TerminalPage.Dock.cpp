@@ -600,12 +600,13 @@ namespace winrt::TerminalApp::implementation
             {
                 notify({});
                 if (page->_dockCandidate) return nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                if (!page->_dockBot && RequestBotFocus()) return;
                 const auto state = LoadBotState();
                 const auto paths = clients();
                 switch (DecideBot(!!page->_dockBot, paths.contains(state.agent)))
                 {
                 case BotAction::Focus: page->_DockOpenBot({}, notify); break;
-                case BotAction::Open: page->_DockOpenBot(paths.at(state.agent), notify); break;
+                case BotAction::Open: page->_DockOpenBot(paths.at(state.agent), notify, {}, state.agent); break;
                 case BotAction::Configure: nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton()); break;
                 }
             }
@@ -634,11 +635,15 @@ namespace winrt::TerminalApp::implementation
                         choice.SelectedItem(item);
                 }
                 nav->BotApply().IsEnabled(!paths.empty() && !page->_dockCandidate);
+                nav->BotRebuild().IsChecked(false);
+                nav->BotRebuild().Visibility(!page->_dockBot && !page->_dockCandidate && !state.bindings.empty() ?
+                    Visibility::Visible : Visibility::Collapsed);
+                nav->BotRebuild().Tag(box_value(hstring{state.agent}));
                 nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
                 nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :
                     paths.empty() ? L"请先在本机项目配置 Codex 或 Claude Code。" :
                     page->_dockBot ? L"请先处理未提交的草稿。目标 Agent 将收到本助手已完成的对话和最终回复，不含草稿、工具输出和授权。" :
-                    !state.bindings.empty() ? L"改选后，请先打开原助手，再回到这里确认交接。" : L"保存后点击我的助手打开终端。");
+                    !state.bindings.empty() ? L"改选后先打开原助手再确认交接。原 CLI 或会话不可用时，可勾选重建并保存。所选 Agent 收到已保存的助手对话并确认后才替换绑定。草稿、工具输出与授权不会传递。" : L"保存后点击我的助手打开终端。");
             }
             catch (...) { nav->BotHint().Text(L"助手配置不可用，请检查 bot.json。"); }
         });
@@ -658,6 +663,13 @@ namespace winrt::TerminalApp::implementation
                         return nav->BotHint().Text(L"助手已启动，请重新打开设置。");
                     nav->BotSettingsFlyout().Hide();
                     page->_DockOpenBot(executable, notify, target);
+                    return;
+                }
+                if (nav->BotRebuild().Visibility() == Visibility::Visible && nav->BotRebuild().IsChecked().Value())
+                {
+                    const std::wstring source{unbox_value<hstring>(nav->BotRebuild().Tag())};
+                    nav->BotSettingsFlyout().Hide();
+                    page->_DockOpenBot(executable, notify, target, source, true);
                     return;
                 }
                 const auto claim = TryClaimDefaultBotWindow();
