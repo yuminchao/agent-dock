@@ -41,6 +41,17 @@ namespace winrt::TerminalApp::implementation
         void UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate);
         bool ReloadSettingsFromDisk(bool reportError);
         // 切换「设置与工具」右侧面板至远程同步页，并隐藏其余面板。
+        // 在 UI 线程重读远程目录并更新分组。
+        void RefreshRemoteProjects();
+        // 打开宿主选择浮层。Args: device 为预选机器。
+        void PickRemoteProjects(std::wstring device = {});
+        // 保存引用并刷新侧栏。Returns: 写入成功返回 true。
+        bool SaveRemoteProjects(agent_dock::remote_projects::References refs);
+        std::weak_ptr<agent_dock::remote_sync::DockRemoteSync> RemoteService;
+        std::function<void()> RemoteSettingsRequested;
+        std::function<void(const agent_dock::remote_projects::Session&, const std::wstring&)> OpenRemoteSession;
+        std::function<void(const agent_dock::remote_projects::ProjectKey&)> RemoveRemoteViews;
+        std::function<void(uint64_t, const std::string&)> RemoteFrame;
         void ShowRemoteSyncPanel();
         // 隐藏远程同步面板。
         void HideRemoteSyncPanel();

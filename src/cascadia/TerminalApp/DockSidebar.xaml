@@ -115,6 +115,7 @@
                             <Button.Flyout>
                                 <MenuFlyout>
                                     <MenuFlyoutItem x:Name="LocateSession" Text="定位当前会话" />
+                                    <MenuFlyoutItem x:Name="AddRemoteProject" Text="添加远程项目" />
                                     <MenuFlyoutItem x:Name="ExpandProjects" Text="全部展开" />
                                     <MenuFlyoutItem x:Name="CollapseProjects" Text="全部收起" />
                                 </MenuFlyout>

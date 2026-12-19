@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include "DockRemoteProjects.h"
 #include "DockSsh.h"
 
 namespace agent_dock
@@ -57,6 +58,7 @@ namespace agent_dock
         DockUpdateSettings update;
         DockSshSettings ssh;
         DockRemoteSyncSettings remoteSync;
+        remote_projects::References remoteProjects;
     };
 
     // 定位统一配置文件路径，兼容 AGENT_DOCK_UI_PREFS_ROOT 覆盖。
@@ -212,6 +214,7 @@ namespace agent_dock
         out << "}\n"
             << "  },\n\n"
             << "  // 远程会话同步设置（接入密钥仅保存在 Windows 凭据管理器，不写入此文件）\n"
+            << "  \"remoteProjects\": " << Json::writeString(Json::StreamWriterBuilder{}, remote_projects::Encode(settings.remoteProjects)) << ",\n"
             << "  \"remoteSync\": {\n"
             << "    // 是否启用远程会话同步（true 开启，false 关闭）\n"
             << "    \"enabled\": " << (settings.remoteSync.enabled ? "true" : "false") << ",\n"
@@ -315,6 +318,7 @@ namespace agent_dock
                 }
             }
         }
+        result.remoteProjects = remote_projects::Decode(root["remoteProjects"]);
         if (const auto& remoteSync = root["remoteSync"]; remoteSync.isObject())
         {
             if (remoteSync["enabled"].isBool())

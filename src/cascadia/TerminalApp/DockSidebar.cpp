@@ -122,6 +122,307 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    namespace
+    {
+        namespace rp = agent_dock::remote_projects;
+        namespace rs = agent_dock::remote_sync;
+        namespace ui = Windows::UI::Xaml::Controls;
+        struct RemoteDirectory
+        {
+            std::wstring server, message;
+            rp::Catalog data;
+        };
+
+        // 根据当前服务器及授权状态取得目录。Returns: 断线时只返回状态和安全地址。
+        RemoteDirectory ReadRemote(DockSidebar& sidebar)
+        {
+            RemoteDirectory result;
+            const auto& config = sidebar.Settings().remoteSync;
+            if (!rs::DesktopTarget(config.serverUrl).empty())
+                result.server = *rs::NormalizeAgentWsUrl(config.serverUrl);
+            const auto sync = sidebar.RemoteService.lock();
+            const auto state = sync ? sync->Desktop() : rs::DesktopStatus{};
+            if (!config.enabled) result.message = L"同步已关闭";
+            else if (result.server.empty()) result.message = L"请配置安全的同步服务器";
+            else if (state.server != result.server || state.state == rs::DesktopState::Offline) result.message = L"连接中断";
+            else if (state.state == rs::DesktopState::Unsupported) result.message = L"当前服务器不支持远程项目";
+            else if (state.state == rs::DesktopState::Unauthorized) result.message = L"需要授权";
+            else if (state.catalog.empty()) result.message = L"正在获取目录";
+            else result.data = rp::Discover(result.server, config.deviceId, state.catalog);
+            return result;
+        }
+
+        // 找到项目树内部列表。Returns: 模板未加载时返回空。
+        ui::ListView RemoteList(const Windows::UI::Xaml::DependencyObject& root)
+        {
+            using Windows::UI::Xaml::Media::VisualTreeHelper;
+            if (auto list = root.try_as<ui::ListView>()) return list;
+            for (int i = 0; i < VisualTreeHelper::GetChildrenCount(root); ++i)
+                if (auto child = RemoteList(VisualTreeHelper::GetChild(root, i))) return child;
+            return nullptr;
+        }
+
+        // 创建侧栏行。Args: indent 为层级缩进。Returns: 已加入容器的按钮。
+        ui::Button RemoteRow(const ui::Panel& panel, const std::wstring& text, double indent)
+        {
+            using namespace Windows::UI::Xaml;
+            ui::Button button;
+            button.Content(box_value(hstring{ text }));
+            button.HorizontalAlignment(HorizontalAlignment::Stretch);
+            button.HorizontalContentAlignment(HorizontalAlignment::Left);
+            button.Padding(Thickness{ indent, 5, 6, 5 });
+            button.Background(Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
+            ui::ToolTipService::SetToolTip(button, box_value(hstring{ text }));
+            panel.Children().Append(button);
+            return button;
+        }
+    }
+
+    // 保存时不触发同步服务重新连接。Returns: 写入失败时保留原状态。
+    bool DockSidebar::SaveRemoteProjects(rp::References refs)
+    {
+        try
+        {
+            const auto path = agent_dock::SettingsPath();
+            auto settings = agent_dock::ParseSettingsFile(path);
+            if (settings.remoteProjects != _settings.remoteProjects || settings.remoteSync.serverUrl != _settings.remoteSync.serverUrl)
+            {
+                ReloadSettingsFromDisk(true);
+                return false;
+            }
+            settings.remoteProjects = std::move(refs);
+            agent_dock::SaveSettings(path, settings);
+            _settings.remoteProjects = std::move(settings.remoteProjects);
+            RefreshRemoteProjects();
+            return true;
+        }
+        catch (...) { LOG_CAUGHT_EXCEPTION(); return false; }
+    }
+
+    // 用项目树页脚共享滚动区域，远端条目不进入本地树节点集合。
+    void DockSidebar::RefreshRemoteProjects()
+    {
+        const auto list = RemoteList(AgentTree());
+        if (!list) return;
+        auto directory = ReadRemote(*this);
+        auto refs = _settings.remoteProjects;
+        rp::Names machines;
+        std::map<std::wstring, rp::Names> workspaces;
+        std::map<std::pair<uint64_t, std::wstring>, std::map<uint64_t, rp::ProjectKey>> groups;
+        for (auto& [key, ref] : refs)
+        {
+            const auto& [server, device, project] = key;
+            if (server != directory.server || device == _settings.remoteSync.deviceId) continue;
+            if (directory.data.devices.contains(device)) ref.deviceName = directory.data.devices.at(device);
+            if (directory.data.sessions.contains(key)) ref.workspaceName = directory.data.projects.at(device).at(project);
+            machines[device] = ref.deviceName;
+            workspaces[device][project] = ref.workspaceName;
+            groups[{ ref.machineOrder, device }][ref.order] = key;
+        }
+        if (refs != _settings.remoteProjects && SaveRemoteProjects(refs)) return;
+        ui::StackPanel footer;
+        const auto weak = get_weak();
+        for (const auto& [group, projects] : groups)
+        {
+            const auto device = group.second;
+            const auto expanded = refs.at(projects.begin()->second).machineExpanded;
+            const auto machine = rp::Label(machines, device);
+            auto status = directory.message;
+            if (status.empty() && !directory.data.devices.contains(device)) status = L"离线";
+            ui::Grid header;
+            header.Margin({ 0, 10, 0, 0 });
+            footer.Children().Append(header);
+            auto toggle = RemoteRow(header, (expanded ? L"⌄  " : L"›  ") + machine + L"   " + status, 6);
+            toggle.Margin({ 0, 0, 36, 0 });
+            toggle.Click([weak, device, server = directory.server, expanded](auto&&, auto&&) {
+                if (auto self = weak.get())
+                {
+                    auto next = self->_settings.remoteProjects;
+                    for (auto& [key, ref] : next)
+                        if (std::get<0>(key) == server && std::get<1>(key) == device) ref.machineExpanded = !expanded;
+                    self->SaveRemoteProjects(std::move(next));
+                }
+            });
+            auto more = RemoteRow(header, L"⋯", 6);
+            more.HorizontalAlignment(Windows::UI::Xaml::HorizontalAlignment::Right);
+            ui::MenuFlyout menu;
+            ui::MenuFlyoutItem add;
+            add.Text(L"添加远程项目");
+            add.Click([weak, device](auto&&, auto&&) { if (auto self = weak.get()) self->PickRemoteProjects(device); });
+            menu.Items().Append(add);
+            more.Flyout(menu);
+            if (!expanded) continue;
+            for (const auto& [order, projectKey] : projects)
+            {
+                const auto key = projectKey;
+                const auto project = rp::Label(workspaces.at(device), std::get<2>(key));
+                const auto open = refs.at(key).expanded;
+                auto row = RemoteRow(footer, (open ? L"⌄  📁  " : L"›  📁  ") + project, 16);
+                row.Click([weak, key](auto&&, auto&&) {
+                    if (auto self = weak.get())
+                    {
+                        auto next = self->_settings.remoteProjects;
+                        if (!next.contains(key)) return;
+                        next.at(key).expanded = !next.at(key).expanded;
+                        self->SaveRemoteProjects(std::move(next));
+                    }
+                });
+                ui::MenuFlyout removeMenu;
+                ui::MenuFlyoutItem remove;
+                remove.Text(L"从本机移除");
+                remove.Click([weak, key, machine](auto&&, auto&&) {
+                    if (auto self = weak.get())
+                    {
+                        ui::Flyout confirm;
+                        ui::StackPanel body;
+                        ui::TextBlock message;
+                        message.Text(L"将关闭本机的远程视图，" + machine + L"上的会话会继续运行");
+                        message.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
+                        body.Children().Append(message);
+                        auto accept = RemoteRow(body, L"确认移除", 8);
+                        accept.Click([weak, key, popup = make_weak(confirm)](auto&&, auto&&) {
+                            if (auto owner = weak.get())
+                            {
+                                auto next = owner->_settings.remoteProjects;
+                                if (next.erase(key) && owner->SaveRemoteProjects(std::move(next)) && owner->RemoveRemoteViews)
+                                    owner->RemoveRemoteViews(key);
+                                if (auto flyout = popup.get()) flyout.Hide();
+                            }
+                        });
+                        confirm.Content(body);
+                        confirm.ShowAt(self->WorkspaceHeading());
+                    }
+                });
+                removeMenu.Items().Append(remove);
+                row.ContextFlyout(removeMenu);
+                if (!open || !status.empty()) continue;
+                const auto& sessions = directory.data.sessions[key];
+                if (sessions.empty()) RemoteRow(footer, L"暂无运行中的会话", 44).IsEnabled(false);
+                for (const auto& session : sessions)
+                {
+                    const auto title = machine + L" / " + project + L" / " + session.name;
+                    auto button = RemoteRow(footer, session.agent + L"  " + session.name, 44);
+                    button.Click([weak, target = session, title](auto&&, auto&&) {
+                        const auto self = weak.get();
+                        if (!self || !self->OpenRemoteSession || !self->_settings.remoteProjects.contains(target.key)) return;
+                        auto current = ReadRemote(*self);
+                        for (const auto& live : current.data.sessions[target.key])
+                            if (live.id == target.id && live.runId == target.runId) return self->OpenRemoteSession(live, title);
+                    });
+                }
+            }
+        }
+        list.Footer(footer);
+    }
+
+    // 选择机器和多个项目，确认前重新取得完整目录。
+    void DockSidebar::PickRemoteProjects(std::wstring device)
+    {
+        const auto directory = ReadRemote(*this);
+        const auto weak = get_weak();
+        ui::Flyout flyout;
+        ui::StackPanel body;
+        body.Width(300);
+        body.Spacing(8);
+        ui::TextBlock title;
+        title.Text(L"添加远程项目");
+        title.FontSize(18);
+        body.Children().Append(title);
+        ui::ComboBox machines;
+        machines.HorizontalAlignment(Windows::UI::Xaml::HorizontalAlignment::Stretch);
+        body.Children().Append(machines);
+        ui::ScrollViewer scroll;
+        scroll.MaxHeight(280);
+        ui::StackPanel choices;
+        scroll.Content(choices);
+        body.Children().Append(scroll);
+        ui::TextBlock note;
+        note.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
+        body.Children().Append(note);
+        const auto popup = make_weak(flyout);
+        auto refresh = RemoteRow(body, L"刷新", 8);
+        refresh.Click([weak, popup, machines](auto&&, auto&&) {
+            if (auto self = weak.get())
+            {
+                const auto item = machines.SelectedItem().try_as<ui::ComboBoxItem>();
+                if (auto current = popup.get()) current.Hide();
+                self->PickRemoteProjects(item ? std::wstring{ unbox_value<hstring>(item.Tag()) } : std::wstring{});
+            }
+        });
+        if (!directory.message.empty())
+        {
+            note.Text(directory.message);
+            auto settings = RemoteRow(body, L"前往远程同步设置", 8);
+            settings.Click([weak, popup](auto&&, auto&&) {
+                if (auto current = popup.get()) current.Hide();
+                if (auto self = weak.get(); self && self->RemoteSettingsRequested) self->RemoteSettingsRequested();
+            });
+        }
+        else
+        {
+            using Selection = std::vector<std::pair<rp::ProjectKey, ui::CheckBox>>;
+            auto boxes = std::make_shared<Selection>();
+            const auto save = RemoteRow(body, L"确认添加", 8);
+            save.IsEnabled(false);
+            save.Click([weak, boxes, popup, note](auto&&, auto&&) {
+                auto self = weak.get();
+                if (!self) return;
+                auto next = self->_settings.remoteProjects;
+                const auto latest = ReadRemote(*self);
+                bool valid = true, checked = false;
+                for (const auto& [key, box] : *boxes)
+                {
+                    if (!box.IsEnabled() || !box.IsChecked().Value()) continue;
+                    checked = true;
+                    if (!rp::Add(next, latest.data, key)) valid = false;
+                }
+                if (!checked) return note.Text(L"请选择项目");
+                if (next != self->_settings.remoteProjects && !self->SaveRemoteProjects(std::move(next))) return note.Text(L"保存失败，请刷新后重试");
+                if (!valid) return note.Text(L"部分项目已失效，请刷新。仍有效的项目已添加。");
+                if (auto current = popup.get()) current.Hide();
+            });
+            machines.SelectionChanged([weak, choices, boxes, note, save, directory](const auto& sender, auto&&) {
+                const auto self = weak.get();
+                const auto item = sender.template as<ui::ComboBox>().SelectedItem().template try_as<ui::ComboBoxItem>();
+                if (!self || !item) return;
+                const std::wstring id{ unbox_value<hstring>(item.Tag()) };
+                boxes->clear();
+                choices.Children().Clear();
+                bool available{};
+                if (directory.data.projects.contains(id))
+                {
+                    const auto& names = directory.data.projects.at(id);
+                    for (const auto& [workspace, name] : names)
+                    {
+                        rp::ProjectKey key{ directory.server, id, workspace };
+                        const bool added = self->_settings.remoteProjects.contains(key);
+                        ui::CheckBox box;
+                        box.Content(box_value(hstring{ rp::Label(names, workspace) + (added ? L"  已添加" : L"") }));
+                        box.IsEnabled(!added);
+                        choices.Children().Append(box);
+                        boxes->emplace_back(key, box);
+                        available |= !added;
+                    }
+                }
+                save.IsEnabled(available);
+                note.Text(available ? L"" : L"这台机器暂无可添加的运行中项目");
+            });
+            int selected{};
+            for (const auto& [id, name] : directory.data.devices)
+            {
+                ui::ComboBoxItem item;
+                item.Content(box_value(hstring{ rp::Label(directory.data.devices, id) }));
+                item.Tag(box_value(hstring{ id }));
+                if (device == id) selected = static_cast<int>(machines.Items().Size());
+                machines.Items().Append(item);
+            }
+            if (directory.data.devices.empty()) note.Text(L"暂无可用的远程机器");
+            else machines.SelectedIndex(selected);
+        }
+        flyout.Content(body);
+        flyout.ShowAt(WorkspaceHeading());
+    }
+
     void DockSidebar::UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate)
     {
         if (!mutate) return;
@@ -140,6 +441,7 @@ namespace winrt::TerminalApp::implementation
         const auto previousTheme = _preferredTheme;
         const auto previousLimit = _settings.appearance.sessionPreviewLimit;
         _settings = next;
+        if (notify) RefreshRemoteProjects();
         const auto nextTheme = ThemeFromSetting(_settings.appearance.theme);
         _preferredTheme = nextTheme;
         _syncingSettingsUi = true;
@@ -301,6 +603,8 @@ namespace winrt::TerminalApp::implementation
     DockSidebar::DockSidebar()
     {
         InitializeComponent();
+        AgentTree().Loaded([weak = get_weak()](auto&&, auto&&) { if (auto self = weak.get()) self->RefreshRemoteProjects(); });
+        AddRemoteProject().Click([weak = get_weak()](auto&&, auto&&) { if (auto self = weak.get()) self->PickRemoteProjects(); });
         const auto search = GlobalSearchBox();
         // Popup 使用独立的可视树，直接同步结果列表与搜索栏的宽度。
         const auto syncSearchWidth = [weak = winrt::make_weak(search)] {

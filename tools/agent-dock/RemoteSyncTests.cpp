@@ -6,6 +6,7 @@
 #include <wil/result_macros.h>
 #include <winrt/base.h>
 
+#include "../../src/cascadia/TerminalApp/DockRemoteProjects.h"
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
 #include "../../src/cascadia/TerminalApp/DockBotTurns.h"
 #include "../../src/cascadia/TerminalApp/DockSessionCatalog.h"
@@ -196,7 +197,15 @@ namespace
         original.remoteSync.deviceName = L"Office-PC";
         original.remoteSync.deviceId = L"123e4567-e89b-12d3-a456-426614174000";
 
+        using namespace agent_dock::remote_projects;
+        const auto catalog = Discover(L"s", L"A", R"({"type":"desktop_catalog","devices":[{"deviceId":"A","sessions":[]},{"deviceId":"B","sessions":[{"workspaceId":"w","sessionId":"id","runId":"live"},{"workspaceId":"dead","sessionId":"id"}]},{"deviceId":"C","sessions":[]}]})");
+        Require(catalog.devices.size() == 2 && catalog.projects.size() == 1 && catalog.sessions.size() == 1, "local, idle and legacy filtered");
+        const ProjectKey key{ L"s", L"B", L"w" };
+        Require(Add(original.remoteProjects, catalog, key) && Add(original.remoteProjects, catalog, key) &&
+                original.remoteProjects.size() == 1 && !Add(original.remoteProjects, {}, key), "dedupe and revalidate");
+        original.remoteProjects.at(key).machineExpanded = false;
         agent_dock::SaveSettings(settingsPath, original);
+        Require(agent_dock::ParseSettingsFile(settingsPath).remoteProjects == original.remoteProjects, "remote reference roundtrip");
 
         const auto serialized = ReadAllText(settingsPath);
         Require(serialized.find("\"remoteSync\"") != std::string::npos, "Serialized JSONC should contain remoteSync block");
@@ -562,6 +571,11 @@ namespace
 
 int main(int argc, char** argv)
 {
+    using namespace agent_dock::remote_projects;
+    const ProjectKey b{ L"s", L"B", L"w" };
+    const ProjectKey c{ L"s", L"C", L"w" };
+    Require(b != c, "same project on two devices");
+    Require(b == ProjectKey{ L"s", L"B", L"w" }, "dedupe");
     using agent_dock::remote_sync::AcceptRun;
     Require(!AcceptRun(L"old", L"new"), "no stale input");
     Require(!AcceptRun(L"", L""), "no legacy grant");

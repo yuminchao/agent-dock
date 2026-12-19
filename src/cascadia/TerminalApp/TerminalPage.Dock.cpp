@@ -784,6 +784,13 @@ namespace winrt::TerminalApp::implementation
                 nav->SettingsPreview().Width(std::max(360.0, static_cast<double>(args.NewSize().Width) - 16.0));
             }
         });
+        sidebar->RemoteSettingsRequested = [weak = get_weak()] {
+            if (const auto page = weak.get())
+            {
+                page->_DockShowSettings();
+                get_self<implementation::DockSidebar>(page->DockNavigation())->ShowRemoteSyncPanel();
+            }
+        };
         sidebar->SettingsButton().Click([weak=get_weak()](auto&&,auto&&) {
             if(auto self=weak.get()) {
                 get_self<implementation::DockSidebar>(self->DockNavigation())->ReloadSettingsFromDisk(true);
@@ -2213,6 +2220,18 @@ namespace winrt::TerminalApp::implementation
                                     }
                                 });
         });
+        auto nav = get_self<implementation::DockSidebar>(DockNavigation());
+        nav->RemoteService = _dockRemoteSync;
+        _dockRemoteSync->ListenDesktop(windowId, [weak, dispatcher](uint64_t epoch, const std::string& frame) {
+            dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, epoch, frame] {
+                const auto page = weak.get();
+                if (!page || !page->_dockRemoteSync || page->_dockRemoteSync->Desktop().epoch != epoch) return;
+                const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
+                if (frame.empty() || frame.find("\"desktop_catalog\"") != std::string::npos) sidebar->RefreshRemoteProjects();
+                if (sidebar->RemoteFrame) sidebar->RemoteFrame(epoch, frame);
+            });
+        });
+        nav->RefreshRemoteProjects();
         _dockRemoteSyncRegistration = std::shared_ptr<uint64_t>(
             new uint64_t{ windowId },
             [weakSync = std::weak_ptr<agent_dock::remote_sync::DockRemoteSync>{ _dockRemoteSync }](uint64_t* id) {
