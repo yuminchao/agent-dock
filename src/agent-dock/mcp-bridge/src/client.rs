@@ -11,6 +11,7 @@ pub struct Client {
     #[cfg(windows)]
     host: Option<windows::Host>,
     next: u64,
+    bot_history_only: bool,
 }
 impl Client {
     pub fn new(name: String, pid: u32) -> Self {
@@ -23,11 +24,19 @@ impl Client {
                 .inspect_err(|error| windows::report("open_host", error))
                 .ok(),
             next: 0,
+            bot_history_only: false,
         }
     }
 
     /// 调用已绑定会话管道，不重试任何请求。
     /// Args: method/params 为白名单内层调用，timeout 为传输期限。Returns: 相关响应。Raises: 固定不可用错误。
+    pub fn for_bot_history(name: String, pid: u32) -> Self {
+        Self {
+            bot_history_only: true,
+            ..Self::new(name, pid)
+        }
+    }
+
     fn exchange(
         &mut self,
         method: &str,
@@ -65,6 +74,9 @@ impl Client {
 }
 
 impl Backend for Client {
+    fn bot_history_only(&self) -> bool {
+        self.bot_history_only
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
         self.exchange(method, params, Duration::from_secs(10))
     }
@@ -72,6 +84,9 @@ impl Backend for Client {
     /// 在初始化时通过绑定宿主限时读取记忆规范。
     /// Args: 无。Returns: 规范响应，传输失败时返回空值。Raises: 无。
     fn initialize_contract(&mut self) -> Option<Value> {
+        if self.bot_history_only {
+            return None;
+        }
         self.exchange("memory.contract", json!({}), Duration::from_secs(1))
             .ok()
     }

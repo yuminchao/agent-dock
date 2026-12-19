@@ -41,9 +41,10 @@ fn main() {
     logging::init("mcp-bridge");
     logging::event(logging::Level::Debug, "service_start", "ok");
     let args = std::env::args().skip(1).collect::<Vec<_>>();
-    if !matches!(args.len(), 4 | 6)
+    if !matches!(args.len(), 4..=6)
         || args[0] != "--pipe"
         || args[2] != "--host-pid"
+        || (args.len() == 5 && args[4] != "--bot-history")
         || (args.len() == 6 && args[4] != "--audit-context")
     {
         eprintln!("Memory bridge unavailable");
@@ -72,12 +73,20 @@ fn main() {
         )
     });
     let mut audit_error_reported = false;
-    let mut backend = Client::new(args[1].clone(), pid);
+    let bot_history_only = args.len() == 5;
+    let mut backend = if bot_history_only {
+        Client::for_bot_history(args[1].clone(), pid)
+    } else {
+        Client::new(args[1].clone(), pid)
+    };
     if run_with_observer(
         std::io::stdin().lock(),
         std::io::stdout().lock(),
         &mut backend,
         |request, response| {
+            if bot_history_only {
+                return;
+            }
             let saved = path
                 .as_ref()
                 .is_some_and(|path| append_call(path, &identity, request, response).is_ok());

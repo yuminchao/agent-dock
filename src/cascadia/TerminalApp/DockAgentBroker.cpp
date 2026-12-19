@@ -1,4 +1,4 @@
-﻿#include "pch.h"
+#include "pch.h"
 #include "DockAgentBroker.h"
 #include <TlHelp32.h>
 #include <sddl.h>
@@ -70,6 +70,7 @@ namespace agent_dock
             std::set<std::string> keys;
             if (method == "memory.opening" || method == "memory.list" || method == "memory.contract") {}
             else if (method == "memory.receipt") return request["params"].size() == 1 && request["params"]["receipt"].isString();
+            else if (method == "bot.history_read") keys = {"after", "limit"};
             else if (method == "memory.read" || method == "memory.read_raw") keys = {"scope", "name"};
             else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
             else if (method == "memory.write") keys = {"scope", "name", "expected", "content"};
@@ -88,6 +89,33 @@ namespace agent_dock
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
         CaptureHandler capture;
+        BotHistoryBinding botHistory;
+
+        // 将已验证的终端绑定写入历史服务请求。Args: envelope 与 timeout 为已验证帧与剩余时间。Returns: 关联响应。
+        Json::Value ReadBotHistory(const Json::Value& envelope, unsigned timeout)
+        {
+            const auto& id = envelope["id"];
+            const auto& args = envelope["request"]["params"];
+            if (!botHistory.history || args.size() != 2 || !args["after"].isIntegral() ||
+                !args["after"].isInt64() || args["after"].asInt64() < 0 ||
+                !args["limit"].isIntegral() || !args["limit"].isUInt() ||
+                args["limit"].asUInt() < 1 || args["limit"].asUInt() > 100)
+                return Failure(id, "Forbidden");
+
+            Json::Value request;
+            request["request_id"] = "bot-history-read";
+            request["method"] = "bot.history_read";
+            request["params"] = args;
+            request["params"]["targetAgent"] = botHistory.agent;
+            request["params"]["targetNativeId"] = botHistory.nativeId;
+            const auto reply = botHistory.history->Request(request, timeout);
+            if (!reply.ok() || !reply.response["result"].isObject())
+                return Failure(id, "Unavailable");
+            Json::Value response;
+            response["id"] = id;
+            response["result"] = reply.response["result"];
+            return response;
+        }
         std::map<std::string, ULONGLONG> writtenPrompts;
         std::function<bool(const std::string&)> receiptHandler;
         FrameBegin beginFrame;
@@ -163,6 +191,9 @@ namespace agent_dock
                     }
                     if (snapshotCapture) response = snapshotCapture(envelope, peerPid, originalTicket);
                     else if (capture) response = capture(envelope, peerPid);
+                    else if (envelope["request"]["method"] == "bot.history_read")
+                        response = ReadBotHistory(envelope, static_cast<unsigned>(deadline - now));
+                    else if (botHistory.history) response = Failure(envelope["id"], "Forbidden");
                     else if (envelope["request"]["method"] == "memory.receipt")
                     {
                         if (receiptHandler && receiptHandler(envelope["request"]["params"]["receipt"].asString()))
@@ -253,14 +284,17 @@ namespace agent_dock
         }
     };
     DockAgentBroker::~DockAgentBroker() { Stop(); }
-    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation, CaptureHandler capture, FrameBegin beginFrame, SnapshotCaptureHandler snapshotCapture)
+    HistoryHostResult DockAgentBroker::Start(std::shared_ptr<DockMemoryHost> host, const std::string& workspace, HANDLE root, const std::wstring& publicPipeName, std::shared_ptr<DockAgentCancellation> cancellation, CaptureHandler capture, FrameBegin beginFrame, SnapshotCaptureHandler snapshotCapture, BotHistoryBinding botHistory)
     {
         if (_state) return {HistoryHostError::Busy, {}, L"会话端点已启动"};
         auto state = std::make_shared<State>();
         state->cancellation = std::move(cancellation);
         if (state->cancellation && (!state->cancellation->event || WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)) return {HistoryHostError::Unavailable, {}, L"会话已关闭"};
         HANDLE copy{};
-        if ((!host && !capture && !snapshotCapture) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
+        if (botHistory.history && (workspace != "bot:default" || host || capture || snapshotCapture ||
+                                   botHistory.agent.empty() || botHistory.nativeId.empty()))
+            return {HistoryHostError::Unauthorized, {}, L"Invalid Bot history binding"};
+        if ((!host && !capture && !snapshotCapture && !botHistory.history) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->root.reset(copy);
         if (!Created(copy)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
@@ -283,10 +317,11 @@ namespace agent_dock
         state->pipe.reset(CreateNamedPipeW(state->name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &attributes));
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
+        state->botHistory = std::move(botHistory);
         state->receiptHandler = receiptHandler;
         state->beginFrame = std::move(beginFrame);
         state->snapshotCapture = std::move(snapshotCapture);
-        if (!state->capture && !state->snapshotCapture)
+        if (!state->capture && !state->snapshotCapture && !state->botHistory.history)
         {
             auto bound = host->Bind(workspace, MemoryActor::Agent);
             if (!bound.result.ok() || !bound.channel) return bound.result.ok() ? HistoryHostResult{HistoryHostError::Unauthorized, {}, L"绑定失败"} : bound.result;

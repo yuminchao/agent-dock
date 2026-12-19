@@ -558,6 +558,75 @@ class DockAgentBrokerTests
             broker.Stop();
         }
     }
+    TEST_METHOD(BotHistoryReadsOnlyTheHostBoundScope)
+    {
+        auto source = std::filesystem::current_path();
+        while (!std::filesystem::exists(source / L"src/agent-dock/history-service/Cargo.toml") && source != source.parent_path()) source = source.parent_path();
+        auto service = source / L"src/agent-dock/history-service/target/release/history-service.exe";
+        wchar_t overridePath[32768]{};
+        const auto length = GetEnvironmentVariableW(L"AGENT_DOCK_HISTORY_CANCEL_TEST_EXE", overridePath, ARRAYSIZE(overridePath));
+        if (length > 0 && length < ARRAYSIZE(overridePath))
+            service = overridePath;
+        wchar_t temp[MAX_PATH]{};
+        GetTempPathW(MAX_PATH, temp);
+        const auto directory = std::filesystem::path(temp) / (L"bot-broker-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()));
+        std::filesystem::create_directories(directory);
+        auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(directory); });
+        auto history = std::make_shared<agent_dock::DockHistoryHost>();
+        VERIFY_IS_TRUE(history->Start(service.wstring(), directory.wstring()).ok());
+
+        Json::Value record;
+        record["request_id"] = "record";
+        record["method"] = "bot.record";
+        record["params"]["nativeId"] = "same-id";
+        for (const auto* role : {"user", "assistant"})
+        {
+            Json::Value message;
+            message["messageId"] = role;
+            message["role"] = role;
+            message["text"] = role;
+            record["params"]["messages"].append(message);
+        }
+        for (const auto* agent : {"codex", "claude"})
+        {
+            record["params"]["agent"] = agent;
+            VERIFY_IS_TRUE(history->Request(record).response.isMember("result"));
+        }
+
+        using agent_dock::DockAgentBroker;
+        DockAgentBroker broker;
+        const DockAgentBroker::BotHistoryBinding binding{history, "codex", "same-id"};
+        VERIFY_IS_FALSE(broker.Start({}, "ordinary", GetCurrentProcess(), {}, {}, {}, {}, {}, binding).ok());
+        VERIFY_IS_TRUE(broker.Start({}, "bot:default", GetCurrentProcess(), {}, {}, {}, {}, {}, binding).ok());
+        const auto request = [&](const std::string& body) -> Json::Value {
+            const auto name = broker.PipeName();
+            VERIFY_IS_TRUE(WaitNamedPipeW(name.c_str(), 5000));
+            wil::unique_handle pipe{CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr)};
+            VERIFY_IS_TRUE(static_cast<bool>(pipe));
+            const auto input = body + "\n";
+            DWORD bytes{};
+            VERIFY_IS_TRUE(WriteFile(pipe.get(), input.data(), static_cast<DWORD>(input.size()), &bytes, nullptr));
+            std::string line;
+            char byte{};
+            while (line.size() < 4096 && ReadFile(pipe.get(), &byte, 1, &bytes, nullptr) && bytes == 1 && byte != '\n')
+                line.push_back(byte);
+            Json::Value reply;
+            Json::CharReaderBuilder reader;
+            std::unique_ptr<Json::CharReader> parser{reader.newCharReader()};
+            VERIFY_IS_TRUE(parser->parse(line.data(), line.data() + line.size(), &reply, nullptr));
+            return reply;
+        };
+        const auto page = request(R"({"id":1,"method":"memory","request":{"id":1,"method":"bot.history_read","params":{"after":0,"limit":10}}})");
+        VERIFY_ARE_EQUAL(2u, page["result"]["messages"].size());
+        VERIFY_IS_TRUE(page["result"]["messages"][0u]["agent"] == "claude");
+        const auto override = request(R"({"id":2,"method":"memory","request":{"id":2,"method":"bot.history_read","params":{"after":0,"limit":10,"targetAgent":"claude"}}})");
+        VERIFY_IS_TRUE(override["error"]["code"] == "InvalidRequest");
+        const auto memory = request(R"({"id":3,"method":"memory","request":{"id":3,"method":"memory.list","params":{}}})");
+        VERIFY_IS_TRUE(memory["error"]["code"] == "Forbidden");
+        broker.Stop();
+        history->Stop();
+    }
+
     TEST_METHOD(RealRootAndChildAuthorization)
     {
         auto source = std::filesystem::current_path();

@@ -1,4 +1,5 @@
 //! Agent Dock 独立聊天历史存储。
+mod bot;
 mod model;
 mod schema;
 mod store;

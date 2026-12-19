@@ -180,6 +180,7 @@ pub struct Dispatcher {
     history: History,
     timeout: Duration,
     captures: HashMap<String, CaptureLease>,
+    directory: std::path::PathBuf,
 }
 impl Dispatcher {
     /// 执行请求级只读取消；进度钩子覆盖 VM 启动前取消竞态。
@@ -285,6 +286,7 @@ impl Dispatcher {
             history,
             timeout,
             captures: HashMap::new(),
+            directory: directory.to_owned(),
         })
     }
     /// 提供管理连接的既有 SQLite 中断入口，供宿主取消正在执行的查询。
@@ -323,6 +325,15 @@ impl Dispatcher {
     ///     ErrorCode: 脱敏的服务、队列或数据库失败。
     fn execute(&mut self, method: Method) -> Result<Value, ErrorCode> {
         Ok(match method {
+            Method::BotRecord(p) => crate::bot::BotHistory::open(&self.directory)
+                .and_then(|mut history| history.record(p))
+                .map_err(history_error)?,
+            Method::BotContext(p) => crate::bot::BotHistory::open(&self.directory)
+                .and_then(|history| history.context(p))
+                .map_err(history_error)?,
+            Method::BotRead(p) => crate::bot::BotHistory::open(&self.directory)
+                .and_then(|history| history.read(p))
+                .map_err(history_error)?,
             Method::EnsureRegistered(p) => {
                 self.history.ensure_registered(&p).map_err(history_error)?;
                 json!({"registered":true})

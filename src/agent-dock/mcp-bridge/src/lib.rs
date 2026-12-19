@@ -95,6 +95,9 @@ pub fn parse(input: &[u8]) -> Result<Value, serde_json::Error> {
     serde_json::from_slice::<Strict>(input).map(|v| v.0)
 }
 pub trait Backend {
+    fn bot_history_only(&self) -> bool {
+        false
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str>;
 
     /// 查询可用于 MCP 初始化的当前记忆规范。
@@ -136,6 +139,7 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
         return Err(-32602);
     }
     let (method, keys) = match p["name"].as_str() {
+        Some("bot_history_read") => ("bot.history_read", vec!["after", "limit"]),
         Some("acknowledge_memory") => ("memory.receipt", vec!["receipt"]),
         Some("memory_contract") => ("memory.contract", vec![]),
         Some("memory_read_raw") => ("memory.read_raw", vec!["scope", "name"]),
@@ -160,6 +164,12 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
     let a = p.get("arguments").unwrap_or(&empty);
     let o = a.as_object().ok_or(-32602)?;
     if o.len() != keys.len() || o.keys().any(|k| !keys.contains(&k.as_str())) {
+        return Err(-32602);
+    }
+    if method == "bot.history_read"
+        && (a["after"].as_i64().is_none_or(|v| v < 0)
+            || a["limit"].as_u64().is_none_or(|v| !(1..=100).contains(&v)))
+    {
         return Err(-32602);
     }
     if keys.contains(&"receipt")
@@ -223,6 +233,23 @@ pub fn tools() -> Value {
     }));
     json!({"tools":items})
 }
+fn bot_tools() -> Value {
+    json!({"tools":[{
+        "name":"bot_history_read",
+        "description":"Read older completed Bot conversations from other native bindings.",
+        "annotations":{"readOnlyHint":true},
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "after":{"type":"integer","minimum":0},
+                "limit":{"type":"integer","minimum":1,"maximum":100}
+            },
+            "required":["after","limit"],
+            "additionalProperties":false
+        }
+    }]})
+}
+
 impl Bridge {
     /// 顺序处理 MCP 请求；通知永不响应或执行工具。
     /// Args: bytes: 单帧；backend: 已绑定能力。Returns: 可选响应。Raises: 错误编码为 JSON-RPC。
@@ -287,12 +314,21 @@ impl Bridge {
                 return Some(response);
             }
             "ping" => json!({}),
-            "tools/list" if self.ready => tools(),
+            "tools/list" if self.ready => {
+                if backend.bot_history_only() {
+                    bot_tools()
+                } else {
+                    tools()
+                }
+            }
             "tools/call" if self.ready => {
                 let (m, a) = match tool(p) {
                     Ok(x) => x,
                     Err(e) => return Some(error(id, e)),
                 };
+                if backend.bot_history_only() != (m == "bot.history_read") {
+                    return Some(error(id, -32602));
+                }
                 match backend.call(m, a) {
                     Ok(v) => {
                         let failed = v.get("error").is_some();
@@ -389,5 +425,28 @@ mod initialize_tests {
         assert!(reply.get("instructions").is_none());
         attach_rules(&mut reply, Some("custom rules"));
         assert_eq!(reply["instructions"], "custom rules");
+    }
+}
+
+#[cfg(test)]
+mod bot_tests {
+    use super::*;
+
+    #[test]
+    fn bot_tool_rejects_identity_and_requires_bounded_paging() {
+        assert_eq!(
+            tool(&json!({"name":"bot_history_read","arguments":{"after":0,"limit":10}})),
+            Ok(("bot.history_read", json!({"after":0,"limit":10})))
+        );
+        for arguments in [
+            json!({"after":0,"limit":10,"targetAgent":"claude"}),
+            json!({"after":-1,"limit":10}),
+            json!({"after":0,"limit":101}),
+        ] {
+            assert_eq!(
+                tool(&json!({"name":"bot_history_read","arguments":arguments})),
+                Err(-32602)
+            );
+        }
     }
 }

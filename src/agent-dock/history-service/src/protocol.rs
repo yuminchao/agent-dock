@@ -23,6 +23,12 @@ struct Envelope {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum Method {
+    #[serde(rename = "bot.record")]
+    BotRecord(crate::bot::BotRecord),
+    #[serde(rename = "bot.context")]
+    BotContext(crate::bot::BotContext),
+    #[serde(rename = "bot.history_read")]
+    BotRead(crate::bot::BotRead),
     Register(RegisterParams),
     Ingest(IngestParams),
     EnsureRegistered(RegisterParams),
