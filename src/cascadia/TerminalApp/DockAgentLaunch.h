@@ -22,6 +22,7 @@ namespace agent_dock
         std::wstring _pipe, _capturePipe;
         int64_t _preparedAtMs{};
         std::shared_ptr<DockAgentBroker> _captureBroker;
+        std::shared_ptr<DockAgentBroker> _historyBroker;
         std::shared_ptr<DockStructuredCapture> _capture;
         std::function<void(const CapturedEvent&)> _memoryCapture;
         std::shared_ptr<DockMemoryHost> _organizerHost;
@@ -47,6 +48,7 @@ namespace agent_dock
         // 本次可信 Probe 返回的运行客户端版本，不从旧来源文件推断。
         std::wstring clientVersion;
         std::function<bool(const std::string&)> botReceipt;
+        std::function<std::string()> botNative;
         std::function<Json::Value(const std::string&)> botOpening;
         LaunchSpec launch;
         std::wstring commandline;
@@ -81,7 +83,7 @@ namespace agent_dock
             self->_scriptOperation = std::move(operation); self->_scriptInstance = std::move(instance);
             self->_cursorFile = cursor;
             self->_pipe = DockAgentBroker::NewPipeName(); self->_capturePipe = DockAgentBroker::NewPipeName();
-            if (self->_scriptOperation.target.workspaceId == L"bot:default") self->_pipe += L"-bot";
+            if (winrt::to_string(self->_scriptOperation.target.workspaceId) == BotWorkspace) self->_pipe += L"-bot";
             if (!std::filesystem::create_directory(root)) throw std::runtime_error{"Session directory unavailable"};
             self->_directory = root;
             try { Protect(root); }
@@ -217,13 +219,15 @@ namespace agent_dock
             _closed = true;
             if(_capture)_capture->Stop();
             { std::lock_guard lock{_cancellation->issuance}; if (_cancellation->event) SetEvent(_cancellation->event.get()); }
-            std::shared_ptr<DockAgentBroker> broker, captureBroker;
+            std::shared_ptr<DockAgentBroker> broker, captureBroker, historyBroker;
             std::shared_ptr<DockMemoryHost> organizerHost;
             std::shared_ptr<MemoryChannel> organizerChannel, openingChannel;
             { std::lock_guard lock{_gate}; broker = std::move(_broker); captureBroker = std::move(_captureBroker);
+              historyBroker = std::move(_historyBroker);
               organizerHost = std::move(_organizerHost); organizerChannel = std::move(_organizerChannel); openingChannel = std::move(_openingChannel); ready = false; }
             if (broker) broker->Stop();
             if (captureBroker) captureBroker->Stop();
+            if (historyBroker) historyBroker->Stop();
             if (organizerHost && openingChannel)
             {
                 try { std::thread([host = organizerHost, channel = std::move(openingChannel)] {
@@ -292,6 +296,17 @@ namespace agent_dock
             }
             if (_capture && !_closed)
             {
+                if (workspace == BotWorkspace && botNative)
+                {
+                    auto reader = std::make_shared<DockAgentBroker>();
+                    // 进程共用历史宿主，生命周期长于各终端实例。
+                    auto history = std::shared_ptr<DockHistoryHost>{ &history_ui::Host(), [](DockHistoryHost*) {} };
+                    DockAgentBroker::BotHistoryBinding binding{ history, winrt::to_string(_scriptOperation.target.agentId), {}, botNative };
+                    const auto opened = reader->Start({}, workspace, root, _pipe + L"-history", _cancellation, {}, {}, {}, binding);
+                    std::lock_guard lock{_gate};
+                    if (_closed || !opened.ok()) return;
+                    _historyBroker = std::move(reader);
+                }
                 _capture->UseRootProcess(root);
                 auto receiver = std::make_shared<DockAgentBroker>();
                 const auto opening = host->Bind(workspace, MemoryActor::Agent);

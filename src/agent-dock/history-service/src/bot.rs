@@ -192,12 +192,27 @@ impl BotHistory {
             },
         )?;
         turns.reverse();
-        let result = context_result(
+        let mut result = context_result(
             if missing { p.after } else { through },
             flatten(turns),
             missing,
             summary,
         );
+        // 未覆盖的记录不推进确认游标。另附本次快照上界供切换前复查。
+        if missing && p.budget >= 128 {
+            result["offeredThrough"] = through.into();
+            while serde_json::to_vec(&result)
+                .map_err(|_| HistoryError::InvalidEvent)?
+                .len()
+                > p.budget
+            {
+                let messages = result["messages"].as_array_mut().unwrap();
+                if messages.is_empty() {
+                    break;
+                }
+                messages.drain(..2);
+            }
+        }
         if serde_json::to_vec(&result)
             .map_err(|_| HistoryError::InvalidEvent)?
             .len()

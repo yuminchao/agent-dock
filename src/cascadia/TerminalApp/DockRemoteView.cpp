@@ -328,6 +328,22 @@ namespace agent_dock::remote_projects
         Receive(window, window.sync->Desktop().epoch, {});
     }
 
+    // 仅恢复仍持有票据的视图，关闭通知已清除的票据不会复用。
+    void RecoverViews(RemoteWindow& window, bool close)
+    {
+        const auto state = window.sync->Desktop();
+        const auto catalog = Discover(state.server, {}, state.catalog);
+        for (auto& view : std::vector{window.views})
+        {
+            if (close) window.Close(*view);
+            else if (view->ticket)
+            {
+                window.Stop(*view, L"重新请求快照");
+                window.Refresh(*view, state, catalog);
+            }
+        }
+    }
+
     void Receive(RemoteWindow& window, uint64_t epoch, const std::string& frame)
     {
         if (window.views.empty()) return;
@@ -359,6 +375,7 @@ namespace agent_dock::remote_projects
             if (type == L"desktop_error" && view.pending && matches)
                 return window.Stop(view, L"订阅失败");
             if (id.empty()) continue;
+            if (type == L"session_closed") return window.Stop(view, L"会话已结束");
             try
             {
                 if (type == L"snapshot" && matches && (view.pending || id == view.subscription))
@@ -400,7 +417,6 @@ namespace agent_dock::remote_projects
                 }
                 if (view.subscription != id) continue;
                 if (type == L"output") view.Output(Field(row, "data"));
-                if (type == L"session_closed") window.Stop(view, L"会话已结束");
                 if (type == L"desktop_error") view.status.Text(L"发送失败");
             }
             catch (const std::length_error&)

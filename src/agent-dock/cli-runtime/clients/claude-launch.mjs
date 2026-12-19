@@ -49,7 +49,12 @@ export async function prepare(request, runtime = {}) {
   files['plugin/hooks/hooks.json'] = JSON.stringify({ hooks: Object.fromEntries(events.map(event => [event, [{ hooks: [{ type: 'command', command: node, args: ['${CLAUDE_PLUGIN_ROOT}/hooks/forward.cjs'], timeout: event === 'UserPromptSubmit' ? 3 : 8 }] }]])) });
   const argv = ['--plugin-dir', path.join(request.privateResourceDirectory, 'plugin')];
   if (host.memoryPipe) {
-    files['mcp.json'] = JSON.stringify({ mcpServers: { agent_dock_memory: { type: 'stdio', command: bridge, args: memoryBridgeArgs(request) } } });
+    const mcpServers = { agent_dock_memory: { type: 'stdio', command: bridge, args: memoryBridgeArgs(request) } };
+    if (host.memoryPipe.endsWith('-bot')) {
+      mcpServers.agent_dock_bot_history = { type: 'stdio', command: bridge,
+        args: ['--pipe', host.memoryPipe + '-history', '--host-pid', String(host.hostPid), '--bot-history'] };
+    }
+    files['mcp.json'] = JSON.stringify({ mcpServers });
     argv.push('--mcp-config', path.join(request.privateResourceDirectory, 'mcp.json'));
   }
   const bytes = createHash('sha256').update(JSON.stringify({ operation: request.requestId, scope: request.scope, session: request.session, instance: request.instance }, (_, value) => value && typeof value === 'object' && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)).digest().subarray(0,16);

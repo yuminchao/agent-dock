@@ -12,9 +12,83 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 namespace agent_dock::remote_sync
 {
+    // 每窗口只排一个 UI 回调。超过容量时先保留控制消息，控制消息本身过载则关闭视图。
+    class DesktopMailbox
+    {
+    public:
+        struct Batch
+        {
+            uint64_t epoch{};
+            bool refresh{}, recover{}, close{};
+            std::vector<std::string> frames;
+        };
+
+        // Args: epoch 为连接代号，type 为已解析类型，frame 为原文。
+        // Returns: 仅首次入队需要调度 UI。
+        bool Push(uint64_t epoch, std::string_view type, const std::string& frame)
+        {
+            std::lock_guard guard{_mutex};
+            if (epoch < _batch.epoch) return false;
+            if (epoch != _batch.epoch)
+            {
+                _batch = {};
+                _batch.epoch = epoch;
+                _bytes = 0;
+                _control.clear();
+            }
+            const bool data = type == "snapshot" || type == "output";
+            if (type.empty() || type == "desktop_catalog") _batch.refresh = true;
+            else if (!_batch.close && !(data && _batch.recover))
+            {
+                if (_batch.frames.size() >= 256 || frame.size() + _bytes > 4 * 1024 * 1024)
+                {
+                    _batch.recover = true;
+                    _bytes = 0;
+                    std::vector<std::string> kept;
+                    for (size_t i = 0; i < _control.size(); ++i)
+                    {
+                        if (!_control[i]) continue;
+                        _bytes += _batch.frames[i].size();
+                        kept.emplace_back(std::move(_batch.frames[i]));
+                    }
+                    _batch.frames = std::move(kept);
+                    _control.assign(_batch.frames.size(), true);
+                    if (!data && (_batch.frames.size() >= 256 || frame.size() + _bytes > 4 * 1024 * 1024))
+                        _batch.close = true;
+                }
+                if (!_batch.close && !(data && _batch.recover))
+                {
+                    _batch.frames.push_back(frame);
+                    _control.push_back(!data);
+                    _bytes += frame.size();
+                }
+            }
+            return !std::exchange(_scheduled, true);
+        }
+        // Returns: 交换当前批次，允许下一次调度。
+        Batch Take()
+        {
+            std::lock_guard guard{_mutex};
+            _bytes = 0;
+            _scheduled = false;
+            _control.clear();
+            Batch result;
+            result.epoch = _batch.epoch;
+            std::swap(result, _batch);
+            return result;
+        }
+    private:
+        std::mutex _mutex;
+        std::vector<bool> _control;
+        size_t _bytes{};
+        bool _scheduled{};
+        Batch _batch;
+    };
+    using DesktopListener = std::function<void(uint64_t, std::string_view, const std::string&)>;
     inline constexpr size_t DefaultSessionBufferBytes = 262144; // 256KB
     inline constexpr size_t MaxOutputFrameBytes = 32768;        // 32KB
     inline constexpr uint16_t CloseCodeReplaced = 4001;
@@ -142,7 +216,7 @@ namespace agent_dock::remote_sync
         // 读取当前连接与目录。Returns: 一致的内存快照。
         DesktopStatus Desktop() const;
         // 监听连接和原始协议帧。Args: windowId 为窗口，callback 为空时取消，空帧表示重新读取状态。
-        void ListenDesktop(uint64_t windowId, std::function<void(uint64_t, const std::string&)> callback);
+        void ListenDesktop(uint64_t windowId, DesktopListener callback);
         // 排队发送查看端请求。Args: epoch 为连接代号，frame 为 UTF-8 JSON。Returns: 当前连接接受请求。
         struct Ticket
         {

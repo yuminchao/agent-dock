@@ -29,6 +29,7 @@ namespace agent_dock
             std::shared_ptr<DockHistoryHost> history;
             std::string agent;
             std::string nativeId;
+            std::function<std::string()> verifiedNative;
         };
         // 立即撤销端点；后台状态在有界宿主调用完成后清理。 Args: 无。 Returns: 无。 Raises: 无。
         ~DockAgentBroker();

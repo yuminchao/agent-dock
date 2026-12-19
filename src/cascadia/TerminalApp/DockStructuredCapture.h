@@ -100,7 +100,7 @@ namespace agent_dock
             if(_kind!=AgentKind::Codex||!_preboundNative||!_rootProcess||!SourceAlive())return false;
             if(!_boundTranscript.empty())return true;
             try{
-                const auto checkpoint = _binding.workspaceId == "bot:default" ?
+                const auto checkpoint = _binding.workspaceId == BotWorkspace ?
                     DockNativeTranscript::BotCheckpoint(_checkpoint, _binding.nativeSessionId) : _checkpoint;
                 const auto source=DockNativeTranscript::ReadKnownSource(checkpoint,_binding.nativeSessionId);
                 DockNativeTranscript::FirstRecord(source.path,[&](const Json::Value& header){

@@ -72,9 +72,13 @@ test('namespace, TOML, memory and actual response schema contracts', async t => 
   const handler = createClientHandler(client, runtime);
   const slash = String.fromCharCode(92);
   assert.equal(nativeProjectPath(slash + slash + '?' + slash + 'UNC' + slash + 'server' + slash + 'share'), slash + slash + 'server' + slash + 'share');
-  for (const memory of [false, true]) {
+  for (const [memory, bot] of [[false, false], [true, false], [true, true]]) {
     const request = { protocolVersion: 1, requestId: 'op', operation: 'prepare-new', client: { kind: 'codex', configuredPath: '' }, scope: { workspaceId: 'w', agentId: 'a', projectPath: slash + slash + '?' + slash + root }, session: { appSessionId: 's' }, instance: { id: 'i', generation: 1 }, privateResourceDirectory: path.join(root, memory ? 'memory' : 'plain'), hostIntegration: { hostPid: 123, eventPipe: '\\\\.\\pipe\\agent-dock-event' } };
     if (memory) request.hostIntegration.memoryPipe = '\\\\.\\pipe\\agent-dock-memory';
+    if (bot) {
+      request.hostIntegration.memoryPipe += '-bot';
+      request.privateResourceDirectory += '-bot';
+    }
     const reply = await dispatch(request, { codex: handler });
     assert.equal(reply.ok, true, JSON.stringify(reply));
     assert.equal(validateResponse(reply, request).ok, true);
@@ -84,6 +88,8 @@ test('namespace, TOML, memory and actual response schema contracts', async t => 
     assert.equal(values['mcp_servers.agent_dock_hook.command'], process.execPath);
     assert.deepEqual(values['mcp_servers.agent_dock_hook.args'], [path.join(root, 'adapters/codex/hook-mcp.mjs')]);
     assert.equal(Boolean(values['mcp_servers.agent_dock_memory.command']), memory);
+    assert.deepEqual(values['mcp_servers.agent_dock_bot_history.args'], bot ?
+      ['--pipe', request.hostIntegration.memoryPipe + '-history', '--host-pid', '123', '--bot-history'] : undefined);
     if (memory) {
       const args = values['mcp_servers.agent_dock_memory.args'];
       assert.deepEqual(args.slice(0, 5), ['--pipe', request.hostIntegration.memoryPipe, '--host-pid', '123', '--audit-context']);

@@ -623,7 +623,7 @@ class DockAgentBrokerTests
         DockAgentBroker broker;
         const DockAgentBroker::BotHistoryBinding binding{history, "codex", "same-id"};
         VERIFY_IS_FALSE(broker.Start({}, "ordinary", GetCurrentProcess(), {}, {}, {}, {}, {}, binding).ok());
-        VERIFY_IS_TRUE(broker.Start({}, "bot:default", GetCurrentProcess(), {}, {}, {}, {}, {}, binding).ok());
+        VERIFY_IS_TRUE(broker.Start({}, "agent-dock-bot-default", GetCurrentProcess(), {}, {}, {}, {}, {}, binding).ok());
         const auto request = [&](const std::string& body) -> Json::Value {
             const auto name = broker.PipeName();
             VERIFY_IS_TRUE(WaitNamedPipeW(name.c_str(), 5000));

@@ -46,6 +46,10 @@ export async function prepare(request, runtime = {}) {
   if (host.memoryPipe) {
     config('mcp_servers.agent_dock_memory.command', bridge);
     config('mcp_servers.agent_dock_memory.args', memoryBridgeArgs(request));
+    if (host.memoryPipe.endsWith('-bot')) {
+      config('mcp_servers.agent_dock_bot_history.command', bridge);
+      config('mcp_servers.agent_dock_bot_history.args', ['--pipe', host.memoryPipe + '-history', '--host-pid', String(host.hostPid), '--bot-history']);
+    }
   }
   argv.push('--enable', 'hooks');
   config('mcp_servers.agent_dock_hook.command', node);

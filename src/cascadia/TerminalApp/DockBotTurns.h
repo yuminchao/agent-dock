@@ -1,5 +1,8 @@
 #pragma once
+#include "DockBotWorkspace.h"
 #include <atomic>
+#include <mutex>
+#include <string_view>
 #include <json/json.h>
 #include <stdexcept>
 
@@ -7,40 +10,72 @@ namespace agent_dock
 {
     class BotActivity
     {
-        std::atomic_uint64_t _generation{};
-        std::atomic_uint64_t _pending{}, _lastCompleted{}, _lastAborted{};
-        std::atomic_bool _stored{};
+        mutable std::mutex _gate;
+        uint64_t _generation{}, _pending{}, _lastCompleted{}, _lastAborted{};
+        bool _stored{}, _native{}, _draft{};
     public:
         // 提交后等待原生记录，禁止旧的轮询结果重新开放切换。
-        void Submitted() noexcept { ++_pending; Busy(); }
+        void Submitted() noexcept
+        {
+            std::lock_guard lock{_gate};
+            ++_pending;
+            _draft = _stored = false;
+            ++_generation;
+        }
+        // Args: text 是一次粘贴或字符输入，内嵌换行不代表提交。
+        void Pasted(std::wstring_view text) noexcept
+        {
+            std::lock_guard lock{_gate};
+            _draft |= !text.empty();
+            ++_generation;
+        }
+        // 同一回车的按键与字符事件合并，任务中的审批回车不创建新轮次。
+        void Entered() noexcept
+        {
+            std::lock_guard lock{_gate};
+            if (_draft || (!_native && !_pending)) ++_pending;
+            _draft = _stored = false;
+            ++_generation;
+        }
+        // 原生轮次开始时认领一个提交，缺少键盘事件时以原生记录为准。
+        void Started() noexcept
+        {
+            std::lock_guard lock{_gate};
+            if (!_pending) ++_pending;
+            _native = true;
+            _stored = false;
+            ++_generation;
+        }
         // 标记来源变动并使旧交接失效。
-        void Busy() noexcept { _stored = false; ++_generation; }
+        void Busy() noexcept { std::lock_guard lock{_gate}; _stored = false; ++_generation; }
         // Args: sequence 为按原生记录顺序提交的历史序号，每个新序号最多解除一次等待。
         void Completed(uint64_t sequence) noexcept { Resolve(_lastCompleted, sequence); }
         // Args: end 为已提交的取消记录末尾位置，与历史序号分别去重。
         void Aborted(uint64_t end) noexcept { Resolve(_lastAborted, end); }
     private:
         // Args: watermark 为来源进度，sequence 为已确认的终止事件位置。
-        void Resolve(std::atomic_uint64_t& watermark, uint64_t sequence) noexcept
+        void Resolve(uint64_t& watermark, uint64_t sequence) noexcept
         {
-            auto last = watermark.load();
-            do
-            {
-                if (sequence <= last) return;
-            } while (!watermark.compare_exchange_weak(last, sequence));
+            std::lock_guard lock{_gate};
+            if (sequence <= watermark) return;
+            watermark = sequence;
+            _native = false;
             ++_generation;
-            auto count = _pending.load();
-            while (count && !_pending.compare_exchange_weak(count, count - 1)) {}
+            if (_pending) --_pending;
         }
     public:
         // 来源已读至完整轮次末尾。
-        void Stored() noexcept { _stored = true; }
+        void Stored() noexcept { std::lock_guard lock{_gate}; _stored = true; }
         // Returns: 当前无提交等待且已追平来源。
-        bool Idle() const noexcept { return _stored && !_pending; }
+        bool Idle() const noexcept { std::lock_guard lock{_gate}; return _stored && !_pending; }
         // Returns: 来源变动代数。
-        uint64_t Generation() const noexcept { return _generation; }
+        uint64_t Generation() const noexcept { std::lock_guard lock{_gate}; return _generation; }
         // Args: previous 为交接前代数。Returns: 仍然空闲且来源未变。
-        bool Unchanged(uint64_t previous) const noexcept { return Idle() && previous == Generation(); }
+        bool Unchanged(uint64_t previous) const noexcept
+        {
+            std::lock_guard lock{_gate};
+            return _stored && !_pending && previous == _generation;
+        }
     };
 
     class BotTurns
@@ -82,6 +117,7 @@ namespace agent_dock
                 }
                 user = event["type"] == "user_message";
                 if (!user && event["type"] != "task_complete") return {};
+                if (!_turnId.empty() && event["turn_id"].isString() && event["turn_id"] != _turnId) return {};
                 text = event[user ? "message" : "last_agent_message"].asString();
             }
             else

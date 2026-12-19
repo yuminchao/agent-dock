@@ -12,6 +12,8 @@ namespace agent_dock::remote_projects
     void OpenView(RemoteWindow& window, const Session& session, const std::wstring& title);
     // 分派当前连接帧。Args: window 为窗口，epoch 为连接代号，frame 为协议正文。
     void Receive(RemoteWindow& window, uint64_t epoch, const std::string& frame);
+    // Args: window 为当前窗口，close 表示控制消息溢出时撤销全部视图。
+    void RecoverViews(RemoteWindow& window, bool close);
     // 跨窗口释放项目。Args: key 为移除的项目。
     void RemoveViews(const ProjectKey& key);
     // 切回本地内容并保留订阅。Args: window 为当前窗口。

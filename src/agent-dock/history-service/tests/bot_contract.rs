@@ -3,6 +3,39 @@ use serde_json::{Value, json};
 use std::time::Duration;
 
 #[test]
+fn overflow_preserves_recent_turn_and_pages_older_text_without_acknowledging_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(1)).unwrap();
+    let mut call = |method, params: Value| {
+        dispatcher.dispatch_bytes(
+            json!({"request_id":"test","method":method,"params":params})
+                .to_string()
+                .as_bytes(),
+        )
+    };
+    for id in ["old", "recent"] {
+        let result = call("bot.record", json!({"agent":"codex","nativeId":"source","messages":[
+            {"messageId":format!("user-{id}"),"role":"user","text":"x".repeat(70000)},
+            {"messageId":format!("reply-{id}"),"role":"assistant","text":id}
+        ]}));
+        assert!(result["result"]["through"].is_number());
+    }
+    let batch = call("bot.context", json!({"targetAgent":"claude-code","targetNativeId":"target",
+                                           "after":0,"budget":131072}));
+    let result = &batch["result"];
+    assert_eq!(result["through"], 0);
+    assert_eq!(result["offeredThrough"], 2);
+    assert_eq!(result["missing"], true);
+    assert_eq!(result["messages"][1]["text"], "recent");
+    assert!(serde_json::to_vec(result).unwrap().len() <= 131072);
+    let page = call("bot.history_read", json!({"targetAgent":"claude-code","targetNativeId":"target",
+                                               "after":0,"limit":1}));
+    assert_eq!(page["result"]["messages"][1]["text"], "old");
+    assert_eq!(page["result"]["through"], 1);
+    assert_eq!(page["result"]["more"], true);
+}
+
+#[test]
 fn bot_turns_are_committed_deduplicated_and_scope_bound() {
     let directory = tempfile::tempdir().unwrap();
     let mut dispatcher = Dispatcher::open(directory.path(), Duration::from_secs(1)).unwrap();
@@ -83,6 +116,8 @@ fn context_budget_counts_the_whole_result_and_allows_summary_only() {
     assert_eq!(call("bot.context", context(boundary)), full);
     let smaller = call("bot.context", context(boundary - 1));
     assert_eq!(smaller["result"]["missing"], true);
+    assert_eq!(smaller["result"]["offeredThrough"], 1);
+    assert_eq!(smaller["result"]["through"], 0);
     assert!(serde_json::to_vec(&smaller["result"]).unwrap().len() < boundary);
     let mut summary = context(128);
     summary["summary"] = json!({"from":1,"through":1,"text":"covered"});

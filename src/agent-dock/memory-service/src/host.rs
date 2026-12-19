@@ -536,6 +536,19 @@ impl agent_dock_local_transport::Handler for Host {
 mod tests {
     use super::*;
     #[test]
+    fn default_bot_workspace_binds_without_relaxing_scope_validation() {
+        let root = tempfile::tempdir().unwrap();
+        let mut host = Host::new(Service::new(root.path().into()).unwrap());
+        for workspace in ["bot:default", "agent-dock-bot-default"] {
+            let reply = host.dispatch(
+                json!({"method":"host.bind","connection_id":"bot","workspace_id":workspace,"actor":"Agent"})
+                    .to_string().as_bytes(),
+            );
+            assert_eq!(reply["channel"].is_string(), workspace == "agent-dock-bot-default");
+        }
+    }
+
+    #[test]
     fn legacy_ingest_is_rejected_without_persisting_candidates() {
         let root = tempfile::tempdir().unwrap();
         let mut host = Host::new(Service::new(root.path().into()).unwrap());

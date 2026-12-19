@@ -36,7 +36,7 @@ namespace winrt::TerminalApp::implementation
         Microsoft::Terminal::Control::TermControl control{nullptr};
         std::mutex gate;
         std::string native, receipt;
-        uint64_t through{}, after{};
+        uint64_t through{}, after{}, offeredThrough{};
         bool received{};
         agent_dock::BotActivity activity;
         uint64_t sourceGeneration{};
@@ -136,7 +136,7 @@ namespace winrt::TerminalApp::implementation
             if (agent != L"codex" && agent != L"claude-code")
                 throw winrt::hresult_error(E_FAIL, L"请先为助手配置 Agent。");
             const auto kind = agent == L"codex" ? AgentKind::Codex : AgentKind::ClaudeCode;
-            const Workspace workspace{L"bot:default", L"我的助手", directory.wstring()};
+            const Workspace workspace{std::wstring{to_hstring(BotWorkspace)}, L"我的助手", directory.wstring()};
             const Client client{agent, workspace.id, executable, {}, kind};
             GUID guid{};
             check_hresult(CoCreateGuid(&guid));
@@ -145,6 +145,12 @@ namespace winrt::TerminalApp::implementation
             const InstanceKey instance{token, 1};
             std::filesystem::create_directories(resources);
             const auto launch = DockAgentLaunch::AllocateForScript(resources / token, directory / (agent + L".cursor"), operation, instance);
+            launch->botNative = [owner = std::weak_ptr{bot}]() -> std::string {
+                const auto active = owner.lock();
+                if (!active) return {};
+                std::lock_guard lock{active->gate};
+                return active->bound && !active->cancelled ? active->native : std::string{};
+            };
             if (switching)
             {
                 const auto it = state.bindings.find(agent);
@@ -164,14 +170,17 @@ namespace winrt::TerminalApp::implementation
                     params["budget"] = 131072;
                     const auto response = history_ui::Exchange("bot.context", params);
                     auto batch = response.response["result"];
-                    if (!response.ok() || batch["missing"] != false || !batch["messages"].isArray() ||
+                    const bool omitted = batch["missing"] == true;
+                    if (!response.ok() || !batch["missing"].isBool() || !batch["messages"].isArray() ||
+                        (omitted && (!batch["offeredThrough"].isUInt64() || batch["offeredThrough"].asUInt64() <= active->after ||
+                                     batch["through"] != Json::UInt64(active->after))) ||
                         !batch["through"].isUInt64() || batch["through"].asUInt64() < active->after)
                     {
                         if (const auto dispatcher = queue.get()) dispatcher.TryEnqueue([weak, owner, notify] {
                             if (const auto page = weak.get(); page && page->_dockCandidate && page->_dockCandidate == owner.lock())
                             {
                                 page->_DockCancelBotTransfer();
-                                notify(L"助手历史不可用或超出上下文预算，已恢复原终端。");
+                                notify(L"助手历史不可用，已恢复原终端。");
                             }
                         });
                         return Json::Value{};
@@ -183,6 +192,15 @@ namespace winrt::TerminalApp::implementation
                     active->receipt = to_string(to_hstring(nonce));
                     active->native = native;
                     active->through = batch["through"].asUInt64();
+                    active->offeredThrough = omitted ? batch["offeredThrough"].asUInt64() : active->through;
+                    if (omitted)
+                    {
+                        batch["omission"] = "上下文超出预算，近期完整轮次已尽量保留。调用 bot_history_read，从 after 开始按 through 翻页至 offeredThrough，缺失部分未经确认。";
+                        if (const auto dispatcher = queue.get()) dispatcher.TryEnqueue([weak, owner, notify] {
+                            if (const auto page = weak.get(); page && page->_dockCandidate && page->_dockCandidate == owner.lock())
+                                notify(L"助手上下文超出预算，部分对话未注入。目标助手可按需分页读取原文，已确认进度保持不变。");
+                        });
+                    }
                     batch["receipt"] = active->receipt;
                     batch["target"] = to_string(agent);
                     batch["session"] = native;
@@ -207,6 +225,7 @@ namespace winrt::TerminalApp::implementation
                 if (const auto active = owner.lock())
                 {
                     if (status == "BotStored") active->activity.Stored();
+                    else if (status == "BotStarted") active->activity.Started();
                     else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
                     else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
                     else if (status == "BotBusy" || status == "BotHistoryUnavailable" || status == "TranscriptUnavailable")
@@ -232,6 +251,8 @@ namespace winrt::TerminalApp::implementation
                         if (it->second.nativeId != native) throw std::runtime_error{"Bot identity mismatch"};
                         return added;
                     });
+                    std::lock_guard lock{active->gate};
+                    active->native = id;
                     active->bound = true;
                 }
                 catch (...)
@@ -301,15 +322,18 @@ namespace winrt::TerminalApp::implementation
                     }
                     bot->control.KeySent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
                         if (args.KeyDown() && args.VKey() == VK_RETURN)
-                            if (const auto active = owner.lock()) active->activity.Submitted();
+                            if (const auto active = owner.lock()) active->activity.Entered();
                     });
                     bot->control.CharSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
-                        if (args.Character() == L'\r' || args.Character() == L'\n')
-                            if (const auto active = owner.lock()) active->activity.Submitted();
+                        if (const auto active = owner.lock())
+                        {
+                            const wchar_t ch = args.Character();
+                            if (ch == L'\r' || ch == L'\n') active->activity.Entered();
+                            else if (ch >= L' ') active->activity.Pasted({ &ch, 1 });
+                        }
                     });
                     bot->control.StringSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
-                        if (std::wstring_view{args.Text()}.find_first_of(L"\r\n") != std::wstring_view::npos)
-                            if (const auto active = owner.lock()) active->activity.Submitted();
+                        if (const auto active = owner.lock()) active->activity.Pasted(args.Text());
                     });
                     if (switching)
                     {
@@ -371,7 +395,7 @@ namespace winrt::TerminalApp::implementation
             {
                 std::lock_guard lock{bot->gate};
                 request["targetNativeId"] = bot->native;
-                request["after"] = Json::UInt64(bot->through);
+                request["after"] = Json::UInt64(bot->offeredThrough);
             }
             request["budget"] = 131072;
             const auto result = agent_dock::history_ui::Exchange("bot.context", request);

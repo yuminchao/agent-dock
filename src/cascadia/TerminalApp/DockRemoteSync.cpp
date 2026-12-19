@@ -590,7 +590,7 @@ namespace agent_dock::remote_sync
         }
 
         // 在锁外通知各窗口。Args: payload 为空表示状态发生变化。
-        void NotifyDesktop(const std::string& payload = {}, uint64_t expectedEpoch = 0)
+        void NotifyDesktop(const std::string& payload = {}, uint64_t expectedEpoch = 0, std::string_view type = {})
         {
             decltype(listeners) callbacks;
             uint64_t epoch;
@@ -602,7 +602,7 @@ namespace agent_dock::remote_sync
             }
             for (const auto& entry : callbacks)
             {
-                try { entry.second(epoch, payload); }
+                try { entry.second(epoch, type, payload); }
                 catch (...) {}
             }
         }
@@ -681,7 +681,7 @@ namespace agent_dock::remote_sync
             }
             else if (type != "input" && type != "desktop_input")
             {
-                NotifyDesktop(payload, epoch);
+                NotifyDesktop(payload, epoch, type);
             }
             else
             {
@@ -1251,7 +1251,7 @@ namespace agent_dock::remote_sync
         bool sourceAllowed{};
         size_t queuedBytes{};
         std::vector<std::string> outbox;
-        std::map<uint64_t, std::function<void(uint64_t, const std::string&)>> listeners;
+        std::map<uint64_t, DesktopListener> listeners;
         // 提取完整订阅目标。Args: frame 为请求或首帧。Returns: 匹配键。
         static std::vector<std::string> Target(const Json::Value& frame)
         {
@@ -1429,7 +1429,7 @@ namespace agent_dock::remote_sync
         return _impl->desktop;
     }
 
-    void DockRemoteSync::ListenDesktop(uint64_t windowId, std::function<void(uint64_t, const std::string&)> callback)
+    void DockRemoteSync::ListenDesktop(uint64_t windowId, DesktopListener callback)
     {
         std::lock_guard lock{ _impl->mutex };
         if (callback) _impl->listeners[windowId] = std::move(callback);

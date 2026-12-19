@@ -2236,13 +2236,21 @@ namespace winrt::TerminalApp::implementation
             if (auto page = weak.get(); page && page->_dockHideRemote) page->_dockHideRemote();
         });
         nav->RemoteFrame = [views](uint64_t epoch, const auto& frame) { Receive(*views, epoch, frame); };
-        _dockRemoteSync->ListenDesktop(windowId, [weak, dispatcher](uint64_t epoch, const std::string& frame) {
-            dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, epoch, frame] {
+        auto mailbox = std::make_shared<agent_dock::remote_sync::DesktopMailbox>();
+        _dockRemoteSync->ListenDesktop(windowId, [weak, dispatcher, mailbox, views](uint64_t epoch, std::string_view type, const std::string& frame) {
+            if (!mailbox->Push(epoch, type, frame)) return;
+            dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, mailbox, views] {
+                const auto batch = mailbox->Take();
                 const auto page = weak.get();
-                if (!page || !page->_dockRemoteSync || page->_dockRemoteSync->Desktop().epoch != epoch) return;
+                if (!page || !page->_dockRemoteSync || page->_dockRemoteSync->Desktop().epoch != batch.epoch) return;
                 const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
-                if (frame.empty() || frame.find("\"desktop_catalog\"") != std::string::npos) sidebar->RefreshRemoteProjects();
-                if (sidebar->RemoteFrame) sidebar->RemoteFrame(epoch, frame);
+                if (batch.refresh)
+                {
+                    sidebar->RefreshRemoteProjects();
+                    Receive(*views, batch.epoch, {});
+                }
+                for (const auto& message : batch.frames) Receive(*views, batch.epoch, message);
+                if (batch.recover) RecoverViews(*views, batch.close);
             });
         });
         nav->RefreshRemoteProjects();

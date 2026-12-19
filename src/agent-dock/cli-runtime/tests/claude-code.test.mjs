@@ -24,6 +24,7 @@ test('Claude generated identity, hooks, memory, retries and cleanup preserve sen
  for (const resume of [false,true]) {
  const request={requestId:'op',operation:resume?'prepare-resume':'prepare-new',client:{kind:'claude-code',configuredPath:''},scope:{workspaceId:'w',agentId:'a',projectPath:root},session:{appSessionId:'s'},instance:{id:'i',generation:1},privateResourceDirectory:path.join(root,resume?'resume':'new'),hostIntegration:{hostPid:123,eventPipe:'\\\\.\\pipe\\agent-dock-test',memoryPipe:'\\\\.\\pipe\\agent-dock-memory'}};
  if(resume) request.session.nativeSessionId='12345678-1234-1234-1234-123456789abc';
+ if(resume) request.hostIntegration.memoryPipe += '-bot';
  await assert.rejects(prepare({...request,hostIntegration:undefined},runtime),{code:'MissingHostIntegration'});
  const result=await prepare(request,runtime);
  assert.deepEqual(await prepare(request,runtime),result);
@@ -40,6 +41,8 @@ test('Claude generated identity, hooks, memory, retries and cleanup preserve sen
  assert.equal(hookResult.stdout,'');assert.equal(hookResult.stderr,'');
  const mcp=JSON.parse(await fs.readFile(path.join(request.privateResourceDirectory,'mcp.json')));
  assert.equal(mcp.mcpServers.agent_dock_memory.args[1],request.hostIntegration.memoryPipe);
+ assert.deepEqual(mcp.mcpServers.agent_dock_bot_history?.args, resume ?
+   ['--pipe', request.hostIntegration.memoryPipe + '-history', '--host-pid', '123', '--bot-history'] : undefined);
  await fs.writeFile(path.join(request.privateResourceDirectory,'sentinel'),'keep');
  await cleanupPlan({...owned,operation:'cleanup-plan'});
  assert.equal(await fs.readFile(path.join(request.privateResourceDirectory,'sentinel'),'utf8'),'keep');

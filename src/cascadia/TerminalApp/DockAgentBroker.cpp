@@ -1,5 +1,6 @@
 #include "pch.h"
 #include "DockAgentBroker.h"
+#include "DockBotWorkspace.h"
 #include <TlHelp32.h>
 #include <sddl.h>
 #include <set>
@@ -110,7 +111,9 @@ namespace agent_dock
             request["method"] = "bot.history_read";
             request["params"] = args;
             request["params"]["targetAgent"] = botHistory.agent;
-            request["params"]["targetNativeId"] = botHistory.nativeId;
+            const auto native = botHistory.verifiedNative ? botHistory.verifiedNative() : botHistory.nativeId;
+            if (native.empty()) return Failure(id, "Forbidden");
+            request["params"]["targetNativeId"] = native;
             const auto reply = botHistory.history->Request(request, timeout);
             if (!reply.ok() || !reply.response["result"].isObject())
                 return Failure(id, "Unavailable");
@@ -297,8 +300,8 @@ namespace agent_dock
         state->cancellation = std::move(cancellation);
         if (state->cancellation && (!state->cancellation->event || WaitForSingleObject(state->cancellation->event.get(), 0) != WAIT_TIMEOUT)) return {HistoryHostError::Unavailable, {}, L"会话已关闭"};
         HANDLE copy{};
-        if (botHistory.history && (workspace != "bot:default" || host || capture || snapshotCapture ||
-                                   botHistory.agent.empty() || botHistory.nativeId.empty()))
+        if (botHistory.history && (workspace != BotWorkspace || host || capture || snapshotCapture ||
+                                   botHistory.agent.empty() || (botHistory.nativeId.empty() && !botHistory.verifiedNative)))
             return {HistoryHostError::Unauthorized, {}, L"Invalid Bot history binding"};
         if ((!host && !capture && !snapshotCapture && !botHistory.history) || !root || !DuplicateHandle(GetCurrentProcess(), root, GetCurrentProcess(), &copy, PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, 0)) return {HistoryHostError::Unavailable, {}, L"会话根进程未就绪"};
         state->root.reset(copy);
@@ -324,7 +327,7 @@ namespace agent_dock
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
         state->botHistory = std::move(botHistory);
-        if (workspace == "bot:default") state->botReceiptHandler = botReceiptHandler;
+        if (workspace == BotWorkspace) state->botReceiptHandler = botReceiptHandler;
         state->receiptHandler = receiptHandler;
         state->beginFrame = std::move(beginFrame);
         state->snapshotCapture = std::move(snapshotCapture);

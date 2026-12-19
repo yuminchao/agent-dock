@@ -231,7 +231,7 @@ namespace agent_dock
         DockTranscriptSinks(EventBindings binding,AgentKind kind,std::wstring cwd,const std::filesystem::path& checkpoint,
             std::function<HistoryHostResult(const std::string&,Json::Value)> exchange,std::function<void(const std::string&)> status,std::function<void(const CapturedEvent&)> observer,std::function<bool()> active={}):
             _binding(std::move(binding)),_kind(kind),_cwd(std::move(cwd)),_historyCursor(checkpoint),
-            _memoryCursor(std::filesystem::path{(_binding.workspaceId == "bot:default" ?
+            _memoryCursor(std::filesystem::path{(_binding.workspaceId == BotWorkspace ?
                 DockNativeTranscript::BotCheckpoint(checkpoint, _binding.nativeSessionId) : checkpoint).wstring()+L".memory.json"}),
             _exchange(std::move(exchange)),_status(std::move(status)),_observer(std::move(observer)),_active(std::move(active)) {}
         // 析构不阻塞 UI；生产全局服务后台释放原票，测试自定义回调不越过其栈生命周期。
@@ -287,7 +287,7 @@ namespace agent_dock
             std::exception_ptr failure;
             try
             {
-                if (_binding.workspaceId == "bot:default") _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
+                if (_binding.workspaceId == BotWorkspace) _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
                 else _historyCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);
                 _historyReady = true;
             }
@@ -303,7 +303,7 @@ namespace agent_dock
             Json::Value memory;
             try{memory=MemoryStep(path,pid);}catch(...){if(_status)_status("MemoryUnavailable");}
             Json::Value result;
-            if (_binding.workspaceId == "bot:default")
+            if (_binding.workspaceId == BotWorkspace)
             {
                 try
                 {
@@ -326,6 +326,7 @@ namespace agent_dock
                                 sequence = through.asUInt64();
                             }
                             _historyCursor.Commit(record, next.Idle());
+                            if (_botTurns.Idle() && !next.Idle() && _status) _status("BotStarted");
                             if (next.Aborted() && _status) _status("BotAborted:" + std::to_string(record.end));
                             if (sequence && _status) _status("BotCompleted:" + std::to_string(sequence));
                             _botTurns = std::move(next);
