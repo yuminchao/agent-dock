@@ -1,11 +1,26 @@
 ﻿#include "pch.h"
 #include "TerminalPage.h"
 #include "DockBotState.h"
+#include "DockSessionCatalog.h"
 #include "DockSidebar.h"
 #include "../TerminalSettingsAppAdapterLib/TerminalSettings.h"
 
 namespace winrt::TerminalApp::implementation
 {
+    // Args: agent 为目标客户端，native 为原生 ID。Returns: 是否有足够证据允许重建。
+    bool TerminalPage::_DockBotSourceMissing(const std::wstring& agent, const std::wstring& native) noexcept
+    {
+        try
+        {
+            if (native.empty() || (agent != L"codex" && agent != L"claude-code")) return false;
+            const auto roots = agent_dock::DockSessionCatalog::DefaultRoots();
+            const auto root = agent == L"codex" ? roots.codex / L"sessions" : roots.claude / L"projects";
+            return agent_dock::DockNativeTranscript::ProvenMissing(
+                agent_dock::DefaultBotDirectory() / (agent + L".cursor"), to_string(native), root);
+        }
+        catch (...) { return false; }
+    }
+
     struct TerminalPage::BotWindow
     {
         wil::unique_handle claim;
@@ -134,7 +149,7 @@ namespace winrt::TerminalApp::implementation
                 const auto it = state.bindings.find(agent);
                 if (it != state.bindings.end()) bot->replaced = it->second;
                 bot->replacing = !failedNative.empty();
-                if (bot->replacing && !state.CanReplace(agent, failedNative))
+                if (bot->replacing && (!state.CanReplace(agent, failedNative) || !_DockBotSourceMissing(agent, failedNative)))
                     throw winrt::hresult_error(E_FAIL, L"目标会话已变化，请重新确认。");
                 const auto previous = bot->replacing ? BotBinding{} : bot->replaced;
                 bot->after = previous.appliedThrough;
@@ -250,7 +265,7 @@ namespace winrt::TerminalApp::implementation
         co_await ui;
         const auto self = weak.get();
         if (!self || (switching ? self->_dockCandidate : self->_dockBot) != bot) co_return;
-        if (!bot->resumeId.empty() && !error.empty())
+        if (!bot->resumeId.empty() && !error.empty() && _DockBotSourceMissing(bot->context->client.id, bot->resumeId))
         {
             self->_dockFailedAgent = bot->context->client.id;
             self->_dockFailedNative = bot->resumeId;
@@ -425,7 +440,7 @@ namespace winrt::TerminalApp::implementation
             for (const auto& bot : {_dockBot, _dockCandidate})
             {
                 if (bot && bot->control && bot->control.ContentId() == content && !bot->bound &&
-                    !bot->cancelled && !bot->resumeId.empty())
+                    !bot->cancelled && !bot->resumeId.empty() && _DockBotSourceMissing(bot->context->client.id, bot->resumeId))
                 {
                     _dockFailedAgent = bot->context->client.id;
                     _dockFailedNative = bot->resumeId;

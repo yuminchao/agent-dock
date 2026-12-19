@@ -641,7 +641,8 @@ namespace winrt::TerminalApp::implementation
                 nav->BotRebuild().Tag(box_value(hstring{state.agent}));
                 nav->BotReplace().IsChecked(false);
                 nav->BotReplace().Visibility(nav->BotRebuild().Visibility() == Visibility::Visible &&
-                    state.CanReplace(page->_dockFailedAgent, page->_dockFailedNative) ? Visibility::Visible : Visibility::Collapsed);
+                    state.CanReplace(page->_dockFailedAgent, page->_dockFailedNative) &&
+                    _DockBotSourceMissing(page->_dockFailedAgent, page->_dockFailedNative) ? Visibility::Visible : Visibility::Collapsed);
                 nav->BotReplaceText().Text(L"确认替换恢复失败的 " + std::wstring{label(page->_dockFailedAgent)} + L" 会话 " + page->_dockFailedNative);
                 nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
                 nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :

@@ -8,6 +8,7 @@
 
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
 #include "../../src/cascadia/TerminalApp/DockBotTurns.h"
+#include "../../src/cascadia/TerminalApp/DockNativeTranscript.h"
 #include "../../src/cascadia/TerminalApp/DockBotState.h"
 #include "../../src/cascadia/TerminalApp/DockActiveSessions.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
@@ -99,6 +100,20 @@ namespace
         Require(!secondWindow.CanReplace(L"claude-code", L"native-1"), "different agent");
         Require(!secondWindow.CanReplace(L"codex", L"old"), "stale failure");
         Require(secondWindow.CanReplace(L"codex", L"native-1"), "confirmed failed binding");
+        const auto cursor = directory / L"test.cursor";
+        const auto source = directory / L"native-1.jsonl";
+        Json::Value checkpoint;
+        checkpoint["native_session_id"] = "native-1";
+        checkpoint["source_path"] = winrt::to_string(source.wstring());
+        checkpoint["file_identity"] = "identity";
+        checkpoint["offset"] = 1;
+        checkpoint["skip_partial"] = false;
+        std::ofstream{cursor} << checkpoint;
+        Require(DockNativeTranscript::ProvenMissing(cursor, "native-1", directory), "known file missing");
+        Require(!DockNativeTranscript::ProvenMissing(cursor, "other", directory), "different native");
+        Require(!DockNativeTranscript::ProvenMissing(cursor, "native-1", directory / L"other"), "wrong profile");
+        std::ofstream{source} << "{}";
+        Require(!DockNativeTranscript::ProvenMissing(cursor, "native-1", directory), "source returned");
         Require(!RequestBotFocus(), "no stale owner");
         Require(!secondWindow.AcceptsLaunch(L"claude-code"), "reject stale executable");
         Require(secondWindow.AcceptsLaunch(L"codex"), "allow matching executable");

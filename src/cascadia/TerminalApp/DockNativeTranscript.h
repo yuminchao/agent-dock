@@ -87,6 +87,26 @@ namespace agent_dock
             if (!MoveFileExW(pending.c_str(), _checkpoint.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) throw std::runtime_error{"CursorUnavailable"};
         }
     public:
+        // Args: checkpoint 为宿主检查点，native 为原生 ID，root 为当前客户端记录根目录。
+        // Returns: 仅当已验证目录内的绑定文件明确缺失时返回真。
+        static bool ProvenMissing(const std::filesystem::path& checkpoint, const std::string& native,
+                                  const std::filesystem::path& root) noexcept
+        {
+            try
+            {
+                const auto path = ReadKnownSource(checkpoint, native).path;
+                const auto relative = path.lexically_relative(root);
+                if (native.empty() || !root.is_absolute() || relative.empty() || *relative.begin() == L".." ||
+                    path.lexically_normal() != path || path.extension() != L".jsonl" ||
+                    path.native().find(L'\0') != std::wstring::npos ||
+                    !path.stem().wstring().ends_with(winrt::to_hstring(native))) return false;
+                const auto probe = Open(path, true);
+                if (probe.file || probe.ancestors.empty()) return false;
+                return GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES && GetLastError() == ERROR_FILE_NOT_FOUND;
+            }
+            catch (...) { return false; }
+        }
+
         struct KnownSource { std::filesystem::path path; std::string identity; };
         // 仅从宿主既有 checkpoint 取得精确来源；不恢复旧 offset、不枚举客户端目录。
         // Args: checkpoint: 宿主会话文件；native: 显式恢复身份。Returns: 既有路径和文件身份。Raises: 非链接/范围/格式错误。

@@ -586,6 +586,8 @@ namespace winrt::TerminalApp::implementation
         safe_void_coroutine _DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
                                         std::wstring targetAgent = {}, std::wstring expectedAgent = {}, bool rebuild = false,
                                         std::wstring failedNative = {});
+        // Args: agent 为客户端，native 为绑定 ID。Returns: 记录文件是否已确认缺失。
+        static bool _DockBotSourceMissing(const std::wstring& agent, const std::wstring& native) noexcept;
         std::wstring _dockFailedAgent, _dockFailedNative;
         std::shared_ptr<BotWindow> _dockCandidate;
         // 取消本窗口待确认的交接并恢复原输入。
