@@ -8,14 +8,25 @@ namespace agent_dock
     class BotActivity
     {
         std::atomic_uint64_t _generation{};
-        std::atomic_bool _pending{}, _stored{};
+        std::atomic_uint64_t _pending{}, _lastCompleted{};
+        std::atomic_bool _stored{};
     public:
         // 提交后等待原生记录，禁止旧的轮询结果重新开放切换。
-        void Submitted() noexcept { _pending = true; Busy(); }
+        void Submitted() noexcept { ++_pending; Busy(); }
         // 标记来源变动并使旧交接失效。
         void Busy() noexcept { _stored = false; ++_generation; }
-        // 已入库的轮次解除提交等待。
-        void Completed() noexcept { ++_generation; _pending = false; }
+        // Args: sequence 为按原生记录顺序提交的历史序号，每个新序号最多解除一次等待。
+        void Completed(uint64_t sequence) noexcept
+        {
+            auto last = _lastCompleted.load();
+            do
+            {
+                if (sequence <= last) return;
+            } while (!_lastCompleted.compare_exchange_weak(last, sequence));
+            ++_generation;
+            auto count = _pending.load();
+            while (count && !_pending.compare_exchange_weak(count, count - 1)) {}
+        }
         // 来源已读至完整轮次末尾。
         void Stored() noexcept { _stored = true; }
         // Returns: 当前无提交等待且已追平来源。

@@ -314,15 +314,17 @@ namespace agent_dock
                             if (!record.valid || !Active()) throw std::runtime_error{"Bot source invalid"};
                             auto next = _botTurns;
                             const auto turn = next.Accept(record.value, record.begin, _binding.clientId, _binding.nativeSessionId);
+                            uint64_t sequence{};
                             if (!turn.isNull())
                             {
                                 const auto receipt = Exchange("bot.record", turn);
                                 const auto& through = receipt.response["result"]["through"];
                                 if (!receipt.ok() || !through.isUInt64() || through.asUInt64() == 0)
                                     throw std::runtime_error{"Bot history unavailable"};
+                                sequence = through.asUInt64();
                             }
                             _historyCursor.Commit(record, next.Idle());
-                            if (!turn.isNull() && _status) _status("BotCompleted");
+                            if (sequence && _status) _status("BotCompleted:" + std::to_string(sequence));
                             _botTurns = std::move(next);
                         }
                     }
