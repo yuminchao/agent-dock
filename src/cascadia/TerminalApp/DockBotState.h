@@ -1,0 +1,172 @@
+#pragma once
+
+#include <windows.h>
+#include <sddl.h>
+#include <shlobj.h>
+#include <wil/resource.h>
+#include <wil/result_macros.h>
+#include <winrt/base.h>
+#include <json/json.h>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agent_dock
+{
+    inline constexpr std::wstring_view DefaultBotOwner{ L"bot:default" };
+
+    // Args: owner 为宿主登记的归属。Returns: 是否属于默认 Bot。
+    inline bool BotOwns(std::wstring_view owner) noexcept
+    {
+        return owner == DefaultBotOwner;
+    }
+
+    struct BotBinding
+    {
+        std::wstring nativeId;
+        uint64_t appliedThrough{};
+    };
+
+    struct BotState
+    {
+        std::wstring agent;
+        std::map<std::wstring, BotBinding> bindings;
+    };
+
+    namespace bot_detail
+    {
+        // Args: purpose 为受信任的对象名称后缀。Returns: 按 Windows 用户 SID 隔离的名称。
+        // Raises: 无法获取当前进程的用户 SID。
+        inline std::wstring ObjectName(std::wstring_view purpose)
+        {
+            wil::unique_handle token;
+            THROW_IF_WIN32_BOOL_FALSE(OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, token.put()));
+            DWORD size{};
+            GetTokenInformation(token.get(), TokenUser, nullptr, 0, &size);
+            std::vector<BYTE> buffer(size);
+            THROW_IF_WIN32_BOOL_FALSE(GetTokenInformation(token.get(), TokenUser, buffer.data(), size, &size));
+            LPWSTR sid{};
+            THROW_IF_WIN32_BOOL_FALSE(ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer.data())->User.Sid, &sid));
+            const auto freeSid = wil::scope_exit([&] { LocalFree(sid); });
+            return std::wstring{ L"Global\\AgentDock.DefaultBot." } + sid + L"." + std::wstring{ purpose };
+        }
+
+        // Args: path 为配置文件路径。Returns: 验证后的配置。Raises: 读取失败或内容损坏。
+        inline BotState Read(const std::filesystem::path& path)
+        {
+            std::ifstream input{ path, std::ios::binary };
+            Json::CharReaderBuilder reader;
+            reader["failIfExtra"] = true;
+            reader["rejectDupKeys"] = true;
+            Json::Value root;
+            if (!input || !Json::parseFromStream(reader, input, &root, nullptr) ||
+                !root.isObject() || root["version"] != 1 || !root["agent"].isString() || !root["bindings"].isObject())
+                throw std::runtime_error{ "无法读取 Bot 配置。请检查 bot.json。" };
+
+            BotState state;
+            state.agent = winrt::to_hstring(root["agent"].asString());
+            for (auto it = root["bindings"].begin(); it != root["bindings"].end(); ++it)
+            {
+                const auto& binding = *it;
+                if (it.name().empty() || !binding.isObject() || !binding["nativeId"].isString() ||
+                    binding["nativeId"].asString().empty() || !binding["appliedThrough"].isUInt64())
+                    throw std::runtime_error{ "Bot 原生会话绑定损坏。请检查 bot.json。" };
+                state.bindings.emplace(std::wstring{ winrt::to_hstring(it.name()) },
+                                       BotBinding{ std::wstring{ winrt::to_hstring(binding["nativeId"].asString()) },
+                                                   binding["appliedThrough"].asUInt64() });
+            }
+            return state;
+        }
+
+        // Args: path 为配置路径，state 为待保存状态。Raises: 验证或文件写入失败。
+        inline void Write(const std::filesystem::path& path, const BotState& state)
+        {
+            Json::Value root{ Json::objectValue };
+            root["version"] = 1;
+            root["agent"] = winrt::to_string(state.agent);
+            auto& bindings = root["bindings"] = Json::Value{ Json::objectValue };
+            for (const auto& [agent, binding] : state.bindings)
+            {
+                if (agent.empty() || binding.nativeId.empty())
+                    throw std::invalid_argument{ "Bot binding requires agent and native ID" };
+                auto& value = bindings[winrt::to_string(agent)];
+                value["nativeId"] = winrt::to_string(binding.nativeId);
+                value["appliedThrough"] = Json::UInt64{ binding.appliedThrough };
+            }
+            std::filesystem::create_directories(path.parent_path());
+            GUID id{};
+            THROW_IF_FAILED(CoCreateGuid(&id));
+            wchar_t suffix[40]{};
+            StringFromGUID2(id, suffix, ARRAYSIZE(suffix));
+            auto temporary = path;
+            temporary += suffix;
+            temporary += L".tmp";
+            const auto cleanup = wil::scope_exit([&] {
+                std::error_code error;
+                std::filesystem::remove(temporary, error);
+            });
+            {
+                std::ofstream output{ temporary, std::ios::binary | std::ios::trunc };
+                output.exceptions(std::ios::badbit | std::ios::failbit);
+                output << Json::writeString(Json::StreamWriterBuilder{}, root);
+                output.close();
+            }
+            THROW_IF_WIN32_BOOL_FALSE(MoveFileExW(temporary.c_str(), path.c_str(),
+                                                  MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH));
+        }
+    }
+
+    // Returns: 默认 Bot 的独立目录。Raises: 无法定位用户目录。
+    inline std::filesystem::path DefaultBotDirectory()
+    {
+        PWSTR profile{};
+        THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile));
+        const auto freeProfile = wil::scope_exit([&] { CoTaskMemFree(profile); });
+        return std::filesystem::path{ profile } / L".agent-dock" / L"bots" / L"default";
+    }
+
+    // Args: directory 为 Bot 目录，edit 在锁内编辑最新状态并返回是否写入。
+    // Returns: 当前状态，缺失时初始化。Raises: 锁、验证或持久化失败。
+    template<typename Edit>
+    BotState UpdateBotState(const std::filesystem::path& directory, Edit&& edit)
+    {
+        const auto name = bot_detail::ObjectName(L"Config");
+        wil::unique_handle mutex{ CreateMutexW(nullptr, FALSE, name.c_str()) };
+        THROW_LAST_ERROR_IF_NULL(mutex.get());
+        const auto result = WaitForSingleObject(mutex.get(), 5000);
+        THROW_LAST_ERROR_IF(result == WAIT_FAILED);
+        if (result != WAIT_OBJECT_0 && result != WAIT_ABANDONED)
+            throw std::runtime_error{ "等待 Bot 配置锁超时。" };
+        const auto unlock = wil::scope_exit([&] { ReleaseMutex(mutex.get()); });
+        const auto path = directory / L"bot.json";
+        const auto exists = std::filesystem::exists(path);
+        auto state = exists ? bot_detail::Read(path) : BotState{};
+        if (edit(state) || !exists)
+            bot_detail::Write(path, state);
+        return state;
+    }
+
+    // Args: directory 为 Bot 目录。Returns: 当前配置。Raises: 配置损坏或无法初始化。
+    inline BotState LoadBotState(const std::filesystem::path& directory = DefaultBotDirectory())
+    {
+        return UpdateBotState(directory, [](const BotState&) { return false; });
+    }
+
+    // Returns: 窗口所有权句柄，已有窗口持有时为空。Raises: 无法登记系统对象。
+    // 宿主在终端实际关闭后释放句柄，进程退出时由系统回收。
+    inline wil::unique_handle TryClaimDefaultBotWindow()
+    {
+        const auto name = bot_detail::ObjectName(L"Window");
+        wil::unique_handle claim{ CreateEventW(nullptr, TRUE, FALSE, name.c_str()) };
+        const auto error = GetLastError();
+        THROW_HR_IF(HRESULT_FROM_WIN32(error), !claim.get());
+        if (error == ERROR_ALREADY_EXISTS)
+            return {};
+        return claim;
+    }
+}

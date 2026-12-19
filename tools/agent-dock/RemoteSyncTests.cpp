@@ -7,6 +7,8 @@
 #include <winrt/base.h>
 
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
+#include "../../src/cascadia/TerminalApp/DockBotState.h"
+#include "../../src/cascadia/TerminalApp/DockActiveSessions.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSync.h"
 
@@ -41,6 +43,56 @@ namespace
         std::ostringstream buffer;
         buffer << input.rdbuf();
         return buffer.str();
+    }
+
+    void TestDefaultBot(const std::filesystem::path& fixtureDir)
+    {
+        using namespace agent_dock;
+        const auto directory = fixtureDir / L"default-bot";
+        const auto path = directory / L"bot.json";
+        Require(LoadBotState(directory).agent.empty(), "initialize empty bot state");
+        UpdateBotState(directory, [](BotState& state) {
+            state.agent = L"codex";
+            state.bindings[L"codex"] = { L"native-1", 42 };
+            return true;
+        });
+        const auto secondWindow = LoadBotState(directory);
+        Require(secondWindow.agent == L"codex", "second window sees agent selection");
+        Require(secondWindow.bindings.at(L"codex").nativeId == L"native-1", "exact saved native ID");
+        Require(secondWindow.bindings.at(L"codex").appliedThrough == 42, "saved handoff progress");
+
+        {
+            std::ofstream broken{ path, std::ios::binary | std::ios::trunc };
+            broken << "{broken";
+        }
+        bool rejected{};
+        try
+        {
+            UpdateBotState(directory, [](BotState&) { return true; });
+        }
+        catch (const std::runtime_error&)
+        {
+            rejected = true;
+        }
+        Require(rejected && ReadAllText(path) == "{broken", "preserve corrupt configuration");
+
+        auto claim = TryClaimDefaultBotWindow();
+        Require(claim.get() && !TryClaimDefaultBotWindow().get(), "one bot owner per user");
+        claim.reset();
+        Require(TryClaimDefaultBotWindow().get() != nullptr, "next window can claim after closing");
+
+        WorkbenchSnapshot snapshot;
+        auto& workspace = snapshot.workspaces.emplace_back();
+        auto& agent = workspace.agents.emplace_back();
+        auto& ordinary = agent.sessions.emplace_back();
+        ordinary.status.phase = InstancePhase::Running;
+        ordinary.key.appSessionId = L"project";
+        auto& bot = agent.sessions.emplace_back();
+        bot.status.phase = InstancePhase::Running;
+        bot.key.appSessionId = L"bot";
+        bot.owner = DefaultBotOwner;
+        const auto running = CollectRunningSessions(snapshot);
+        Require(running.size() == 1 && running.front().appSessionId == L"project", "only projects enter the remote session list");
     }
 
     void TestSettingsRoundTripAndNoToken(const std::filesystem::path& fixtureDir)
@@ -415,6 +467,9 @@ int main(int argc, char** argv)
             : std::filesystem::temp_directory_path() / L"agent-dock-remote-sync-test";
         std::filesystem::create_directories(fixtureDir);
 
+        Require(agent_dock::BotOwns(L"bot:default"), "default bot");
+        Require(!agent_dock::BotOwns(L"local"), "keep normal project");
+        TestDefaultBot(fixtureDir);
         TestSettingsRoundTripAndNoToken(fixtureDir);
         TestLegacySettingsBackwardCompatible(fixtureDir);
         TestNormalizeAgentWsUrl();

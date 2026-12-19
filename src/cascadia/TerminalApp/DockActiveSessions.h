@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 #include "DockSessionContracts.h"
+#include "DockBotState.h"
 
 namespace agent_dock
 {
@@ -51,7 +52,7 @@ namespace agent_dock
         for (const auto& workspace : snapshot.workspaces)
             for (const auto& agent : workspace.agents)
                 for (const auto& session : agent.sessions)
-                    if (session.status.phase == InstancePhase::Running)
+                    if (session.status.phase == InstancePhase::Running && !BotOwns(session.owner))
                         active.push_back({ &session, &agent, &workspace });
         std::ranges::stable_sort(active, [](const ActiveRow& left, const ActiveRow& right) {
             if (left.workspace->name != right.workspace->name)

@@ -155,6 +155,8 @@ namespace agent_dock
         uint64_t openedOrder{};
         std::wstring openingOperationId;
         uint64_t pinOrder{}, activityTime{};
+        // 由宿主登记的终端归属，旧项目会话默认为空。
+        std::wstring owner;
     };
     struct AgentView
     {
