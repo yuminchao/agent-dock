@@ -87,11 +87,18 @@ namespace
         Require(rejected && ReadAllText(path) == "{broken", "preserve corrupt configuration");
 
         auto claim = TryClaimDefaultBotWindow();
+        Require(BotWindowOwned(), "settings detect running owner");
+        Require(WaitForSingleObject(claim.get(), 0) == WAIT_TIMEOUT, "settings do not signal focus");
         Require(claim.get() && !TryClaimDefaultBotWindow().get(), "one bot owner per user");
         Require(RequestBotFocus(), "notify current owner");
         Require(WaitForSingleObject(claim.get(), 0) == WAIT_OBJECT_0, "owner receives focus");
         Require(WaitForSingleObject(claim.get(), 0) == WAIT_TIMEOUT, "consume once");
         claim.reset();
+        Require(!BotWindowOwned(), "settings check does not claim owner");
+        Require(!secondWindow.CanReplace(L"codex", L""), "resume unless explicitly confirmed");
+        Require(!secondWindow.CanReplace(L"claude-code", L"native-1"), "different agent");
+        Require(!secondWindow.CanReplace(L"codex", L"old"), "stale failure");
+        Require(secondWindow.CanReplace(L"codex", L"native-1"), "confirmed failed binding");
         Require(!RequestBotFocus(), "no stale owner");
         Require(!secondWindow.AcceptsLaunch(L"claude-code"), "reject stale executable");
         Require(secondWindow.AcceptsLaunch(L"codex"), "allow matching executable");

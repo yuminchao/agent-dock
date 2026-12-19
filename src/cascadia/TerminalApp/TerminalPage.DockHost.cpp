@@ -11,6 +11,8 @@ namespace winrt::TerminalApp::implementation
         wil::unique_handle claim;
         Windows::System::DispatcherQueueTimer focus{nullptr};
         bool rebuilding{};
+        bool replacing{};
+        std::wstring resumeId;
         std::wstring sourceAgent;
         agent_dock::BotBinding replaced;
         std::optional<agent_dock::NativeTerminal> terminal;
@@ -37,10 +39,15 @@ namespace winrt::TerminalApp::implementation
     // 在后台准备独立启动计划，仅在原生来源完成身份校验后写入绑定。
     // Args: executable 为 CLI 路径，notify 在窗口线程提示异常。
     safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
-                                                   std::wstring targetAgent, std::wstring expectedAgent, bool rebuild)
+                                                   std::wstring targetAgent, std::wstring expectedAgent, bool rebuild, std::wstring failedNative)
     {
         using namespace agent_dock;
         const bool switching = !targetAgent.empty();
+        if (!failedNative.empty() && (!rebuild || targetAgent != _dockFailedAgent || failedNative != _dockFailedNative))
+        {
+            notify(L"请重新确认恢复失败的助手会话。");
+            co_return;
+        }
         if (_dockCandidate) { notify(L"正在交接，请先确认或取消。"); co_return; }
         if (rebuild && (_dockBot || !switching)) co_return;
         if (switching && !rebuild && (!_dockBot || !_dockBot->bound || !_dockBot->activity.Idle() || !_dockBot->control ||
@@ -126,7 +133,10 @@ namespace winrt::TerminalApp::implementation
             {
                 const auto it = state.bindings.find(agent);
                 if (it != state.bindings.end()) bot->replaced = it->second;
-                const auto previous = rebuild ? BotBinding{} : bot->replaced;
+                bot->replacing = !failedNative.empty();
+                if (bot->replacing && !state.CanReplace(agent, failedNative))
+                    throw winrt::hresult_error(E_FAIL, L"目标会话已变化，请重新确认。");
+                const auto previous = bot->replacing ? BotBinding{} : bot->replaced;
                 bot->after = previous.appliedThrough;
                 launch->botOpening = [owner = std::weak_ptr{bot}, agent, previous, weak, queue, notify](const std::string& native) {
                     const auto active = owner.lock();
@@ -221,10 +231,11 @@ namespace winrt::TerminalApp::implementation
             PrepareRequest request{{kind, executable}, operation, instance, workspace.path};
             request.privateResourceDirectory = launch->PrivateResourceDirectory();
             request.hostIntegration = launch->ScriptHostIntegration();
-            if (const auto found = state.bindings.find(agent); !rebuild && found != state.bindings.end())
+            if (const auto found = state.bindings.find(agent); !bot->replacing && found != state.bindings.end())
             {
                 request.mode = PrepareMode::Resume;
                 request.nativeId = found->second.nativeId;
+                bot->resumeId = found->second.nativeId;
             }
             PrepareReply prepared;
             bot->runtime->Prepare(request, {}, [&](PrepareReply reply) { prepared = std::move(reply); });
@@ -239,6 +250,15 @@ namespace winrt::TerminalApp::implementation
         co_await ui;
         const auto self = weak.get();
         if (!self || (switching ? self->_dockCandidate : self->_dockBot) != bot) co_return;
+        if (!bot->resumeId.empty() && !error.empty())
+        {
+            self->_dockFailedAgent = bot->context->client.id;
+            self->_dockFailedNative = bot->resumeId;
+        }
+        else if (bot->context && self->_dockFailedAgent == bot->context->client.id && error.empty())
+        {
+            self->_dockFailedNative.clear();
+        }
         if (error.empty())
         {
             try
@@ -366,7 +386,7 @@ namespace winrt::TerminalApp::implementation
                 state.pendingAgent.clear();
                 auto& binding = state.bindings[state.agent];
                 if (binding.appliedThrough != bot->replaced.appliedThrough || binding.nativeId != bot->replaced.nativeId ||
-                    (!bot->rebuilding && !binding.nativeId.empty() && to_string(binding.nativeId) != bot->native))
+                    (!bot->replacing && !binding.nativeId.empty() && to_string(binding.nativeId) != bot->native))
                     throw std::runtime_error{"Binding changed"};
                 binding.nativeId = to_hstring(bot->native);
                 binding.appliedThrough = bot->through;
@@ -402,6 +422,15 @@ namespace winrt::TerminalApp::implementation
     {
         try
         {
+            for (const auto& bot : {_dockBot, _dockCandidate})
+            {
+                if (bot && bot->control && bot->control.ContentId() == content && !bot->bound &&
+                    !bot->cancelled && !bot->resumeId.empty())
+                {
+                    _dockFailedAgent = bot->context->client.id;
+                    _dockFailedNative = bot->resumeId;
+                }
+            }
             if (_dockCandidate && _dockCandidate->control && _dockCandidate->control.ContentId() == content)
             {
                 _dockCandidate.reset();

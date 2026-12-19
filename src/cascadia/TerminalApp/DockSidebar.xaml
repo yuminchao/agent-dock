@@ -82,7 +82,10 @@
                                 <StackPanel Width="256" Spacing="10">
                                     <ComboBox x:Name="BotChoice" Header="我的助手 · Agent" HorizontalAlignment="Stretch" />
                                     <TextBlock x:Name="BotHint" TextWrapping="Wrap" />
-                                    <CheckBox x:Name="BotRebuild" Visibility="Collapsed" Content="确认重建所选 Agent 的原生会话" />
+                                    <CheckBox x:Name="BotRebuild" Visibility="Collapsed" Content="直接接续到所选 Agent" />
+                                    <CheckBox x:Name="BotReplace" Visibility="Collapsed">
+                                        <TextBlock x:Name="BotReplaceText" TextWrapping="Wrap" />
+                                    </CheckBox>
                                     <Button x:Name="BotApply" Content="保存" />
                                     <Button x:Name="BotCancel" Content="取消交接" Visibility="Collapsed" />
                                 </StackPanel>

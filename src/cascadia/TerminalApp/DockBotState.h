@@ -53,6 +53,13 @@ namespace agent_dock
         std::map<std::wstring, BotBinding> bindings;
         std::wstring pendingAgent;
 
+        // Args: target 为目标 Agent，failed 为已确认恢复失败的会话。Returns: 是否仍匹配。
+        bool CanReplace(const std::wstring& target, const std::wstring& failed) const
+        {
+            const auto it = bindings.find(target);
+            return !failed.empty() && it != bindings.end() && it->second.nativeId == failed;
+        }
+
         // Args: expected 为解析可执行路径时的 Agent。Returns: 获得所有权后是否仍然匹配。
         bool AcceptsLaunch(std::wstring_view expected) const noexcept
         {
@@ -205,6 +212,17 @@ namespace agent_dock
         if (error == ERROR_ALREADY_EXISTS)
             return {};
         return claim;
+    }
+
+    // Returns: 配置写入期间是否已有助手所有者。Raises: 无法读取事件状态。
+    inline bool BotWindowOwned()
+    {
+        const auto name = bot_detail::ObjectName(L"Window");
+        wil::unique_handle owner{ OpenEventW(SYNCHRONIZE, FALSE, name.c_str()) };
+        if (owner) return true;
+        const auto error = GetLastError();
+        THROW_HR_IF(HRESULT_FROM_WIN32(error), error != ERROR_FILE_NOT_FOUND);
+        return false;
     }
 
     // Returns: 是否已通知同一用户的助手窗口。Raises: 无法获取用户身份。
