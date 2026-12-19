@@ -35,7 +35,8 @@ function memoryContext(value) {
   if(!Array.isArray(value.problems)||value.problems.length>1000)return null;
   out.problems=value.problems.map(problem).filter(Boolean);
  }
- if(!value.personal_summary&&!value.project_summary&&!notes.length&&!out.contract?.instructions&&!out.problems?.length)return null;
+ if(value.bot_handoff?.receipt && Array.isArray(value.bot_handoff.messages))out.bot_handoff=value.bot_handoff;
+ if(!out.bot_handoff&&!value.personal_summary&&!value.project_summary&&!notes.length&&!out.contract?.instructions&&!out.problems?.length)return null;
  const text=JSON.stringify(out);
  return Buffer.byteLength(text,'utf8')<=LIMIT?text:null;
 }

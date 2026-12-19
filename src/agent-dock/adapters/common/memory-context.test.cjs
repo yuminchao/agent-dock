@@ -2,6 +2,11 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {memoryContext}=require('./memory-context.cjs');
 
+test('Bot 单次交接可以独立于空记忆摘要注入',()=>{
+ const value={personal_summary:'',project_summary:'',notes:[],bot_handoff:{receipt:'nonce',messages:[]}};
+ assert.deepEqual(JSON.parse(memoryContext(value)).bot_handoff,value.bot_handoff);
+});
+
 test('empty memory still injects configured instructions and repair problems',()=>{
  const value={personal_summary:'',project_summary:'',notes:[],contract:{version:'1',instructions:'用户编辑的记忆说明',limits:{line:150}},problems:[{scope:'project',name:'topic.md',code:'MissingDescription',version:4,issues:[{rule:'description',line:1,message:'缺少描述',suggestion:'补充 description',content:'PRIVATE'}],content:'PRIVATE'}]};
  const text=memoryContext(value);

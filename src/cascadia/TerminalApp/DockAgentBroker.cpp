@@ -69,7 +69,7 @@ namespace agent_dock
             const auto method = request["method"].asString();
             std::set<std::string> keys;
             if (method == "memory.opening" || method == "memory.list" || method == "memory.contract") {}
-            else if (method == "memory.receipt") return request["params"].size() == 1 && request["params"]["receipt"].isString();
+            else if (method == "memory.receipt" || method == "bot.receipt") return request["params"].size() == 1 && request["params"]["receipt"].isString();
             else if (method == "bot.history_read") keys = {"after", "limit"};
             else if (method == "memory.read" || method == "memory.read_raw") keys = {"scope", "name"};
             else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
@@ -120,6 +120,7 @@ namespace agent_dock
             return response;
         }
         std::map<std::string, ULONGLONG> writtenPrompts;
+        std::function<bool(const std::string&)> botReceiptHandler;
         std::function<bool(const std::string&)> receiptHandler;
         FrameBegin beginFrame;
         SnapshotCaptureHandler snapshotCapture;
@@ -197,9 +198,10 @@ namespace agent_dock
                     else if (envelope["request"]["method"] == "bot.history_read")
                         response = ReadBotHistory(envelope, static_cast<unsigned>(deadline - now));
                     else if (botHistory.history) response = Failure(envelope["id"], "Forbidden");
-                    else if (envelope["request"]["method"] == "memory.receipt")
+                    else if (envelope["request"]["method"] == "memory.receipt" || envelope["request"]["method"] == "bot.receipt")
                     {
-                        if (receiptHandler && receiptHandler(envelope["request"]["params"]["receipt"].asString()))
+                        const auto& handler = envelope["request"]["method"] == "bot.receipt" ? botReceiptHandler : receiptHandler;
+                        if (handler && handler(envelope["request"]["params"]["receipt"].asString()))
                         {
                             response["id"] = envelope["id"];
                             response["result"]["acknowledged"] = true;
@@ -321,6 +323,7 @@ namespace agent_dock
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
         state->botHistory = std::move(botHistory);
+        if (workspace == "bot:default") state->botReceiptHandler = botReceiptHandler;
         state->receiptHandler = receiptHandler;
         state->beginFrame = std::move(beginFrame);
         state->snapshotCapture = std::move(snapshotCapture);

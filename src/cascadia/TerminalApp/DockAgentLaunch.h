@@ -46,6 +46,8 @@ namespace agent_dock
         std::wstring nativeSessionId;
         // 本次可信 Probe 返回的运行客户端版本，不从旧来源文件推断。
         std::wstring clientVersion;
+        std::function<bool(const std::string&)> botReceipt;
+        std::function<Json::Value(const std::string&)> botOpening;
         LaunchSpec launch;
         std::wstring commandline;
         std::atomic<bool> ready{};
@@ -149,7 +151,25 @@ namespace agent_dock
                 if (auto self = weak.lock()) if (self->_memoryCapture) self->_memoryCapture(event);
             }, std::move(nativeSession), _preparedAtMs, std::function<Json::Value()>{}, std::move(sourceStatus), _cursorFile, std::move(history));
             _capture->UseOpening([weak = weak_from_this(), agent = winrt::to_string(client.id)](const std::string& native, const std::string& prompt) {
-                if (auto self = weak.lock()) if (self->_openingRead) return self->_openingRead(agent, native, prompt);
+                if (auto self = weak.lock())
+                {
+                    auto value = self->_openingRead ? self->_openingRead(agent, native, prompt) : Json::Value{};
+                    if (self->botOpening && prompt.empty())
+                    {
+                        auto batch = self->botOpening(native);
+                        if (batch.isObject())
+                        {
+                            if (!value.isObject())
+                            {
+                                value["personal_summary"] = "";
+                                value["project_summary"] = "";
+                                value["notes"] = Json::arrayValue;
+                            }
+                            value["bot_handoff"] = std::move(batch);
+                        }
+                    }
+                    return value;
+                }
                 return Json::Value{};
             });
             _capture->UseSourceMetadata(std::move(metadata));
@@ -243,6 +263,7 @@ namespace agent_dock
         {
             if (_closed) return;
             auto candidate = std::make_shared<DockAgentBroker>();
+            candidate->botReceiptHandler = botReceipt;
             candidate->receiptHandler = [weak = weak_from_this(), host](const std::string& receipt) {
                 std::shared_ptr<MemoryChannel> channel;
                 if (auto self = weak.lock())
