@@ -11,7 +11,6 @@ use windows_sys::Win32::{
     System::{IO::*, Pipes::*, Threading::*},
 };
 const MAX: usize = 1_048_576;
-const IO_TIMEOUT: Duration = Duration::from_secs(10);
 struct Handle(HANDLE);
 impl Drop for Handle {
     fn drop(&mut self) {
@@ -266,7 +265,7 @@ fn connect(path: &[u16], parent: &Handle, deadline: Instant) -> io::Result<Handl
 
 /// 验证服务 PID、同用户 SID 和稳定进程创建时间后交换一次 JSONL。
 /// Args: name: 公共管道名；pid: 预期宿主；bytes: 请求。Returns: 响应帧。Raises: 固定 I/O 错误。
-pub fn exchange(name: &str, host: &Host, bytes: &[u8]) -> io::Result<Vec<u8>> {
+pub fn exchange(name: &str, host: &Host, bytes: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
     // 仅剥离一次规范本机前缀，其余输入仍须满足原短名称白名单。
     let name = name.strip_prefix(r"\\.\pipe\").unwrap_or(name);
     if name.is_empty()
@@ -288,7 +287,7 @@ pub fn exchange(name: &str, host: &Host, bytes: &[u8]) -> io::Result<Vec<u8>> {
             return fail().inspect_err(host_error);
         }
         let creation = creation_time(parent).inspect_err(host_error)?;
-        let deadline = Instant::now() + IO_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let pipe = connect(&wide(&format!(r"\\.\pipe\{}", name)), parent, deadline)
             .inspect_err(|error| report("create_file", error))?;
         let mut actual = 0;
@@ -427,7 +426,10 @@ mod tests {
         for (late, busy) in [(true, false), (false, true)] {
             let (name, worker) = start_server(b"{}\n", Duration::ZERO, late, busy);
             let host = Host::open(std::process::id()).unwrap();
-            assert_eq!(exchange(&name, &host, b"{}\n").unwrap(), b"{}");
+            assert_eq!(
+                exchange(&name, &host, b"{}\n", Duration::from_secs(10)).unwrap(),
+                b"{}"
+            );
             worker.join().unwrap();
         }
     }
@@ -450,6 +452,33 @@ mod tests {
             t.join().unwrap();
         }
     }
+    #[test]
+    fn initializes_with_valid_contract_over_the_bound_pipe() {
+        let request = br#"{"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#;
+        for (reply, expected) in [
+            (
+                b"{\"id\":1,\"result\":{\"version\":\"20261125.1\",\"instructions\":\"  custom rules  \"}}\n"
+                    .as_slice(),
+                Some("  custom rules  "),
+            ),
+            (
+                b"{\"id\":1,\"result\":{\"instructions\":\"missing version\"}}\n".as_slice(),
+                None,
+            ),
+            (b"{\"id\":1,\"error\":{\"code\":\"Disabled\"}}\n".as_slice(), None),
+        ] {
+            let (name, server) = fixture(reply, Duration::ZERO);
+            let mut client = crate::client::Client::new(name, std::process::id());
+            let result = crate::Bridge::default()
+                .dispatch(request, &mut client)
+                .unwrap();
+            assert_eq!(result["id"], 7);
+            assert_eq!(result["result"]["protocolVersion"], "2024-11-05");
+            assert_eq!(result["result"]["instructions"].as_str(), expected);
+            server.join().unwrap();
+        }
+    }
+
     #[test]
     fn actual_canonical_local_pipe_path_reaches_server() {
         let (name, worker) = fixture(
@@ -484,10 +513,13 @@ mod tests {
             "fixture\0suffix",
             "fixture.md",
         ] {
-            assert!(exchange(name, &host, b"{}\n").is_err(), "{name:?}");
+            assert!(
+                exchange(name, &host, b"{}\n", Duration::from_secs(10)).is_err(),
+                "{name:?}"
+            );
         }
         for name in ["a".repeat(201), format!(r"\\.\pipe\{}", "a".repeat(201))] {
-            assert!(exchange(&name, &host, b"{}\n").is_err());
+            assert!(exchange(&name, &host, b"{}\n", Duration::from_secs(10)).is_err());
         }
     }
     #[test]
@@ -503,7 +535,7 @@ mod tests {
                 .unwrap(),
                 pid: std::process::id() + 1,
             };
-            assert!(exchange(&name, &host, b"{}\n").is_err());
+            assert!(exchange(&name, &host, b"{}\n", Duration::from_secs(10)).is_err());
         }
         t.join().unwrap();
     }

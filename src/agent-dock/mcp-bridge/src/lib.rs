@@ -96,6 +96,16 @@ pub fn parse(input: &[u8]) -> Result<Value, serde_json::Error> {
 }
 pub trait Backend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str>;
+
+    fn initialize_contract(&mut self) -> Option<Value> {
+        None
+    }
+}
+
+fn attach_rules(reply: &mut Value, text: Option<&str>) {
+    if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+        reply["instructions"] = Value::String(text.into());
+    }
 }
 #[derive(Default)]
 pub struct Bridge {
@@ -173,7 +183,7 @@ pub fn tools() -> Value {
         let description = match name {
             "memory_contract" => "Read the current memory specification version, budgets and maintenance instructions before editing. No independent model is required.",
             "memory_read_raw" => "Read a format-invalid memory file and its version for repair only; path, encoding and physical size restrictions still apply.",
-            _ => "Access memory in the host-bound session",
+            _ => "Access memory within the enabled, host-bound session",
         };
         json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":props,"required":keys,"additionalProperties":false}})
     }).collect::<Vec<_>>();
@@ -239,7 +249,27 @@ impl Bridge {
                     v @ ("2024-11-05" | "2025-03-26" | "2025-06-18") => v,
                     _ => "2025-06-18",
                 };
-                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"agent-dock-memory","version":"0.1.0"}})
+                let mut response = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"agent-dock-memory","version":"0.1.0"}}});
+                if let Some(contract) = backend.initialize_contract()
+                    && contract.get("error").is_none()
+                    && contract["result"]["version"]
+                        .as_str()
+                        .is_some_and(|version| !version.trim().is_empty())
+                {
+                    attach_rules(
+                        &mut response["result"],
+                        contract["result"]["instructions"].as_str(),
+                    );
+                    if response["result"].get("instructions").is_some()
+                        && encode(&response).is_err()
+                    {
+                        response["result"]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("instructions");
+                    }
+                }
+                return Some(response);
             }
             "ping" => json!({}),
             "tools/list" if self.ready => tools(),
@@ -329,5 +359,20 @@ pub fn run_with_observer(
                 observe(&request, &v);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod initialize_tests {
+    use super::*;
+
+    #[test]
+    fn enabled_only() {
+        let mut reply = json!({});
+        attach_rules(&mut reply, None);
+        attach_rules(&mut reply, Some(" \n"));
+        assert!(reply.get("instructions").is_none());
+        attach_rules(&mut reply, Some("custom rules"));
+        assert_eq!(reply["instructions"], "custom rules");
     }
 }

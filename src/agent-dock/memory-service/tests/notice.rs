@@ -218,3 +218,39 @@ fn delivered_batches_free_pending_slots_and_empty_turns_bypass_capacity() {
     }
     assert_eq!(prepare(&mut host, &channel, "empty")["mode"], "none");
 }
+
+#[test]
+fn changed_instructions_refresh_snapshot_with_unchanged_file_revisions() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "initial");
+    let original = prepare(&mut host, &channel, "start");
+    assert_eq!(
+        ack(&mut host, &channel, "start", &original)["result"]["acknowledged"],
+        true
+    );
+    agent_dock_memory::instructions::save(root.path(), "custom maintenance text").unwrap();
+
+    let updated = prepare(&mut host, &channel, "next");
+    assert_eq!(updated["mode"], "snapshot");
+    assert_eq!(updated["upper"], original["upper"]);
+    let contract = &updated["opening"]["contract"];
+    assert_eq!(contract["instructions"], "custom maintenance text");
+    assert_ne!(
+        contract["instructions_digest"],
+        original["opening"]["contract"]["instructions_digest"]
+    );
+    assert_eq!(updated, prepare(&mut host, &channel, "next"));
+    assert_eq!(
+        ack(&mut host, &channel, "next", &updated)["result"]["acknowledged"],
+        true
+    );
+    drop(host);
+
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "restarted");
+    assert_eq!(
+        prepare(&mut host, &channel, "after restart")["mode"],
+        "none"
+    );
+}

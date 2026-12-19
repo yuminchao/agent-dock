@@ -14,6 +14,8 @@ pub fn default_instructions() -> String {
 - `personal` 保存用户明确表达的跨项目稳定偏好。`project` 保存当前项目的长期规则、事实、决策和经验。作用域不明确时，优先留在当前项目，必要时确认。
 - 用户要求记住、纠正或忘记时，按其指定范围处理。一次性要求仅用于当前任务。跳过猜测、未定方案、临时进度、流水账、凭据及敏感数据。
 
+> 处理本轮请求时留意用户明确要求记住、纠正或忘记的事项。答复前检查是否出现新的长期约定、已确认决策或已验证经验。有依据且需要变更时，本轮先查再更新。没有新增内容时跳过写入。
+
 ## 文件与内容
 
 - 使用 UTF-8 Markdown。`MEMORY.md` 保存短摘要和高频规则，细节放入主题文件。
@@ -50,7 +52,8 @@ pub fn default_instructions() -> String {
 /// 生成可由适配器消费的规范快照。
 /// Args: instructions: 用户配置说明。Returns: 规范版本、预算与说明。Raises: 无。
 pub fn contract(instructions: String) -> Value {
-    json!({"version":VERSION,"instructions":instructions,"limits":{"personal_summary":400,"project_summary":1200,"summary_line":150,"topic":2000,"physical_bytes":1048576},"new_file_version":0,"max_repair_attempts":3,"scopes":["personal","project"],"frontmatter_fields":opening::FRONTMATTER_FIELDS,"topic_required_fields":["description"]})
+    let instructions_digest = codync_mem::files::hash(&instructions);
+    json!({"version":VERSION,"instructions":instructions,"instructions_digest":instructions_digest,"limits":{"personal_summary":400,"project_summary":1200,"summary_line":150,"topic":2000,"physical_bytes":1048576},"new_file_version":0,"max_repair_attempts":3,"scopes":["personal","project"],"frontmatter_fields":opening::FRONTMATTER_FIELDS,"topic_required_fields":["description"]})
 }
 /// 校验文件快照并提供可操作问题，不包含正文。
 /// Args: scope/name/content/version: 待校验快照。Returns: 首个确定性问题。Raises: 无。

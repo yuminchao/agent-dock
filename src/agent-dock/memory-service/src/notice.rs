@@ -54,6 +54,7 @@ struct Batch {
     expires: Instant,
     force_snapshot: bool,
     scopes: Vec<Window>,
+    instructions_digest: String,
     result: Value,
 }
 
@@ -91,6 +92,11 @@ pub(crate) fn install(db: &Connection) -> rusqlite::Result<()> {
              isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN(0,1)),
              ctime INTEGER NOT NULL, mtime INTEGER NOT NULL,
              PRIMARY KEY(session_key,scope)
+         );
+         CREATE TABLE IF NOT EXISTS dock_memory_instructions_cursor(
+             session_key TEXT PRIMARY KEY, digest TEXT NOT NULL,
+             isvalid INTEGER NOT NULL DEFAULT 1 CHECK(isvalid IN(0,1)),
+             ctime INTEGER NOT NULL, mtime INTEGER NOT NULL
          );
          CREATE TRIGGER IF NOT EXISTS dock_memory_history_floor BEFORE DELETE ON memory_file_versions
          WHEN OLD.rev > 0
@@ -241,11 +247,15 @@ impl Notices {
                 &json!({"personal":batch.upper[0],"project":batch.upper[1]}),
             ));
         }
+        let contract = crate::contract::contract(crate::instructions::load(root)?);
+        let instructions_digest = contract["instructions_digest"]
+            .as_str()
+            .expect("contract always includes the instructions digest");
         if let Some((id, batch)) = self.pending.iter().find(|(_, b)| {
             b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot
         }) {
             let db = store.notice_db();
-            let mut reusable = true;
+            let mut reusable = batch.instructions_digest == instructions_digest;
             for scope in &batch.scopes {
                 let current =
                     prepare(db, &key, &scope.scope, db_generation).map_err(unavailable)?;
@@ -271,8 +281,18 @@ impl Notices {
             .map(|scope| prepare(&tx, &key, scope, db_generation))
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(unavailable)?;
+        let previous_digest: Option<String> = tx
+            .query_row(
+                "SELECT digest FROM dock_memory_instructions_cursor WHERE session_key=?1 AND isvalid=1",
+                [&key],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(unavailable)?;
         tx.commit().map_err(unavailable)?;
-        let snapshot = force_snapshot || prepared.iter().any(|p| p.window.snapshot);
+        let snapshot = force_snapshot
+            || previous_digest.as_deref() != Some(instructions_digest)
+            || prepared.iter().any(|p| p.window.snapshot);
         let from = json!({"personal":prepared[0].window.from,"project":prepared[1].window.from});
         if !snapshot && prepared.iter().all(|p| p.changes.is_empty()) {
             return Ok(empty(
@@ -286,7 +306,6 @@ impl Notices {
         }
         let opening = if snapshot {
             let opening = store.opening_locked(context)?;
-            let contract = crate::contract::contract(crate::instructions::load(root)?);
             let notes: Vec<_> = opening
                 .notes
                 .into_iter()
@@ -333,6 +352,7 @@ impl Notices {
                 expires: time + LIFETIME,
                 force_snapshot,
                 scopes: prepared.into_iter().map(|p| p.window).collect(),
+                instructions_digest: instructions_digest.to_owned(),
                 result: result.clone(),
             },
         );
@@ -377,6 +397,16 @@ impl Notices {
                 rusqlite::Error::QueryReturnedNoRows => MemoryError::Forbidden,
                 _ => MemoryError::Unavailable,
             })?;
+        }
+        if batch.result["mode"] == "snapshot" {
+            tx.execute(
+                "INSERT INTO dock_memory_instructions_cursor(session_key,digest,ctime,mtime)
+                 VALUES (?1,?2,?3,?3)
+                 ON CONFLICT(session_key) DO UPDATE SET
+                 digest=excluded.digest,isvalid=1,mtime=excluded.mtime",
+                params![key, batch.instructions_digest, t],
+            )
+            .map_err(unavailable)?;
         }
         tx.commit().map_err(unavailable)?;
         let batch = self.pending.remove(id).expect("validated pending batch");

@@ -1,5 +1,6 @@
 use crate::{Backend, MAX, parse};
 use serde_json::{Value, json};
+use std::time::Duration;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod windows;
@@ -24,11 +25,15 @@ impl Client {
             next: 0,
         }
     }
-}
-impl Backend for Client {
+
     /// 调用已绑定会话管道，不重试任何请求。
     /// Args: method/params: 白名单内层调用。Returns: 相关响应。Raises: 固定不可用错误。
-    fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
+    fn exchange(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, &'static str> {
         self.next = self.next.checked_add(1).ok_or("Unavailable")?;
         let id = self.next;
         let request =
@@ -39,12 +44,16 @@ impl Backend for Client {
         }
         bytes.push(b'\n');
         #[cfg(windows)]
-        let response =
-            windows::exchange(&self.name, self.host.as_ref().ok_or("Unavailable")?, &bytes)
-                .map_err(|_| "Unavailable")?;
+        let response = windows::exchange(
+            &self.name,
+            self.host.as_ref().ok_or("Unavailable")?,
+            &bytes,
+            timeout,
+        )
+        .map_err(|_| "Unavailable")?;
         #[cfg(not(windows))]
         let response: Vec<u8> = {
-            let _ = (&self.name, self.pid, bytes);
+            let _ = (&self.name, self.pid, bytes, timeout);
             return Err("Unavailable");
         };
         let value = parse(&response).map_err(|_| "Unavailable")?;
@@ -52,5 +61,16 @@ impl Backend for Client {
             return Err("Unavailable");
         }
         Ok(value)
+    }
+}
+
+impl Backend for Client {
+    fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
+        self.exchange(method, params, Duration::from_secs(10))
+    }
+
+    fn initialize_contract(&mut self) -> Option<Value> {
+        self.exchange("memory.contract", json!({}), Duration::from_secs(1))
+            .ok()
     }
 }
