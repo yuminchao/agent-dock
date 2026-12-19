@@ -69,6 +69,7 @@ namespace agent_dock
             const auto method = request["method"].asString();
             std::set<std::string> keys;
             if (method == "memory.opening" || method == "memory.list" || method == "memory.contract") {}
+            else if (method == "memory.receipt") return request["params"].size() == 1 && request["params"]["receipt"].isString();
             else if (method == "memory.read" || method == "memory.read_raw") keys = {"scope", "name"};
             else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
             else if (method == "memory.write") keys = {"scope", "name", "expected", "content"};
@@ -87,6 +88,7 @@ namespace agent_dock
         std::wstring name;
         std::shared_ptr<DockMemoryHost> host;
         CaptureHandler capture;
+        std::function<bool(const std::string&)> receiptHandler;
         FrameBegin beginFrame;
         SnapshotCaptureHandler snapshotCapture;
         DWORD peerPid{};
@@ -152,6 +154,15 @@ namespace agent_dock
                     if (now >= deadline) return;
                     if (snapshotCapture) response = snapshotCapture(envelope, peerPid, originalTicket);
                     else if (capture) response = capture(envelope, peerPid);
+                    else if (envelope["request"]["method"] == "memory.receipt")
+                    {
+                        if (receiptHandler && receiptHandler(envelope["request"]["params"]["receipt"].asString()))
+                        {
+                            response["id"] = envelope["id"];
+                            response["result"]["acknowledged"] = true;
+                        }
+                        else response = Failure(envelope["id"], "Forbidden");
+                    }
                     else
                     {
                         auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
@@ -260,6 +271,7 @@ namespace agent_dock
         state->pipe.reset(CreateNamedPipeW(state->name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED | FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 65536, 65536, 0, &attributes));
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
+        state->receiptHandler = receiptHandler;
         state->beginFrame = std::move(beginFrame);
         state->snapshotCapture = std::move(snapshotCapture);
         if (!state->capture && !state->snapshotCapture)

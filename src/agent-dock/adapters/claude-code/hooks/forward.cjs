@@ -81,9 +81,9 @@ process.stdin.on('end', () => {
   };
   // 正文只由已绑定文件的原生 UUID 记录采集，钩子只提供生命周期和路径。
   if (typeof event.transcript_path === 'string' && event.transcript_path.length <= 32768) frame.event.transcript_path = event.transcript_path;
-  const deadline = Date.now() + (opening ? 6500 : 500);
+  const deadline = Date.now() + (opening ? 6500 : prompt ? 2000 : 500);
   let finished = false;
-  // 正式 SessionStart 只输出 Claude 协议上下文，不把记忆正文当调试日志。
+  // 开场和提交前仅输出 Claude 协议上下文。
   // Args: 无。 Returns: 无。 Raises: 传输错误在边界内处理。
   const connect = () => {
     if (finished || Date.now() >= deadline) return;
@@ -102,12 +102,12 @@ process.stdin.on('end', () => {
       const newline = response.indexOf(10);
       if (newline < 0) return;
       finished = true;
-      if (opening) {
+      if (opening || prompt) {
         try {
-          const value = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(response.subarray(0, newline))).opening;
-          const context=memoryContext(value);
-          if (context!==null) {
-            process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName:'SessionStart', additionalContext:context}}));
+          const reply = JSON.parse(new TextDecoder('utf-8', {fatal: true}).decode(response.subarray(0, newline)));
+          const context = opening ? memoryContext(reply.opening) : promptContext(reply.prompt_context);
+          if (context) {
+            process.stdout.write(JSON.stringify({hookSpecificOutput: {hookEventName:event.hook_event_name, additionalContext:context}}));
           }
         } catch {}
       }
@@ -116,3 +116,14 @@ process.stdin.on('end', () => {
   };
   connect();
 });
+
+/** 拼接模型可见的提示。Args: value 为宿主本轮结果。Returns: 上下文或空值。Raises: 无。 */
+function promptContext(value) {
+  if (typeof value?.reminder !== 'string') return null;
+  const data = typeof value.notice === 'string' ? value.notice : memoryContext(value);
+  if (!value.receipt) return value.reminder;
+  if (!data || typeof value.receipt !== 'string') return null;
+  return [value.reminder, data,
+    '仅确认已收到本轮记忆上下文，请调用 acknowledge_memory，参数为 ' + JSON.stringify({receipt:value.receipt})
+  ].join('\n');
+}

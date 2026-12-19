@@ -2,6 +2,9 @@ import net from 'node:net';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { mode } from './memory-mode.mjs';
+
+export const memoryMode = mode(true, true, false, false);
 import { memoryContext } from '../../adapters/common/memory-context.cjs';
 import { rejectDuplicateKeys } from '../common/strict-json.mjs';
 

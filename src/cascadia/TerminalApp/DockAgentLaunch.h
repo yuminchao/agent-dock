@@ -27,7 +27,7 @@ namespace agent_dock
         std::shared_ptr<DockMemoryHost> _organizerHost;
         std::shared_ptr<MemoryChannel> _organizerChannel;
         std::shared_ptr<MemoryChannel> _openingChannel;
-        std::function<Json::Value()> _openingRead;
+        std::function<Json::Value(const std::string&, const std::string&, bool)> _openingRead;
         std::mutex _gate;
         friend class ::DockAgentBrokerTests;
         friend class DockLegacyTestLaunch;
@@ -147,10 +147,11 @@ namespace agent_dock
             };
             _capture = std::make_shared<DockStructuredCapture>(std::move(binding), client.kind, workspace.path, [weak = weak_from_this()](const CapturedEvent& event) {
                 if (auto self = weak.lock()) if (self->_memoryCapture) self->_memoryCapture(event);
-            }, std::move(nativeSession), _preparedAtMs, [weak = weak_from_this()] {
-                if (auto self = weak.lock()) if (self->_openingRead) return self->_openingRead();
+            }, std::move(nativeSession), _preparedAtMs, std::function<Json::Value()>{}, std::move(sourceStatus), _cursorFile, std::move(history));
+            _capture->UseOpening([weak = weak_from_this(), agent = winrt::to_string(client.id)](const std::string& native, bool prompt) {
+                if (auto self = weak.lock()) if (self->_openingRead) return self->_openingRead(agent, native, prompt);
                 return Json::Value{};
-            }, std::move(sourceStatus), _cursorFile, std::move(history));
+            });
             _capture->UseSourceMetadata(std::move(metadata));
         }
         // 后台等待真实 ConPTY 根句柄；成功后保持端点到明确关闭或根退出。
@@ -242,6 +243,15 @@ namespace agent_dock
         {
             if (_closed) return;
             auto candidate = std::make_shared<DockAgentBroker>();
+            candidate->receiptHandler = [weak = weak_from_this(), host](const std::string& receipt) {
+                std::shared_ptr<MemoryChannel> channel;
+                if (auto self = weak.lock())
+                {
+                    std::lock_guard lock{self->_gate};
+                    if (!self->_closed) channel = self->_openingChannel;
+                }
+                return channel && host->Receipt(channel, receipt);
+            };
             const auto result = candidate->Start(host, workspace, root, _pipe, _cancellation);
             if (_afterStartForTest) _afterStartForTest();
             bool published{};
@@ -270,17 +280,14 @@ namespace agent_dock
                     if (!_closed) { _organizerHost = host; _openingChannel = opening.channel; openingPublished = true; }
                 }
                 if (!openingPublished && opening.channel) host->Release(opening.channel);
-                if (openingPublished) _openingRead = [this, host, workspace] {
-                    diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "opening_requested", winrt::to_hstring("workspace=" + workspace));
-                    Json::Value request;
-                    request["id"] = "source-opening"; request["method"] = "memory.opening"; request["params"] = Json::Value{Json::objectValue};
+                if (openingPublished) _openingRead = [this, host, workspace](const std::string& agent, const std::string& native, bool prompt) {
                     std::shared_ptr<MemoryChannel> currentChannel;
                     {
                         std::lock_guard lock{_gate};
                         if (_closed) return Json::Value{};
                         currentChannel = _openingChannel;
                     }
-                    auto result = host->Call(currentChannel, request, 1500);
+                    auto result = host->PrepareOpening(currentChannel, agent, native, prompt);
                     auto extractError = [](const auto& callResult) -> std::string {
                         if (callResult.response.isMember("error") && callResult.response["error"].isMember("code") &&
                             callResult.response["error"]["code"].isString())
@@ -309,10 +316,10 @@ namespace agent_dock
                             if (swapped)
                             {
                                 if (staleChannel) host->Release(staleChannel);
-                                result = host->Call(currentChannel, request, 1500);
+                                result = host->PrepareOpening(currentChannel, agent, native, prompt);
                                 rpcError = extractError(result);
                                 diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "opening_rebound",
-                                    winrt::to_hstring("workspace=" + workspace + " transport_ok=" + (result.ok() ? "1" : "0") + " rpc_error=" + rpcError));
+                                    winrt::to_hstring(std::string{"mode=opening transport_ok="} + (result.ok() ? "1" : "0") + " rpc_error=" + rpcError));
                             }
                             else
                             {
@@ -321,10 +328,11 @@ namespace agent_dock
                         }
                     }
                     auto opening = result.ok() && result.response.isMember("result") ? result.response["result"] : Json::Value{};
+                    if (prompt) return opening;
                     const auto available = opening.isObject() && opening["contract"]["version"].isString();
                     diagnostics::Log(available ? diagnostics::Level::Debug : diagnostics::Level::Warn, "memory-adapter",
                         available ? "opening_available" : "opening_unavailable",
-                        winrt::to_hstring("workspace=" + workspace +
+                        winrt::to_hstring(std::string{"mode=opening"} +
                             (available ? " contract=" + opening["contract"]["version"].asString() :
                                          " transport_ok=" + std::string{result.ok() ? "1" : "0"} +
                                          " rpc_error=" + rpcError +

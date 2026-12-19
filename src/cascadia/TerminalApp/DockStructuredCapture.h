@@ -21,6 +21,14 @@ namespace agent_dock
         std::function<void(const CapturedEvent&)> _memory;
         std::function<void(const std::string&)> _nativeSession;
         std::function<Json::Value()> _opening;
+        std::function<Json::Value(const std::string&, bool)> _prepareOpening;
+
+        // 按已验证身份取快照。Args: native 为原生会话。Returns: 模型上下文或空值。Raises: 回调错误。
+        Json::Value Opening(const std::string& native)
+        {
+            if (_prepareOpening) return _prepareOpening(native, false);
+            return _opening ? _opening() : Json::Value{};
+        }
         std::function<void(const std::string&)> _status;
         std::string _lastStatus;
         Json::Value _antigravityOpening;
@@ -54,6 +62,8 @@ namespace agent_dock
             return _transcript->Pump(std::filesystem::path{winrt::to_hstring(event["transcript_path"].asString()).c_str()},pid);
         }
     public:
+        // 启动前安装宿主快照回调。Args: prepare 为可信开场读取器。Returns: 无。Raises: 无。
+        void UseOpening(std::function<Json::Value(const std::string&, bool)> prepare) { _prepareOpening = std::move(prepare); }
         // 固定本应用会话身份；nativeSessionId 必须来自明确启动参数，不能由第一条 hook 任意绑定。
         // Args: binding: 固定身份；kind: 客户端；cwd: 项目；memory: 独立可信提炼回调。
         // Returns: 接收器。 Raises: 内存分配失败。
@@ -172,7 +182,7 @@ namespace agent_dock
                     if (_nativeSession) _nativeSession(native);
                     _sourceOpened = true;
                 }
-                const auto opening = _opening ? _opening() : Json::Value{};
+                const auto opening = Opening(native);
                 if (opening.isObject() && opening != _antigravityOpening)
                 {
                     response["opening"] = opening;
@@ -226,7 +236,7 @@ namespace agent_dock
                     Status("SourceBindingDeferred");
                 }
                 if (discovery) return response;
-                response["opening"]=_opening?_opening():Json::Value{};Status(response["opening"].isObject()?"OpeningAvailable":"OpeningDisabledOrUnavailable");return response;
+                response["opening"]=Opening(native);Status(response["opening"].isObject()?"OpeningAvailable":"OpeningDisabledOrUnavailable");return response;
             }
             if (claude && (event["session_id"] != _binding.nativeSessionId || !event["cwd"].isString() ||
                 std::filesystem::path{winrt::to_hstring(event["cwd"].asString()).c_str()}.lexically_normal() != std::filesystem::path{_cwd}.lexically_normal())) return fail("NativeBindingMismatch");
@@ -250,9 +260,15 @@ namespace agent_dock
                     _sourceOpened=true;
                     if(_nativeSession)_nativeSession(_binding.nativeSessionId);
                 }
-                if (!_opening) return fail("OpeningUnavailable");
-                response["opening"] = _opening();
+                if (!_opening && !_prepareOpening) return fail("OpeningUnavailable");
+                response["opening"] = Opening(_binding.nativeSessionId);
                 Status(sourceReady || !event.isMember("transcript_path") ? (response["opening"].isObject() ? "OpeningAvailable" : "OpeningDisabledOrUnavailable") : "TranscriptUnavailable");
+                return response;
+            }
+            if (claude && event["hook_event_name"] == "UserPromptSubmit" && _prepareOpening)
+            {
+                response["awaiting_transcript"] = true;
+                response["prompt_context"] = _prepareOpening(_binding.nativeSessionId, true);
                 return response;
             }
             if(claude && _transcript)
@@ -275,7 +291,7 @@ namespace agent_dock
                         std::filesystem::path{winrt::to_hstring(event["cwd"].asString()).c_str()}.lexically_normal()!=std::filesystem::path{_cwd}.lexically_normal()||
                         (!_binding.nativeSessionId.empty()&&session["id"]!=_binding.nativeSessionId))return fail("NativeBindingMismatch");
                     _binding.nativeSessionId=session["id"].asString();if(_nativeSession)_nativeSession(_binding.nativeSessionId);
-                    response["source_opened"]=true;response["opening"]=_opening?_opening():Json::Value{};_sourceOpened=true;Status("SourceBound");return response;
+                    response["source_opened"]=true;response["opening"]=Opening(_binding.nativeSessionId);_sourceOpened=true;Status("SourceBound");return response;
                 }
                 if(event["session"]["id"]!=_binding.nativeSessionId)return fail("NativeBindingMismatch");
                 if(event["native_event"]["type"]=="assistant/chunk"||event["native_event"]["type"]=="tool/call")
@@ -294,7 +310,7 @@ namespace agent_dock
                 if (_nativeSession) _nativeSession(_binding.nativeSessionId);
                 response["source_opened"] = true;
                 // 精确元数据只读开场不生成消息票；每轮查询反映当前 Memory 开关。
-                if(event["native_event"]["type"]=="session.bound"&&event["request"]=="opening")response["opening"]=_opening?_opening():Json::Value{};
+                if(event["native_event"]["type"]=="session.bound"&&event["request"]=="opening")response["opening"]=Opening(_binding.nativeSessionId);
                 _sourceOpened=true;Status("SourceBound");
                 return response;
             }

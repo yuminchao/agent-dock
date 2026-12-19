@@ -331,6 +331,19 @@ mod windows {
             content
         );
         assert!(rpc(&mut stream, &agent, "memory.opening", json!({}))["result"].is_object());
+        let prepare = json!({
+            "method":"memory.notice.prepare","channel":agent,"user":"local",
+            "agent":"codex","native_session":"session-a","turn":"opening-a","force_snapshot":true
+        });
+        let prepared = exchange(&mut stream, &prepare.to_string());
+        assert_eq!(prepared["result"]["mode"], "snapshot");
+        assert!(prepared["result"]["opening"]["contract"]["version"].is_string());
+        let forged = json!({
+            "batch_id":prepared["result"]["batch_id"], "upper":prepared["result"]["upper"],
+            "user":"local","agent":"codex","native_session":"session-a","turn":"opening-a"
+        });
+        assert!(rpc(&mut stream, &agent, "memory.notice.ack", forged)["error"].is_object());
+        assert_eq!(exchange(&mut stream, &prepare.to_string()), prepared);
         assert_ne!(
             rpc(
                 &mut stream,

@@ -32,6 +32,31 @@ test('official hook forwards bounded payload without CLI identities', async () =
     }});
   } finally { server.close(); }
 });
+test('only user prompts carry the pending notice and receipt', async () => {
+  const pipe = '\\\\.\\pipe\\agent-dock-prompt-' + process.pid;
+  const server = net.createServer(socket => socket.once('data', () => {
+    socket.end(JSON.stringify({prompt_context:{reminder:'check', notice:'<memory_update>synthetic</memory_update>',receipt:'abc'}})+'\n');
+  }));
+  await new Promise(resolve => server.listen(pipe, resolve));
+  try {
+    for (const hook_event_name of ['UserPromptSubmit','PostToolUse','Stop']) {
+      const child = spawn(process.execPath, [path.join(__dirname, 'forward.cjs')], {
+        env: { ...process.env, AGENT_DOCK_EVENT_PIPE: pipe }, stdio: ['pipe','pipe','pipe']
+      });
+      let output = '';
+      child.stdout.on('data', chunk => output += chunk);
+      const exited = new Promise(resolve => child.once('close', resolve));
+      child.stdin.end(JSON.stringify({...fixture,hook_event_name}));
+      assert.equal(await exited,0);
+      if (hook_event_name !== 'UserPromptSubmit') assert.equal(output,'');
+      else {
+        const {hookSpecificOutput:result} = JSON.parse(output);
+        assert.equal(result.hookEventName,hook_event_name);
+        assert.match(result.additionalContext,/memory_update.*acknowledge_memory.*abc/s);
+      }
+    }
+  } finally { server.close(); }
+});
 test('missing trusted receiver exits silently', async () => {
   const child = spawn(process.execPath, [path.join(__dirname, 'forward.cjs')], {
     env: { ...process.env, AGENT_DOCK_EVENT_PIPE: '' }, stdio: ['pipe', 'pipe', 'pipe']

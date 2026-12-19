@@ -79,6 +79,67 @@ namespace agent_dock
         if (!lock.owns_lock()) return MemoryFailure(HistoryHostError::Busy);
         return Dispatch(channel, {}, request, timeoutMs);
     }
+    // 每次启动或恢复重新获取快照，Hook 的返回值不能证明接收，故不确认批次。
+    // Args: channel 为当前用户专属记忆库的授权通道，agent/native 为已校验身份。
+    // Returns: 仅开场正文或错误。Raises: 分配失败。
+    HistoryHostResult DockMemoryHost::PrepareOpening(const std::shared_ptr<MemoryChannel>& channel, const std::string& agent, const std::string& native, bool prompt)
+    {
+        std::unique_lock lock{_requests, std::try_to_lock};
+        if (!lock.owns_lock()) return MemoryFailure(HistoryHostError::Busy);
+        if (!Valid(channel) || channel->_actor != MemoryActor::Agent || native.empty() || agent.empty()) return MemoryFailure();
+        GUID turn{};
+        if (FAILED(CoCreateGuid(&turn))) return MemoryFailure(HistoryHostError::Unavailable);
+        Json::Value request;
+        request["method"] = "memory.notice.prepare";
+        request["channel"] = channel->_wire;
+        request["user"] = "local";
+        request["agent"] = agent;
+        request["native_session"] = native;
+        request["turn"] = winrt::to_string(winrt::to_hstring(winrt::guid{turn}));
+        channel->_pendingNotice = Json::Value{};
+        request["force_snapshot"] = !prompt;
+        auto result = Sanitize(_transport.ExchangeValidated(request, 1500, [](const Json::Value& value) {
+            if (ManagementError(value)) return true;
+            const auto& data = value["result"];
+            return value.size() == 1 && data.isObject() && (data["mode"] == "none" ||
+                (data["batch_id"].isString() && data["upper"].isObject() &&
+                 ((data["mode"] == "snapshot" && data["opening"].isObject()) ||
+                  (data["mode"] == "delta" && data["notice"].isString()))));
+        }));
+        if (result.ok() && result.response.isMember("result"))
+        {
+            const auto& data = result.response["result"];
+            auto opening = data["opening"];
+            if (prompt)
+            {
+                opening["reminder"] = "答复前检查是否有长期约定、纠正或已验证经验。按当前记忆要求处理，有依据才更新。";
+                if (data["mode"] == "delta") opening["notice"] = data["notice"];
+                if (data["batch_id"].isString())
+                {
+                    opening["receipt"] = request["turn"];
+                    request.removeMember("force_snapshot");
+                    request["method"] = "memory.notice.ack";
+                    request["batch_id"] = data["batch_id"];
+                    request["upper"] = data["upper"];
+                    channel->_pendingNotice = std::move(request);
+                }
+            }
+            result.response["result"] = std::move(opening);
+        }
+        return result;
+    }
+    // 仅向原通道提交宿主保留的完整批次，过期及开关代数由记忆服务复核。
+    // Args: channel 为开场通道，receipt 为随机轮次。Returns: 是否确认。Raises: 分配失败。
+    bool DockMemoryHost::Receipt(const std::shared_ptr<MemoryChannel>& channel, const std::string& receipt)
+    {
+        std::unique_lock lock{_requests, std::try_to_lock};
+        if (!lock.owns_lock() || !Valid(channel) || receipt.empty() || channel->_pendingNotice["turn"] != receipt) return false;
+        auto request = std::exchange(channel->_pendingNotice, Json::Value{});
+        const auto result = _transport.ExchangeValidated(request, 1500, [](const Json::Value& value) {
+            return ManagementError(value) || (value.size() == 1 && value["result"]["acknowledged"] == true);
+        });
+        return result.ok() && result.response["result"]["acknowledged"] == true;
+    }
     MemoryCaptureResult DockMemoryHost::Capture(const std::shared_ptr<MemoryChannel>& channel)
     {
         std::unique_lock lock{_requests, std::try_to_lock};

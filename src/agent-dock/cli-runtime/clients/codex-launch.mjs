@@ -1,4 +1,7 @@
 import path from 'node:path';
+import { mode } from './memory-mode.mjs';
+
+export const memoryMode = mode(true, true, false, false);
 import { fileURLToPath } from 'node:url';
 import { stat, realpath } from 'node:fs/promises';
 import { createHash } from 'node:crypto';

@@ -43,6 +43,7 @@ namespace agent_dock
         // 取得公开本机端点，不能作为认证秘密；只可与 Start/Stop 顺序调用。
         // Args: 无。 Returns: 完整管道名。 Raises: 内存分配失败。
         std::wstring PipeName() const;
+        std::function<bool(const std::string&)> receiptHandler;
     private:
         friend class ::DockAgentBrokerTests;
         std::function<void()> _beforeWriteForTest;
