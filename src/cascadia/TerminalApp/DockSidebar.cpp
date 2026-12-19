@@ -313,22 +313,14 @@ namespace winrt::TerminalApp::implementation
         search.Loaded([syncSearchWidth](auto&&, auto&&) { syncSearchWidth(); });
         search.SizeChanged([syncSearchWidth](auto&&, auto&&) { syncSearchWidth(); });
         agent_dock::InitializeDockTreeContent(AgentTree());
-        // 保留宿主命名入口，隐藏按钮不参与布局。
-        NewTerminalButton().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
         try
         {
-            std::ifstream input{ SidebarWidthPath().parent_path() / L"sidebar-split.json" };
+            std::ifstream input{ SidebarWidthPath().parent_path() / L"sidebar-projects.json" };
             Json::Value value;
             Json::CharReaderBuilder reader;
-            if (input && Json::parseFromStream(reader, input, &value, nullptr) && value["ratio"].isNumeric())
-            {
-                const auto ratio = value["ratio"].asDouble();
-                if (std::isfinite(ratio) && ratio >= 0 && ratio <= 1)
-                {
-                    _preferredRatio = ratio;
-                    _ratioInitialized = true;
-                }
-            }
+            if (input && Json::parseFromStream(reader, input, &value, nullptr) && value.isObject())
+                for (const auto& key : value.getMemberNames())
+                    if (value[key].isBool()) ProjectExpansion.emplace(winrt::to_hstring(key).c_str(), value[key].asBool());
         }
         catch (...) { }
         try
@@ -394,30 +386,6 @@ namespace winrt::TerminalApp::implementation
             });
         }
         const auto weak = get_weak();
-        SplitArea().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });
-        AgentHeading().SizeChanged([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_LayoutSplit(); });
-        SidebarSplitThumb().DragStarted([weak](auto&&, auto&&) { if (const auto self = weak.get()) self->_BeginSplit(); });
-        SidebarSplitThumb().DragDelta([weak](auto&&, const Windows::UI::Xaml::Controls::Primitives::DragDeltaEventArgs& args) { if (const auto self = weak.get()) self->_DragSplit(args.VerticalChange()); });
-        SidebarSplitThumb().DragCompleted([weak](auto&&, const Windows::UI::Xaml::Controls::Primitives::DragCompletedEventArgs& args) { if (const auto self = weak.get()) self->_EndSplit(args.Canceled()); });
-        SidebarSplitThumb().KeyDown([weak](auto&&, const Windows::UI::Xaml::Input::KeyRoutedEventArgs& args) { if (const auto self = weak.get()) if (self->_KeySplit(args.Key())) args.Handled(true); });
-        SidebarSplitThumb().PointerEntered([weak](auto&&, auto&&) {
-            if (const auto self = weak.get())
-            {
-                if (const auto window = Windows::UI::Core::CoreWindow::GetForCurrentThread())
-                {
-                    self->_splitPreviousCursor = window.PointerCursor();
-                    window.PointerCursor(Windows::UI::Core::CoreCursor{ Windows::UI::Core::CoreCursorType::SizeNorthSouth, 0 });
-                }
-                else self->_splitPreviousNativeCursor = ::SetCursor(::LoadCursorW(nullptr, IDC_SIZENS));
-            }
-        });
-        SidebarSplitThumb().PointerExited([weak](auto&&, auto&&) {
-            if (const auto self = weak.get())
-            {
-                if (const auto window = Windows::UI::Core::CoreWindow::GetForCurrentThread()) window.PointerCursor(self->_splitPreviousCursor);
-                else ::SetCursor(self->_splitPreviousNativeCursor);
-            }
-        });
         try
         {
             std::ifstream input{ SidebarWidthPath() };
@@ -458,7 +426,6 @@ namespace winrt::TerminalApp::implementation
             {
                 self->_StopSettingsWatcher();
                 self->_hostSizeChangedRevoker.revoke();
-                self->_EndSplit(true);
             }
         });
         SidebarResizeThumb().PointerEntered([weak = get_weak()](auto&&, auto&&) {
@@ -516,62 +483,11 @@ namespace winrt::TerminalApp::implementation
         Width(std::clamp(_preferredWidth, 220.0, maximum));
     }
 
-    void DockSidebar::_LayoutSplit()
-    {
-        const auto margin = AgentHeading().Margin();
-        _splitAvailable = std::max(0.0, SplitArea().ActualHeight() - AgentHeading().ActualHeight() - margin.Top - margin.Bottom - 6.0);
-        if (!_ratioInitialized && _splitAvailable > 0)
-        {
-            _preferredRatio = std::clamp(180.0 / _splitAvailable, 0.0, 1.0);
-            _ratioInitialized = true;
-        }
-        const auto split = agent_dock::CalculateSidebarSplit(_splitAvailable, _preferredRatio);
-        ProjectRow().Height(Windows::UI::Xaml::GridLengthHelper::FromPixels(split.projectHeight));
-    }
-
-    void DockSidebar::_BeginSplit()
-    {
-        _dragStartRatio = _preferredRatio;
-        _splitDragging = true;
-    }
-
-    void DockSidebar::_DragSplit(const double delta)
-    {
-        if (!_splitDragging || _splitAvailable <= 0 || !std::isfinite(delta)) return;
-        const auto split = agent_dock::CalculateSidebarSplit(_splitAvailable, _preferredRatio);
-        _preferredRatio = std::clamp((split.projectHeight + delta) / _splitAvailable, 0.0, 1.0);
-        _LayoutSplit();
-    }
-
-    void DockSidebar::_EndSplit(const bool canceled)
-    {
-        if (!_splitDragging) return;
-        _splitDragging = false;
-        if (canceled) { _preferredRatio = _dragStartRatio; _LayoutSplit(); }
-        else _SaveSplit();
-    }
-
-    bool DockSidebar::_KeySplit(const Windows::System::VirtualKey key)
-    {
-        using Windows::System::VirtualKey;
-        if (key != VirtualKey::Up && key != VirtualKey::Down && key != VirtualKey::Home && key != VirtualKey::End) return false;
-        if (_splitAvailable <= 0) return true;
-        _BeginSplit();
-        if (key == VirtualKey::Home || key == VirtualKey::End)
-        {
-            _preferredRatio = key == VirtualKey::Home ? 0.0 : 1.0;
-            _LayoutSplit();
-        }
-        else _DragSplit(key == VirtualKey::Up ? -10.0 : 10.0);
-        _EndSplit(false);
-        return true;
-    }
-
-    void DockSidebar::_SaveSplit() noexcept
+    void DockSidebar::_SaveProjectExpansion(const std::wstring& workspaceId, bool expanded) noexcept
     {
         try
         {
-            const auto target = SidebarWidthPath().parent_path() / L"sidebar-split.json";
+            const auto target = SidebarWidthPath().parent_path() / L"sidebar-projects.json";
             std::filesystem::create_directories(target.parent_path());
             GUID id{};
             THROW_IF_FAILED(CoCreateGuid(&id));
@@ -579,7 +495,14 @@ namespace winrt::TerminalApp::implementation
             StringFromGUID2(id, suffix, ARRAYSIZE(suffix));
             auto temporary = target; temporary += suffix; temporary += L".tmp";
             const auto cleanup = wil::scope_exit([&] { std::error_code error; std::filesystem::remove(temporary, error); });
-            Json::Value value; value["ratio"] = _preferredRatio;
+            Json::Value value;
+            {
+                std::ifstream input{ target };
+                Json::CharReaderBuilder reader;
+                if (!input || !Json::parseFromStream(reader, input, &value, nullptr) || !value.isObject())
+                    value = Json::Value{ Json::objectValue };
+            }
+            value[winrt::to_string(workspaceId)] = expanded;
             Json::StreamWriterBuilder writer;
             {
                 std::ofstream output{ temporary, std::ios::binary | std::ios::trunc };

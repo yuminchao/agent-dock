@@ -55,6 +55,7 @@ void agent_dock::DockStore::Save() const
         }
         item["fileId"] = std::move(fileId);
         if (workspace.pinned) item["pinned"] = true;
+        if (workspace.pinned && workspace.pinOrder) item["pinOrder"] = Json::UInt64{workspace.pinOrder};
         snapshot["workspaces"].append(std::move(item));
     }
     for (const auto& client : _clients)
@@ -81,6 +82,7 @@ void agent_dock::DockStore::Save() const
         if (session.catalogHidden) item["catalogHidden"] = true;
         if (session.createdAt) item["createdAt"] = Json::UInt64{session.createdAt};
         if (session.updatedAt) item["updatedAt"] = Json::UInt64{session.updatedAt};
+        if (session.pinOrder) item["pinOrder"] = Json::UInt64{session.pinOrder};
         snapshot["sessions"].append(std::move(item));
     }
     Json::StreamWriterBuilder writer;
@@ -184,6 +186,7 @@ void agent_dock::DockStore::Load()
         Workspace workspace{ string(item, "id"), string(item, "name"), string(item, "path") };
         require(!item.isMember("pinned") || item["pinned"].isBool());
         workspace.pinned = item.get("pinned", false).asBool();
+        if (workspace.pinned && item["pinOrder"].isUInt64()) workspace.pinOrder = item["pinOrder"].asUInt64();
         unique(workspace.id);
         require(integer(item["volume"]) && item["volume"].isUInt64());
         const auto hex = string(item, "fileId");
@@ -219,6 +222,7 @@ void agent_dock::DockStore::Load()
         const auto updated = item.get("updatedAt", Json::UInt64{0});
         require(updated.isUInt64());
         session.updatedAt = updated.asUInt64();
+        if (item["pinOrder"].isUInt64()) session.pinOrder = item["pinOrder"].asUInt64();
         const auto hidden = item.get("catalogHidden", false);
         require(hidden.isBool() && (!hidden.asBool() || session.archived));
         session.catalogHidden = hidden.asBool();

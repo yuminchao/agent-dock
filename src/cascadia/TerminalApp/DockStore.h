@@ -65,6 +65,13 @@ namespace agent_dock
         void RenameSession(const std::wstring& id, const std::wstring& name);
         // 设置项目的固定状态。Args: id 为项目身份，pinned 为目标状态。Raises: 项目不存在。
         void SetWorkspacePinned(const std::wstring& id, bool pinned);
+        // 将项目移动到同组目标行前后，保留置顶项目原有的普通位置。
+        // Args: id 为源项目，anchor 为目标项目，after 表示插入其后，pinned 为拖动时所在组。
+        // Returns: 顺序是否变化。Raises: 项目不存在或所在组已改变。
+        bool MoveWorkspace(const std::wstring& id, const std::wstring& anchor, bool after, bool pinned);
+        // 设置项目内会话置顶顺序，重复置顶保持原位。
+        // Args: workspaceId、clientId、id 为登记身份，pinned 为目标状态。Returns: 无。Raises: 目标不存在或顺序溢出。
+        void SetSessionPinned(const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& id, bool pinned);
         // 记录原生目录提供的时间。Args: id 为会话身份，createdAt/updatedAt 为 UTC 毫秒，0 表示缺失。Raises: 会话不存在。
         void SetSessionTimes(const std::wstring& id, uint64_t createdAt, uint64_t updatedAt);
         // 将正式 source 身份一次绑定到固定应用会话；拒绝跨项目、客户端或重新绑定。

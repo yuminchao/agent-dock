@@ -4,6 +4,7 @@
 #include "TerminalPage.h"
 #include "DockSidebar.h"
 #include "DockTreeView.h"
+#include "DockProjectSessions.h"
 #include "DockAgentPolicy.h"
 #include "DockLabels.h"
 #include "TabHeaderControl.h"
@@ -521,6 +522,9 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_DockActivate(agent_dock::SessionKey key)
     {
         if (!_dockWorkbench) return;
+        _dockProjectExpansion[key.workspaceId] = true;
+        if (key.workspaceId != _dockActiveWorkspace)
+            _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), key.workspaceId);
         _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), key.workspaceId, key.agentId);
         for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
             for (const auto& agent : workspace.agents)
@@ -813,19 +817,39 @@ namespace winrt::TerminalApp::implementation
         });
         sidebar->NativeMenuButton().Drop({get_weak(),&TerminalPage::_NewTerminalByDrop});
         sidebar->WindowLayoutButton().Click([showNativePage](auto&&,auto&&) {showNativePage(2);});
-        sidebar->WorkspaceList().SelectionChanged([weak = get_weak()](auto&&, auto&&) {
+        const auto expandProjects = [weak = get_weak()](bool expanded) {
             if (const auto self = weak.get())
             {
-                self->_DockWorkspaceSelectionChanged();
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                for (const auto& workspace : self->_dockWorkbenchSnapshot.workspaces)
+                {
+                    self->_dockProjectExpansion[workspace.id] = expanded;
+                    nav->SetProjectExpanded(workspace.id, expanded);
+                }
+                self->_QueueDockRefresh();
+            }
+        };
+        sidebar->ExpandProjects().Click([expandProjects](auto&&, auto&&) { expandProjects(true); });
+        sidebar->CollapseProjects().Click([expandProjects](auto&&, auto&&) { expandProjects(false); });
+        sidebar->LocateSession().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                if (const auto selected = self->_dockWorkbenchSnapshot.selectedSession)
+                    self->_dockProjectExpansion[selected->workspaceId] = true;
+                self->_RefreshDock();
+                self->_DockRevealNavigationHeader(self->_GetFocusedTab());
             }
         });
         _DockDropTarget(sidebar->AgentTree());
+        _DockInitProjectDrag();
         sidebar->AgentTree().ItemInvoked([weak = get_weak()](auto&&, auto&& args) {
             if (const auto self = weak.get())
                 self->_DockSessionInvoked(args.InvokedItem().template try_as<Microsoft::UI::Xaml::Controls::TreeViewNode>());
         });
         agent_dock::ConfigureDockAgentKeyboard(sidebar->AgentTree(), [](const auto& node) {
             return node && agent_dock::IsDockFolderHeader(node.Content());
+        }, [weak = get_weak()](const auto& node) {
+            if (const auto self = weak.get()) self->_DockSessionInvoked(node);
         });
         // 键盘上下文菜单事件由树项接收，不能仅依赖标题子元素的指针事件。
         sidebar->AgentTree().ContextRequested([weak = get_weak()](auto&&, auto&& args) {
@@ -852,7 +876,7 @@ namespace winrt::TerminalApp::implementation
                     {
                         if (const auto anchor = node.Content().try_as<Windows::UI::Xaml::FrameworkElement>())
                         {
-                            self->_DockAgentMenu(self->_dockActiveWorkspace, clientId).ShowAt(anchor);
+                            self->_DockMetadataMenu(clientId, {}).ShowAt(anchor);
                             args.Handled(true);
                         }
                         return;
@@ -861,31 +885,11 @@ namespace winrt::TerminalApp::implementation
                 for (const auto& entry : self->_dockNativeNodes)
                     if (entry.first == node) target = entry.second;
                 uint32_t index{};
-                if (!target || !self->_tabs.IndexOf(target, index))
-                {
-                    for (const auto& entry : self->_dockSessionNodes)
-                        if (entry.first == node)
-                        {
-                            if (const auto anchor = node.Content().try_as<Windows::UI::Xaml::FrameworkElement>())
-                            {
-                                self->_DockMetadataMenu(self->_dockActiveWorkspace, entry.second).ShowAt(anchor);
-                                args.Handled(true);
-                            }
-                            break;
-                        }
-                    return;
-                }
+                if (!target || !self->_tabs.IndexOf(target, index)) return;
                 const auto anchor = node.Content().try_as<Windows::UI::Xaml::FrameworkElement>();
                 if (!anchor) return;
                 if (const auto impl = self->_GetTabImpl(target))
                     impl->NavigationHeader(anchor.as<winrt::TerminalApp::TabHeaderControl>());
-                for (const auto& entry : self->_dockSessionNodes)
-                    if (entry.first == node)
-                    {
-                        self->_DockMetadataMenu(self->_dockActiveWorkspace, entry.second).ShowAt(anchor);
-                        args.Handled(true);
-                        return;
-                    }
                 if (const auto menu = target.TabViewItem().ContextFlyout())
                 {
                     menu.ShowAt(anchor);
@@ -914,10 +918,11 @@ namespace winrt::TerminalApp::implementation
                     items.RemoveAt(0);
                 }
                 std::vector<agent_dock::Client> existingClients;
-                const bool hasWorkspace = !self->_dockActiveWorkspace.empty() && self->_DockSnapshot() != nullptr;
+                const auto workspaceId = self->_dockMenuWorkspace;
+                const bool hasWorkspace = !workspaceId.empty() && self->_DockSnapshot() != nullptr;
                 if (hasWorkspace)
                 {
-                    try { existingClients = self->_DockSnapshot()->Clients(self->_dockActiveWorkspace); }
+                    try { existingClients = self->_DockSnapshot()->Clients(workspaceId); }
                     catch (...) { existingClients.clear(); }
                 }
                 uint32_t insertIndex = 0;
@@ -934,12 +939,11 @@ namespace winrt::TerminalApp::implementation
                     item.Icon(agentIcon);
                     Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockQuickAddAgent_" } + option.id });
                     const auto kind = option.kind;
-                    const auto workspaceId = self->_dockActiveWorkspace;
                     item.Click([weak, kind, existingClientId, workspaceId](auto&&, auto&&) {
                         if (const auto page = weak.get())
                         {
                             if (!existingClientId.empty()) page->_DockNewAgentSession(existingClientId, {}, workspaceId);
-                            else page->_DockAddAgent(kind);
+                            else page->_DockAddAgent(kind, workspaceId);
                         }
                     });
                     items.InsertAt(insertIndex++, item);
@@ -952,7 +956,7 @@ namespace winrt::TerminalApp::implementation
             sidebar->AddTerminalMenuItem().Icon(agent_dock::CreateDockTerminalMenuIcon());
             sidebar->AddSshMenuItem().Icon(agent_dock::CreateDockSshMenuIcon());
             sidebar->AddTerminalMenuItem().Click([weak = get_weak()](auto&&, auto&&) {
-                if (const auto self = weak.get()) self->_DockNewTerminal();
+                if (const auto self = weak.get()) self->_DockNewTerminal(self->_dockMenuWorkspace);
             });
             _DockInitializeSsh();
             _DockInitializeRemoteSync();
@@ -964,7 +968,7 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...)
         {
-            sidebar->WorkspaceList().IsEnabled(false);
+            sidebar->AgentTree().IsEnabled(false);
             sidebar->StatusText().Text(L"项目登记加载失败；原文件已保留");
         }
     }
@@ -1046,6 +1050,8 @@ namespace winrt::TerminalApp::implementation
                 if (!exists) return;
             }
             sidebar->GlobalSearchBox().IsSuggestionListOpen(false);
+            _dockProjectExpansion[workspaceId] = true;
+            _QueueDockRefresh();
             if (sessionId.empty()) { _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), workspaceId); return; }
             for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
                 if (workspace.id == workspaceId)
@@ -1395,6 +1401,14 @@ namespace winrt::TerminalApp::implementation
             for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
                 if (workspace.id == workspaceId) for (const auto& agent : workspace.agents)
                     for (const auto& session : agent.sessions) if (session.key.appSessionId == sessionId) {
+                        MenuFlyoutItem pin;
+                        pin.Text(session.pinOrder ? L"取消置顶" : L"置顶会话");
+                        pin.Icon(agent_dock::CreateDockPinMenuIcon());
+                        const auto pinAction = session.pinOrder ? agent_dock::SessionAction::UnpinSession : agent_dock::SessionAction::PinSession;
+                        pin.Click([weak = get_weak(), key = session.key, pinAction](auto&&, auto&&) {
+                            if (const auto self = weak.get()) self->_DockSubmit({ pinAction, {{}, key, 0} });
+                        });
+                        menu.Items().Append(pin);
                         MenuFlyoutItem action;
                         const bool active = session.status.phase == agent_dock::InstancePhase::Running || session.status.phase == agent_dock::InstancePhase::Opening;
                         action.Text(active ? L"结束此会话…" : L"恢复原生会话");
@@ -1431,7 +1445,7 @@ namespace winrt::TerminalApp::implementation
         if (project != _dockWorkbenchSnapshot.workspaces.end())
         {
             MenuFlyoutItem pin;
-            pin.Text(project->pinned ? L"取消固定" : L"固定");
+            pin.Text(project->pinned ? L"取消置顶" : L"置顶项目");
             pin.Icon(agent_dock::CreateDockPinMenuIcon());
             const auto action = project->pinned ? agent_dock::SessionAction::UnpinWorkspace : agent_dock::SessionAction::PinWorkspace;
             pin.Click([weak = get_weak(), workspaceId, action](auto&&, auto&&) {
@@ -1439,6 +1453,29 @@ namespace winrt::TerminalApp::implementation
             });
             menu.Items().Append(pin);
         }
+        for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+            if (ws.id == workspaceId && !ws.agents.empty())
+            {
+                MenuFlyoutSubItem manage;
+                manage.Text(L"管理 Agent");
+                for (const auto& agent : ws.agents)
+                {
+                    MenuFlyoutSubItem sub;
+                    sub.Text(hstring{ agent.name });
+                    sub.Icon(agent_dock::CreateDockAgentMenuIcon(agent.kind));
+                    const auto agentMenu = _DockAgentMenu(workspaceId, agent.agentId);
+                    const auto actions = agentMenu.Items();
+                    while (actions.Size())
+                    {
+                        const auto item = actions.GetAt(0);
+                        actions.RemoveAt(0);
+                        sub.Items().Append(item);
+                    }
+                    manage.Items().Append(sub);
+                }
+                menu.Items().Append(manage);
+                break;
+            }
         for (const bool remove : {false, true}) {
             MenuFlyoutItem action; action.Text(remove ? L"移除项目登记…" : L"重命名…");
             action.Icon(SymbolIcon{ remove ? Symbol::Delete : Symbol::Rename });
@@ -1453,15 +1490,16 @@ namespace winrt::TerminalApp::implementation
 
     // 点击平铺菜单中的 Agent 直接添加：已有有效首次检测记录时跳过检测秒加，首次或失效时自动开交互终端检测。
     // Args: kind: 目标 Agent 类型。Returns: 异步完成。
-    safe_void_coroutine TerminalPage::_DockAddAgent(agent_dock::AgentKind kind)
+    safe_void_coroutine TerminalPage::_DockAddAgent(agent_dock::AgentKind kind, std::wstring workspaceId)
     {
         const auto lifetime = get_strong();
         const auto dispatcher = Dispatcher();
-        if (_dockProbeRunning || !_dockWorkbench || _dockActiveWorkspace.empty() || !agent_dock::IsDockAgentEnabled(kind))
+        if (workspaceId.empty()) workspaceId = _dockActiveWorkspace;
+        if (_dockProbeRunning || !_dockWorkbench || workspaceId.empty() || !agent_dock::IsDockAgentEnabled(kind))
         {
             co_return;
         }
-        const auto workspaceId = _dockActiveWorkspace;
+
         try
         {
             const auto snapshot = _DockSnapshot();
@@ -1490,7 +1528,13 @@ namespace winrt::TerminalApp::implementation
                 if (const auto latest = _DockSnapshot())
                 {
                     for (const auto& client : latest->Clients(workspaceId))
-                        if (client.kind == kind) return client.id;
+                        if (client.kind == kind)
+                        {
+                            for (const auto& session : latest->Sessions(workspaceId))
+                                if (session.clientId == client.id && session.nativeId.empty() && !session.archived)
+                                    return {};
+                            return client.id;
+                        }
                 }
                 return {};
             };
@@ -1665,7 +1709,7 @@ namespace winrt::TerminalApp::implementation
 
     // 按默认终端配置直接为当前项目调用原生终端创建流程，不弹出配置选择框。
     // Returns: 无；错误显示在侧栏状态栏。
-    void TerminalPage::_DockNewTerminal()
+    void TerminalPage::_DockNewTerminal(std::wstring workspaceId)
     {
         try
         {
@@ -1686,7 +1730,7 @@ namespace winrt::TerminalApp::implementation
                     break;
                 }
             }
-            const auto workspaceId = _dockActiveWorkspace;
+            if (workspaceId.empty()) workspaceId = _dockActiveWorkspace;
             std::wstring workspacePath;
             bool found = workspaceId.empty();
             if (const auto snapshot = _DockSnapshot())
@@ -2549,6 +2593,7 @@ namespace winrt::TerminalApp::implementation
     {
         if (!_dockWorkbench) co_return;
         const auto workspace = sourceWorkspaceId.empty() ? _dockActiveWorkspace : sourceWorkspaceId;
+        _dockProjectExpansion[workspace] = true;
         if (resumeSessionId.empty()) _DockSubmit({agent_dock::SessionAction::Create, {{}, {workspace, clientId, {}}, 0}});
         else _DockActivate({workspace, clientId, resumeSessionId});
         co_return;
@@ -2620,7 +2665,13 @@ namespace winrt::TerminalApp::implementation
             row.Children().Append(lines);
             if (pinned)
             {
-                agent_dock::AppendDockWorkspacePin(row);
+                ColumnDefinition pinColumn;
+                pinColumn.Width(GridLengthHelper::FromPixels(24));
+                row.ColumnDefinitions().Append(pinColumn);
+                const auto pin = agent_dock::CreateDockStandardSvgIcon(agent_dock::DockPinPath, L"DockWorkspacePin");
+                pin.HorizontalAlignment(HorizontalAlignment::Right);
+                Grid::SetColumn(pin, 1);
+                row.Children().Append(pin);
             }
             item.Content(row);
             const auto identity = box_value(hstring{ id });
@@ -2688,6 +2739,243 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void TerminalPage::_DockCancelProjectDrag()
+    {
+        if (!_dockProjectDrag) return;
+        const auto pointer = _dockProjectDrag->pointer;
+        _dockProjectDrag.reset();
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        sidebar->ProjectDropLine().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+        if (pointer) sidebar->AgentTree().ReleasePointerCapture(pointer);
+    }
+
+    std::optional<agent_dock::WorkspaceMove> TerminalPage::_DockProjectDropAt(Windows::Foundation::Point point)
+    {
+        using namespace Windows::UI::Xaml;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto tree = sidebar->AgentTree();
+        sidebar->ProjectDropLine().Visibility(Visibility::Collapsed);
+        if (!_dockProjectDrag || point.X < 0 || point.X >= tree.ActualWidth() || point.Y < 0 || point.Y >= tree.ActualHeight())
+            return std::nullopt;
+        auto& drag = *_dockProjectDrag;
+        const auto dx = point.X - drag.start.X;
+        const auto dy = point.Y - drag.start.Y;
+        if (!drag.moving && dx * dx + dy * dy < 12.f * 12.f) return std::nullopt;
+        drag.moving = true;
+        for (const auto& [node, id] : _dockAgentNodes)
+        {
+            const auto item = tree.ContainerFromNode(node).try_as<FrameworkElement>();
+            if (!item || !item.XamlRoot() || !item.ActualHeight()) continue;
+            const auto top = item.TransformToVisual(tree).TransformPoint({ 0, 0 }).Y;
+            const auto bottom = top + item.ActualHeight();
+            if (point.Y < top || point.Y >= bottom) continue;
+            const auto& projects = _dockWorkbenchSnapshot.workspaces;
+            const auto target = std::ranges::find(projects, id, &agent_dock::WorkspaceView::id);
+            if (target == projects.end() || id == drag.id || target->pinned != drag.pinned) return std::nullopt;
+            const bool after = point.Y >= (top + bottom) / 2;
+            sidebar->ProjectDropOffset().Y(std::clamp((after ? bottom : top) - 1., 0., (std::max)(0., tree.ActualHeight() - 2.)));
+            sidebar->ProjectDropLine().Visibility(Visibility::Visible);
+            return agent_dock::WorkspaceMove{ id, after, drag.pinned };
+        }
+        return std::nullopt;
+    }
+
+    void TerminalPage::_DockFinishProjectDrag(Windows::Foundation::Point point)
+    {
+        using namespace Windows::UI::Xaml;
+        if (!_dockProjectDrag) return;
+        const auto move = _DockProjectDropAt(point);
+        const auto drag = *_dockProjectDrag;
+        _DockCancelProjectDrag();
+        if (move)
+        {
+            agent_dock::SessionCommand command{ agent_dock::SessionAction::MoveWorkspace, { {}, { drag.id, {}, {} }, 0 } };
+            command.workspaceMove = move;
+            _DockSubmit(std::move(command));
+        }
+        else if (!drag.moving)
+        {
+            const auto tree = get_self<implementation::DockSidebar>(DockNavigation())->AgentTree();
+            for (const auto& [node, id] : _dockAgentNodes)
+                if (id == drag.id)
+                {
+                    const auto header = node.Content().try_as<FrameworkElement>();
+                    if (!header || !header.IsLoaded()) return;
+                    const auto local = tree.TransformToVisual(header).TransformPoint(point);
+                    if (local.X >= 0 && local.X < header.ActualWidth() && local.Y >= 0 && local.Y < header.ActualHeight())
+                        _DockSessionInvoked(node);
+                    return;
+                }
+        }
+    }
+
+    void TerminalPage::_DockInitProjectDrag()
+    {
+        using namespace Windows::UI::Xaml;
+        const auto tree = get_self<implementation::DockSidebar>(DockNavigation())->AgentTree();
+        tree.PointerMoved([weak = get_weak()](auto&& sender, const Input::PointerRoutedEventArgs& args) {
+            const auto self = weak.get();
+            if (!self || !self->_dockProjectDrag || self->_dockProjectDrag->pointer.PointerId() != args.Pointer().PointerId()) return;
+            const auto point = args.GetCurrentPoint(sender.template as<UIElement>());
+            if (!point.Properties().IsLeftButtonPressed()) self->_DockCancelProjectDrag();
+            else self->_DockProjectDropAt(point.Position());
+            args.Handled(true);
+        });
+        tree.PointerReleased([weak = get_weak()](auto&& sender, const Input::PointerRoutedEventArgs& args) {
+            const auto self = weak.get();
+            if (!self || !self->_dockProjectDrag || self->_dockProjectDrag->pointer.PointerId() != args.Pointer().PointerId()) return;
+            args.Handled(true);
+            self->_DockFinishProjectDrag(args.GetCurrentPoint(sender.template as<UIElement>()).Position());
+        });
+        const auto lost = [weak = get_weak()](auto&&, const Input::PointerRoutedEventArgs& args) {
+            if (const auto self = weak.get(); self && self->_dockProjectDrag &&
+                self->_dockProjectDrag->pointer.PointerId() == args.Pointer().PointerId())
+                self->_DockCancelProjectDrag();
+        };
+        tree.PointerCanceled(lost);
+        tree.PointerCaptureLost(lost);
+        PreviewKeyDown([weak = get_weak()](auto&&, const Input::KeyRoutedEventArgs& args) {
+            if (const auto self = weak.get(); self && self->_dockProjectDrag && args.Key() == Windows::System::VirtualKey::Escape)
+            {
+                self->_DockCancelProjectDrag();
+                args.Handled(true);
+            }
+        });
+    }
+
+    Microsoft::UI::Xaml::Controls::TreeViewNode TerminalPage::_DockProjectNode(const agent_dock::WorkspaceView& workspace, bool visible)
+    {
+        using namespace Windows::UI::Xaml;
+        using namespace Windows::UI::Xaml::Controls;
+        using Node = Microsoft::UI::Xaml::Controls::TreeViewNode;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto& id = workspace.id;
+        const auto prefix = L"project/" + id;
+        Node node;
+        auto header = agent_dock::CreateDockFolderHeader(hstring{ workspace.name }, agent_dock::DockHeaderIcon::Folder, workspace.pinned);
+        if (id == _dockActiveWorkspace)
+            header.Children().GetAt(1).as<TextBlock>().FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+        Automation::AutomationProperties::SetName(header, hstring{ workspace.name + (workspace.pinned ? L"，已置顶" : L"") });
+        ToolTipService::SetToolTip(header, box_value(hstring{ workspace.path }));
+        header.ContextFlyout(_DockMetadataMenu(id, {}));
+        header.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
+        header.PointerPressed([weak = get_weak(), id, pinned = workspace.pinned](auto&& sender, const Input::PointerRoutedEventArgs& args) {
+            const auto self = weak.get();
+            if (!self || self->_dockProjectDrag || args.Pointer().PointerDeviceType() != Windows::Devices::Input::PointerDeviceType::Mouse) return;
+            const auto row = sender.template as<Grid>();
+            auto source = args.OriginalSource().try_as<DependencyObject>();
+            while (source && source != row)
+            {
+                if (source.try_as<Controls::Primitives::ButtonBase>()) return;
+                source = Media::VisualTreeHelper::GetParent(source);
+            }
+            const auto tree = get_self<implementation::DockSidebar>(self->DockNavigation())->AgentTree();
+            const auto point = args.GetCurrentPoint(tree);
+            if (!point.Properties().IsLeftButtonPressed() || !tree.CapturePointer(args.Pointer())) return;
+            self->_dockProjectDrag = ProjectDrag{ args.Pointer(), point.Position(), id, pinned };
+            args.Handled(true);
+        });
+        ColumnDefinition action;
+        action.Width(GridLengthHelper::FromPixels(28));
+        header.ColumnDefinitions().Append(action);
+        Button create;
+        create.Style(sidebar->AddAgentButton().Style());
+        create.Content(box_value(L"新建会话"));
+        ToolTipService::SetToolTip(create, box_value(L"新建会话"));
+        Automation::AutomationProperties::SetName(create, hstring{ workspace.name + L"，新建会话" });
+        Automation::AutomationProperties::SetAutomationId(create, L"DockProjectNewSession");
+        Grid::SetColumn(create, 2);
+        create.Opacity(0);
+        create.IsHitTestVisible(false);
+        header.PointerEntered([create](auto&&, auto&&) { create.Opacity(1); create.IsHitTestVisible(true); });
+        header.PointerExited([create](auto&&, auto&&) {
+            if (create.FocusState() == FocusState::Unfocused) create.Opacity(0);
+            create.IsHitTestVisible(false);
+        });
+        create.GotFocus([](auto&& sender, auto&&) { sender.template as<Button>().Opacity(1); });
+        create.LostFocus([](auto&& sender, auto&&) {
+            const auto button = sender.template as<Button>();
+            if (!button.IsHitTestVisible()) button.Opacity(0);
+        });
+        create.Click([weak = get_weak(), id](auto&& sender, auto&&) {
+            if (const auto page = weak.get())
+            {
+                page->_dockMenuWorkspace = id;
+                get_self<implementation::DockSidebar>(page->DockNavigation())->AddSessionMenu().ShowAt(sender.template as<Button>());
+            }
+        });
+        header.Children().Append(create);
+        node.Content(header);
+        node.HasUnrealizedChildren(!visible);
+        node.IsExpanded(visible);
+        _dockSidebarPresenter.Stage(prefix, node);
+        _dockAgentNodes.emplace_back(node, id);
+        if (!visible) return node;
+
+        const auto limit = sidebar->SessionPreviewLimit();
+        const auto all = _dockExpandedSessionLists.contains(id);
+        const auto selected = _dockWorkbenchSnapshot.selectedSession;
+        const auto current = _dockPendingSession ? _dockPendingSession->context.target.appSessionId :
+                             selected ? selected->appSessionId : std::wstring{};
+        const auto list = agent_dock::ProjectSessions(workspace, limit, current);
+        for (const auto& row : list.rows)
+        {
+            const auto& session = *row.session;
+            if (!all && node.Children().Size() >= limit && !session.pinOrder && !row.Active() && session.key.appSessionId != current) continue;
+            Node child;
+            const auto label = _DockTabLabel(hstring{ session.name }, nullptr, L"", false).as<UserControl>();
+            const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(row.kind);
+            if (session.pinOrder) agent_dock::AppendDockPin(icon, false);
+            agent_dock::SetDockSessionHeader(label, session, {}, [weak = get_weak(), key = session.key] {
+                if (const auto page = weak.get())
+                    page->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
+            }, icon);
+            const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
+                                     (session.pinOrder ? L"，已置顶" : L"");
+            Automation::AutomationProperties::SetName(label, hstring{ description });
+            ToolTipService::SetToolTip(label, box_value(hstring{ description + L"\n" + workspace.path }));
+            label.ContextRequested([weak = get_weak(), key = session.key](auto&& sender, auto&& args) {
+                if (const auto page = weak.get())
+                {
+                    page->_DockMetadataMenu(key.workspaceId, key.appSessionId).ShowAt(sender.template as<FrameworkElement>());
+                    args.Handled(true);
+                }
+            });
+            child.Content(label);
+            node.Children().Append(child);
+            _dockSessionNodes.emplace_back(child, session.key.appSessionId);
+            _dockRecentSessionNodes.emplace_back(child, session.key);
+            _dockSidebarPresenter.Stage(prefix + L"/" + session.key.agentId + L"/" + session.key.appSessionId, child);
+        }
+        if (list.hidden)
+        {
+            Node more;
+            const auto button = agent_dock::CreateDockExpandSessionsButton(all);
+            button.Click([weak = get_weak(), id, all](auto&&, auto&&) {
+                if (const auto page = weak.get())
+                {
+                    if (all) page->_dockExpandedSessionLists.erase(id);
+                    else page->_dockExpandedSessionLists.insert(id);
+                    page->_QueueDockRefresh();
+                }
+            });
+            more.Content(button);
+            node.Children().Append(more);
+            _dockSidebarPresenter.Stage(prefix + L"/expand", more);
+        }
+        if (list.rows.empty())
+        {
+            Node empty;
+            TextBlock hint;
+            hint.Text(L"暂无会话");
+            hint.Opacity(0.65);
+            empty.Content(hint);
+            node.Children().Append(empty);
+            _dockSidebarPresenter.Stage(prefix + L"/empty", empty);
+        }
+        return node;
+    }
+
     // 刷新登记快照，使用递归保护避免程序选择再次触发刷新。
     void TerminalPage::_RefreshDock()
     {
@@ -2708,7 +2996,7 @@ namespace winrt::TerminalApp::implementation
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         const bool ready = _dockWorkbenchSnapshot.modelPhase == agent_dock::WorkbenchModelPhase::Ready;
         sidebar->AddWorkspaceButton().IsEnabled(ready);
-        sidebar->WorkspaceList().IsEnabled(ready);
+        sidebar->AgentTree().IsEnabled(ready);
         if (!ready) {
             sidebar->StatusText().Text(_dockWorkbenchSnapshot.modelError ? hstring{_dockWorkbenchSnapshot.modelError->message} : L"正在加载项目…");
             return;
@@ -2716,9 +3004,7 @@ namespace winrt::TerminalApp::implementation
         _dockSidebarPresenter.Begin();
         std::vector<agent_dock::DockSidebarPresenter::Node> roots;
         _dockActiveWorkspace = _dockWorkbenchSnapshot.selectedWorkspaceId;
-        const auto list = sidebar->WorkspaceList();
         _DockClearTitleSubscriptions();
-        list.Items().Clear();
 
         _dockSessionNodes.clear();
         _dockRecentSessionNodes.clear();
@@ -2731,295 +3017,22 @@ namespace winrt::TerminalApp::implementation
         }
         bool activeFound = false;
         sidebar->StatusText().Text(L"请选择或添加项目");
-        for (const auto& workspace : workspaces)
+        for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
         {
-            Windows::UI::Xaml::Controls::ListViewItem item;
-            item.Content(agent_dock::CreateDockFolderHeader(hstring{ workspace.name }, agent_dock::DockHeaderIcon::Folder, workspace.pinned));
-            item.Padding({0,2,8,2});
-            item.HorizontalContentAlignment(Windows::UI::Xaml::HorizontalAlignment::Stretch);
-            Windows::UI::Xaml::Automation::AutomationProperties::SetName(item, hstring{ workspace.pinned ? workspace.name + L"，已固定" : workspace.name });
-            item.Tag(box_value(hstring{ workspace.id }));
-            const auto menu = _DockMetadataMenu(workspace.id, {});
-            item.ContextFlyout(menu);
-            item.ContextRequested([menu](auto&& sender, auto&& args) {
-                menu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
-                args.Handled(true);
-            });
-            list.Items().Append(item);
-            if (workspace.id == _dockActiveWorkspace)
+            const bool active = workspace.id == _dockActiveWorkspace;
+            if (active)
             {
                 activeFound = true;
-                list.SelectedItem(item);
-                sidebar->StatusText().Text(workspace.path);
+                sidebar->StatusText().Text(hstring{ workspace.path });
                 sidebar->ExtensionProject = workspace.path;
             }
+            const auto saved = sidebar->ProjectExpansion.find(workspace.id);
+            const auto expanded = _dockProjectExpansion.try_emplace(workspace.id,
+                saved != sidebar->ProjectExpansion.end() ? saved->second : active).first->second;
+            roots.push_back(_DockProjectNode(workspace, expanded));
         }
-        sidebar->AddAgentButton().IsEnabled(true);
         if (!activeFound) sidebar->ExtensionProject.clear();
         sidebar->NewTerminalButton().IsEnabled(activeFound);
-        {
-            using namespace Microsoft::UI::Xaml::Controls;
-            using namespace Windows::UI::Xaml;
-            TreeViewNode recent;
-            recent.Content(agent_dock::CreateDockFolderHeader(L"最近活跃会话", agent_dock::DockHeaderIcon::Chat));
-            recent.IsExpanded(true);
-            _dockSidebarPresenter.Stage(L"window/recent-active", recent);
-            struct ActiveRow
-            {
-                const agent_dock::SessionView* session{};
-                const agent_dock::WorkspaceView* workspace{};
-                agent_dock::AgentKind agentKind{ agent_dock::AgentKind::Codex };
-            };
-            std::vector<ActiveRow> active;
-            for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
-                for (const auto& agent : workspace.agents)
-                    for (const auto& session : agent.sessions)
-                        if (session.status.phase == agent_dock::InstancePhase::Running ||
-                            session.status.phase == agent_dock::InstancePhase::Opening ||
-                            (_dockPendingSession && session.key.appSessionId == _dockPendingSession->context.target.appSessionId))
-                            active.push_back({ &session, &workspace, agent.kind });
-            std::ranges::stable_sort(active, [](const ActiveRow& left, const ActiveRow& right) {
-                if (left.workspace->name != right.workspace->name)
-                    return left.workspace->name < right.workspace->name;
-                if (left.workspace->id != right.workspace->id)
-                    return left.workspace->id < right.workspace->id;
-                const auto opening = [&](const auto* session) {
-                    return session->status.phase != agent_dock::InstancePhase::Running;
-                };
-                if (opening(left.session) != opening(right.session)) return opening(right.session);
-                return left.session->openedOrder < right.session->openedOrder;
-            });
-            for (const auto& row : active)
-            {
-                const auto* session = row.session;
-                const auto* workspace = row.workspace;
-                TreeViewNode child;
-                const auto title = hstring{ workspace->name + L" · " + session->name };
-                const auto label = _DockTabLabel(title, nullptr, L"", false).as<Windows::UI::Xaml::Controls::UserControl>();
-                auto display = *session;
-                display.name = title;
-                if (display.status.phase != agent_dock::InstancePhase::Running)
-                    display.status.phase = agent_dock::InstancePhase::Opening;
-                agent_dock::SetDockSessionHeader(label, display, {},
-                    [weak = get_weak(), key = session->key] {
-                        if (const auto self = weak.get())
-                            self->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
-                    },
-                    agent_dock::CreateDockRecentSessionAgentIcon(row.agentKind));
-                const auto menu = _DockMetadataMenu(workspace->id, session->key.appSessionId);
-                label.ContextFlyout(menu);
-                label.ContextRequested([menu](auto&& sender, auto&& args) {
-                    menu.ShowAt(sender.template as<FrameworkElement>());
-                    args.Handled(true);
-                });
-                child.Content(label);
-                recent.Children().Append(child);
-                _dockRecentSessionNodes.emplace_back(child, session->key);
-                _dockSidebarPresenter.Stage(L"window/recent-active/" + session->key.appSessionId, child);
-            }
-            roots.push_back(recent);
-        }
-        if (activeFound)
-        {
-            auto orderedSessions = snapshot->Sessions(_dockActiveWorkspace);
-            const auto sessionLabel = [&](const agent_dock::Session& session, const winrt::TerminalApp::Tab& live) {
-                auto label=_DockTabLabel(hstring{session.name},live,L"",false);
-                agent_dock::SessionView view;view.name=session.name;
-                for(const auto& project:_dockWorkbenchSnapshot.workspaces)
-                    for(const auto& agent:project.agents)
-                        for(const auto& item:agent.sessions)
-                            if(item.key.appSessionId==session.id) view=item;
-                agent_dock::SetDockSessionHeader(label.as<Windows::UI::Xaml::Controls::UserControl>(), view, _dockSidebarPresenter.IconHost,
-                    [weak = get_weak(), key = view.key] {
-                        if (const auto self = weak.get(); self && !key.appSessionId.empty())
-                            self->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
-                    });
-                return label;
-            };
-            for (const auto& client : snapshot->Clients(_dockActiveWorkspace))
-            {
-                if (!agent_dock::IsDockAgentEnabled(client.kind)) continue;
-                Microsoft::UI::Xaml::Controls::TreeViewNode node;
-                const auto header = agent_dock::CreateDockAgentHeader(client);
-                const auto agentMenu = _DockAgentMenu(_dockActiveWorkspace, client.id);
-                header.ContextFlyout(agentMenu);
-                header.ContextRequested([agentMenu](auto&& sender, auto&& args) {
-                    agentMenu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
-                    args.Handled(true);
-                });
-                // 仅允许同项目内的 Agent 分组同级拖拽排序，不改变 Agent 与会话层级。
-                // 使用 12 DIP 手动拖拽阈值替代常驻 CanDrag(true)，避免点击时轻微移动鼠标被系统误判为拖拽而吞掉折叠/展开点击。
-                struct AgentDragState
-                {
-                    bool pressed{ false };
-                    bool dragging{ false };
-                    uint32_t pointerId{ 0 };
-                    Windows::Foundation::Point pressPos{};
-                };
-                const auto dragState = std::make_shared<AgentDragState>();
-                header.CanDrag(false);
-                header.AllowDrop(true);
-                header.PointerPressed([dragState](const IInspectable& sender, const Windows::UI::Xaml::Input::PointerRoutedEventArgs& args) {
-                    const auto row = sender.try_as<Windows::UI::Xaml::UIElement>();
-                    if (!row) return;
-                    const auto point = args.GetCurrentPoint(row);
-                    if (!point.Properties().IsLeftButtonPressed()) return;
-                    dragState->pressed = true;
-                    dragState->dragging = false;
-                    dragState->pointerId = args.Pointer().PointerId();
-                    dragState->pressPos = point.Position();
-                });
-                header.PointerMoved([dragState](const IInspectable& sender, const Windows::UI::Xaml::Input::PointerRoutedEventArgs& args) {
-                    if (!dragState->pressed || dragState->dragging || args.Pointer().PointerId() != dragState->pointerId) return;
-                    const auto row = sender.try_as<Windows::UI::Xaml::UIElement>();
-                    if (!row) return;
-                    const auto point = args.GetCurrentPoint(row);
-                    if (!point.Properties().IsLeftButtonPressed())
-                    {
-                        dragState->pressed = false;
-                        return;
-                    }
-                    const auto dx = point.Position().X - dragState->pressPos.X;
-                    const auto dy = point.Position().Y - dragState->pressPos.Y;
-                    if (dx * dx + dy * dy >= 144.0f)
-                    {
-                        dragState->dragging = true;
-                        dragState->pressed = false;
-                        row.StartDragAsync(point);
-                    }
-                });
-                const auto clearDrag = [dragState](auto&&, auto&&) {
-                    dragState->pressed = false;
-                    dragState->dragging = false;
-                };
-                header.PointerReleased(clearDrag);
-                header.PointerCanceled(clearDrag);
-                header.PointerCaptureLost(clearDrag);
-                const auto dragPayload = _dockActiveWorkspace + L"\n" + client.id;
-                header.DragStarting([dragPayload](auto&&, const Windows::UI::Xaml::DragStartingEventArgs& args) {
-                    args.Data().Properties().Insert(L"agent-dock/agent-reorder", box_value(hstring{ dragPayload }));
-                    args.Data().RequestedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
-                });
-                const auto parseAgentDrag = [](const Windows::ApplicationModel::DataTransfer::DataPackageView& view) -> std::optional<std::pair<std::wstring, std::wstring>> {
-                    if (!view || !view.Properties().HasKey(L"agent-dock/agent-reorder")) return std::nullopt;
-                    const auto raw = std::wstring{ unbox_value_or<hstring>(view.Properties().Lookup(L"agent-dock/agent-reorder"), L"") };
-                    const auto sep = raw.find(L'\n');
-                    if (sep == std::wstring::npos || sep == 0 || sep + 1 >= raw.size()) return std::nullopt;
-                    return std::make_pair(raw.substr(0, sep), raw.substr(sep + 1));
-                };
-                header.DragOver([weak = get_weak(), targetWorkspace = _dockActiveWorkspace, targetClient = client.id, parseAgentDrag](const IInspectable& sender, const Windows::UI::Xaml::DragEventArgs& args) {
-                    const auto self = weak.get();
-                    const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>();
-                    if (!self || !row) return;
-                    const auto payload = parseAgentDrag(args.DataView());
-                    if (!payload || payload->first != targetWorkspace || payload->first != self->_dockActiveWorkspace || payload->second == targetClient)
-                    {
-                        row.BorderThickness({ 0, 0, 0, 0 });
-                        return;
-                    }
-                    const auto pos = args.GetPosition(row);
-                    const bool insertAfter = pos.Y >= row.ActualHeight() / 2.0;
-                    row.BorderBrush(Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"SystemControlHighlightAccentBrush")).try_as<Windows::UI::Xaml::Media::Brush>());
-                    row.BorderThickness(insertAfter ? Windows::UI::Xaml::Thickness{ 0, 0, 0, 2 } : Windows::UI::Xaml::Thickness{ 0, 2, 0, 0 });
-                    args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
-                    args.Handled(true);
-                });
-                header.DragLeave([](const IInspectable& sender, auto&&) {
-                    if (const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>())
-                        row.BorderThickness({ 0, 0, 0, 0 });
-                });
-                header.Drop([weak = get_weak(), targetWorkspace = _dockActiveWorkspace, targetClient = client.id, parseAgentDrag](const IInspectable& sender, const Windows::UI::Xaml::DragEventArgs& args) {
-                    const auto row = sender.try_as<Windows::UI::Xaml::Controls::Grid>();
-                    if (row) row.BorderThickness({ 0, 0, 0, 0 });
-                    const auto self = weak.get();
-                    if (!self || !row) return;
-                    const auto payload = parseAgentDrag(args.DataView());
-                    if (!payload || payload->first != targetWorkspace || payload->first != self->_dockActiveWorkspace || payload->second == targetClient)
-                        return;
-                    const auto ws = std::ranges::find(self->_dockWorkbenchSnapshot.workspaces, targetWorkspace, &agent_dock::WorkspaceView::id);
-                    if (ws == self->_dockWorkbenchSnapshot.workspaces.end()) return;
-                    std::vector<std::wstring> ordered;
-                    ordered.reserve(ws->agents.size());
-                    for (const auto& a : ws->agents) ordered.push_back(a.agentId);
-                    const auto srcIt = std::ranges::find(ordered, payload->second);
-                    const auto dstIt = std::ranges::find(ordered, targetClient);
-                    if (srcIt == ordered.end() || dstIt == ordered.end()) return;
-                    const bool insertAfter = args.GetPosition(row).Y >= row.ActualHeight() / 2.0;
-                    const auto moved = *srcIt;
-                    ordered.erase(srcIt);
-                    auto insertPos = std::ranges::find(ordered, targetClient);
-                    if (insertPos == ordered.end()) return;
-                    if (insertAfter) ++insertPos;
-                    ordered.insert(insertPos, moved);
-                    agent_dock::SessionCommand cmd{ agent_dock::SessionAction::ReorderClients, {{}, { targetWorkspace, {}, {} }, 0} };
-                    cmd.orderedClientIds = std::move(ordered);
-                    self->_DockSubmit(std::move(cmd));
-                    args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Move);
-                    args.Handled(true);
-                });
-                node.Content(header);
-                node.IsExpanded(true);
-                const auto agentKey = _dockActiveWorkspace + L"/agent/" + client.id;
-                _dockSidebarPresenter.Stage(agentKey, node);
-                _dockAgentNodes.emplace_back(node, client.id);
-                const uint32_t previewLimit = sidebar->SessionPreviewLimit();
-                uint32_t sessionIndex{};
-                const auto expanded = _dockExpandedSessionLists.contains(agentKey);
-                const auto selected = _dockPendingSession ? std::optional{_dockPendingSession->context.target} : _dockWorkbenchSnapshot.selectedSession;
-                const auto selectedIndex = [&] {
-                    if (expanded || !selected || selected->agentId != client.id) return uint32_t{};
-                    uint32_t index{};
-                    for (const auto& session : orderedSessions)
-                    {
-                        if (session.archived || session.clientId != client.id) continue;
-                        ++index;
-                        if (session.id == selected->appSessionId) return index;
-                    }
-                    return uint32_t{};
-                }();
-                const auto leadingCount = selectedIndex > previewLimit ? previewLimit - 1 : previewLimit;
-                for (const auto& session : orderedSessions)
-                {
-                    if (session.archived || session.clientId != client.id) continue;
-                    ++sessionIndex;
-                    if (!expanded && sessionIndex > leadingCount && sessionIndex != selectedIndex)
-                        continue;
-                    Microsoft::UI::Xaml::Controls::TreeViewNode child;
-                    winrt::TerminalApp::Tab live{nullptr};
-                    child.Content(sessionLabel(session,live));
-                    if (!live)
-                    {
-                        const auto label = child.Content().as<Windows::UI::Xaml::FrameworkElement>();
-                        const auto menu = _DockMetadataMenu(_dockActiveWorkspace, session.id);
-                        label.ContextFlyout(menu);
-                        label.ContextRequested([menu](auto&& sender, auto&& args) {
-                            menu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
-                            args.Handled(true);
-                        });
-                    }
-                    node.Children().Append(child);
-                    _dockSessionNodes.emplace_back(child, session.id);
-                    _dockSidebarPresenter.Stage(agentKey + L"/session/" + session.id, child);
-                }
-                if (sessionIndex > previewLimit)
-                {
-                    Microsoft::UI::Xaml::Controls::TreeViewNode more;
-                    const auto button = agent_dock::CreateDockExpandSessionsButton(expanded);
-                    button.Click([weak = get_weak(), agentKey, expanded](auto&&, auto&&) {
-                        if (const auto page = weak.get())
-                        {
-                            if (expanded) page->_dockExpandedSessionLists.erase(agentKey);
-                            else page->_dockExpandedSessionLists.insert(agentKey);
-                            page->_QueueDockRefresh();
-                        }
-                    });
-                    more.Content(button);
-                    node.Children().Append(more);
-                    _dockSidebarPresenter.Stage(agentKey + L"/expand", more);
-                }
-                roots.push_back(node);
-            }
-        }
         Microsoft::UI::Xaml::Controls::TreeViewNode others;
         others.Content(agent_dock::CreateDockFolderHeader(L"终端", agent_dock::DockHeaderIcon::Terminal));
         others.IsExpanded(true);
@@ -3121,7 +3134,7 @@ namespace winrt::TerminalApp::implementation
             if (control && _dockHostInstances.contains(control.ContentId()))
             {
                 const auto& actual = _dockHostInstances.at(control.ContentId());
-                // 运行中的活跃会话统一优先高亮在顶部「最近活跃会话」列表，避免与下方 Agent 列表反复跳动。
+                // 仅在已展开的项目中定位当前终端。
                 for (const auto& [node, key] : _dockRecentSessionNodes)
                     if (key.appSessionId == actual.id) { selected = node; break; }
                 if (!selected && _dockWorkbenchSnapshot.selectedSession)
@@ -3478,13 +3491,6 @@ namespace winrt::TerminalApp::implementation
                             const auto anchor = sender.template as<Windows::UI::Xaml::FrameworkElement>();
                             if (const auto impl = self->_GetTabImpl(live))
                                 impl->NavigationHeader(anchor.as<winrt::TerminalApp::TabHeaderControl>());
-                            for (const auto& entry : self->_dockSessionNodes)
-                                if (entry.first.Content() == anchor)
-                                {
-                                    self->_DockMetadataMenu(self->_dockActiveWorkspace, entry.second).ShowAt(anchor);
-                                    args.Handled(true);
-                                    return;
-                                }
                             if (const auto menu = live.TabViewItem().ContextFlyout())
                             {
                                 menu.ShowAt(sender.template as<Windows::UI::Xaml::FrameworkElement>());
@@ -3639,15 +3645,18 @@ namespace winrt::TerminalApp::implementation
         if (_dockRefreshing) return;
         if (node && agent_dock::IsDockFolderHeader(node.Content()))
         {
-            if (_dockWorkbench)
-            {
-                for (const auto& [agentNode, agentId] : _dockAgentNodes)
-                    if (agentNode == node)
-                    {
-                        _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), _dockActiveWorkspace, agentId);
-                        break;
-                    }
-            }
+            for (const auto& [projectNode, id] : _dockAgentNodes)
+                if (projectNode == node)
+                {
+                    const bool expanded = !node.IsExpanded();
+                    node.IsExpanded(expanded);
+                    _dockProjectExpansion[id] = expanded;
+                    get_self<implementation::DockSidebar>(DockNavigation())->SetProjectExpanded(id, expanded);
+                    if (_dockWorkbench && id != _dockActiveWorkspace)
+                        _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), id);
+                    _QueueDockRefresh();
+                    return;
+                }
             agent_dock::DockSidebarPresenter::ToggleAgent(node);
             return;
         }
@@ -3657,27 +3666,9 @@ namespace winrt::TerminalApp::implementation
             if (recent == node)
             {
                 if (_dockPendingSession && _dockPendingSession->context.target.appSessionId == key.appSessionId) return;
-                _DockDismissSessionOpening();
-                _DockSubmit({agent_dock::SessionAction::FocusRunning, {{}, key, 0}});
+                _DockActivate(key);
                 return;
             }
-        for (const auto& [sessionNode, id] : _dockSessionNodes)
-            if (sessionNode == node)
-                for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
-                    for (const auto& agent : workspace.agents)
-                        for (const auto& session : agent.sessions)
-                            if (session.key.appSessionId == id) { _DockActivate(session.key); return; }
-    }
-
-    // 读取用户选择并刷新工作区对应内容。
-    void TerminalPage::_DockWorkspaceSelectionChanged()
-    {
-        if (_dockRefreshing || !_dockWorkbench) return;
-        const auto item = get_self<implementation::DockSidebar>(DockNavigation())->WorkspaceList().SelectedItem().try_as<Windows::UI::Xaml::Controls::ListViewItem>();
-        if (!item) return;
-        _DockDismissSessionOpening();
-        const std::wstring workspace{unbox_value<hstring>(item.Tag())};
-        _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), workspace);
     }
 }
 

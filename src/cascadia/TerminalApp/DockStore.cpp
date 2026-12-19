@@ -50,7 +50,15 @@ Workspace DockStore::AddWorkspace(const std::wstring& path, const std::wstring& 
     _identities.push_back(identity);
     return workspace;
 }
-std::vector<Workspace> DockStore::Workspaces() const { return _workspaces; }
+std::vector<Workspace> DockStore::Workspaces() const
+{
+    auto result = _workspaces;
+    std::stable_sort(result.begin(), result.end(), [](const Workspace& left, const Workspace& right) {
+        if (left.pinned != right.pinned) return left.pinned;
+        return left.pinOrder > right.pinOrder;
+    });
+    return result;
+}
 // 校验会话归属、状态及唯一身份，必要时生成会话 ID。
 // Args: session: 待登记会话。
 // Returns: 已登记会话快照。
@@ -100,7 +108,61 @@ void DockStore::SetWorkspacePinned(const std::wstring& id, bool pinned)
 {
     const auto workspace = std::find_if(_workspaces.begin(), _workspaces.end(), [&](const auto& item) { return item.id == id; });
     if (workspace == _workspaces.end()) throw std::invalid_argument("Unknown workspace");
+    if (workspace->pinned == pinned) return;
+    const auto newest = std::ranges::max_element(_workspaces, {}, &Workspace::pinOrder)->pinOrder;
+    if (pinned && newest == UINT64_MAX) throw std::overflow_error("Workspace pin order");
+    workspace->pinOrder = pinned ? newest + 1 : 0;
     workspace->pinned = pinned;
+}
+
+bool DockStore::MoveWorkspace(const std::wstring& id, const std::wstring& anchor, bool after, bool pinned)
+{
+    std::vector<size_t> slots;
+    for (size_t i = 0; i < _workspaces.size(); ++i)
+        if (_workspaces[i].pinned == pinned) slots.push_back(i);
+    if (pinned)
+        std::stable_sort(slots.begin(), slots.end(), [&](size_t a, size_t b) {
+            return _workspaces[a].pinOrder > _workspaces[b].pinOrder;
+        });
+    const auto identity = [&](size_t slot) -> const std::wstring& { return _workspaces[slot].id; };
+    const auto source = std::ranges::find(slots, id, identity);
+    const auto target = std::ranges::find(slots, anchor, identity);
+    if (source == slots.end() || target == slots.end()) throw std::invalid_argument("Workspace group changed");
+    if (source == target) return false;
+    const auto destination = target + (after ? 1 : 0) - (source < target ? 1 : 0);
+    if (source == destination) return false;
+    // 置顶组仅调整显示次序，普通组连同对应的目录身份在原槽位间交换。
+    for (auto it = source; it != destination;)
+    {
+        const auto next = it + (it < destination ? 1 : -1);
+        if (pinned) std::iter_swap(it, next);
+        else
+        {
+            std::swap(_workspaces[*it], _workspaces[*next]);
+            std::swap(_identities[*it], _identities[*next]);
+        }
+        it = next;
+    }
+    if (pinned)
+        for (size_t i = 0; i < slots.size(); ++i) _workspaces[slots[i]].pinOrder = slots.size() - i;
+    return true;
+}
+void DockStore::SetSessionPinned(const std::wstring& workspaceId, const std::wstring& clientId, const std::wstring& id, bool pinned)
+{
+    const auto target = std::ranges::find(_sessions, id, &Session::id);
+    if (target == _sessions.end() || target->workspaceId != workspaceId || target->clientId != clientId || target->archived)
+        throw std::invalid_argument("Unknown session");
+    if (!pinned)
+    {
+        target->pinOrder = 0;
+        return;
+    }
+    if (target->pinOrder) return;
+    uint64_t newest{};
+    for (const auto& item : _sessions)
+        if (item.workspaceId == workspaceId) newest = (std::max)(newest, item.pinOrder);
+    if (newest == UINT64_MAX) throw std::overflow_error("Session pin order");
+    target->pinOrder = newest + 1;
 }
 void DockStore::SetSessionTimes(const std::wstring& id, uint64_t createdAt, uint64_t updatedAt)
 {
@@ -140,6 +202,7 @@ std::vector<std::wstring> DockStore::MergeNativeSession(const std::wstring& id, 
             if (s.state == SessionState::Starting || s.state == SessionState::Running)
                 throw std::logic_error{"Active native identity conflict"};
             anchor->updatedAt = (std::max)(anchor->updatedAt, s.updatedAt);
+            anchor->pinOrder = (std::max)(anchor->pinOrder, s.pinOrder);
             removed.push_back(s.id);
         }
     std::erase_if(candidate._sessions, [&](const auto& s) { return std::find(removed.begin(), removed.end(), s.id) != removed.end(); });

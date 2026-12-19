@@ -141,7 +141,7 @@ namespace agent_dock
         std::optional<OperationError> error;
         std::atomic<WorkbenchModelPhase> modelPhase{WorkbenchModelPhase::Loading};
     };
-    std::shared_ptr<DockWorkbenchServices> DockWorkbenchServices::Create(WorkbenchRoots roots, CliScheduler worker)
+    std::shared_ptr<DockWorkbenchServices> DockWorkbenchServices::Create(WorkbenchRoots roots, CliScheduler worker, bool periodicCatalog)
     {
         diagnostics::Log(diagnostics::Level::Debug, "workbench", "services-create");
         auto service=std::make_shared<DockWorkbenchServices>();auto s=std::make_shared<State>();service->_state=s;
@@ -153,7 +153,7 @@ namespace agent_dock
         s->contexts=std::make_shared<DockTerminalContextRegistry>();
         s->router=std::make_shared<DockPageTerminalBackend>(s->contexts);
         s->host=std::make_shared<DockTerminalHost>(s->runtime,s->router->AsBackend(),worker);
-        worker([s,roots,worker] {
+        worker([s,roots,worker,periodicCatalog] {
             try
             {
                 std::filesystem::create_directories(roots.privateRoot);
@@ -243,7 +243,8 @@ namespace agent_dock
                 {
                     try
                     {
-                        s->catalogTimer = winrt::Windows::System::Threading::ThreadPoolTimer::CreatePeriodicTimer([weak](const auto&) {
+                        if (periodicCatalog)
+                            s->catalogTimer = winrt::Windows::System::Threading::ThreadPoolTimer::CreatePeriodicTimer([weak](const auto&) {
                             if (const auto state = weak.lock(); state && !state->shuttingDown.load())
                             {
                                 state->post([weak] {

@@ -28,8 +28,8 @@ namespace agent_dock
     public:
         // 获取进程唯一服务；首次调用只建立队列，不读取模型。Returns: 共享服务。Raises: 路径或分配异常。
         static std::shared_ptr<DockWorkbenchServices> Shared();
-        // 创建隔离服务。Args: roots 为发行和私有根；worker 可注入受控队列。Returns: 独立服务。
-        static std::shared_ptr<DockWorkbenchServices> Create(WorkbenchRoots roots, CliScheduler worker = {});
+        // 创建隔离服务。Args: roots 为发行和私有根，worker 为可注入队列，periodicCatalog 控制定时目录同步。Returns: 独立服务。
+        static std::shared_ptr<DockWorkbenchServices> Create(WorkbenchRoots roots, CliScheduler worker = {}, bool periodicCatalog = true);
         // 获取同步建立的窗口路由，不等待模型。Returns: 共享路由。
         std::shared_ptr<DockPageTerminalBackend> Router() const;
         // 获取同步建立的终端宿主。Returns: 共享宿主。

@@ -20,7 +20,10 @@ namespace agent_dock
             case SessionAction::Activate: return L"activate-session";
             case SessionAction::Close: return L"close-session";
             case SessionAction::PinWorkspace: return L"pin-workspace";
+            case SessionAction::PinSession: return L"pin-session";
+            case SessionAction::UnpinSession: return L"unpin-session";
             case SessionAction::UnpinWorkspace: return L"unpin-workspace";
+            case SessionAction::MoveWorkspace: return L"move-workspace";
             case SessionAction::RemoveAgent: return L"remove-agent";
             case SessionAction::Refresh: return L"refresh-sessions";
             case SessionAction::AddWorkspace: return L"add-workspace";
@@ -44,6 +47,7 @@ namespace agent_dock
             return a.action == b.action && Same(a.context.target, b.context.target) &&
                    a.context.originWindowId == b.context.originWindowId &&
                    a.sessionTitle == b.sessionTitle &&
+                   a.workspaceMove == b.workspaceMove &&
                    a.workspace.has_value() == b.workspace.has_value() &&
                    (!a.workspace || (a.workspace->path == b.workspace->path && a.workspace->name == b.workspace->name)) &&
                    a.registration.has_value() == b.registration.has_value() &&
@@ -223,13 +227,16 @@ namespace agent_dock
                         const auto entry = entries.find(session.id);
                         if (entry != entries.end() &&
                             !(earliestDraft && session.createdAt >= earliestDraft && entry->second.importedDuringSync))
-                            agent.sessions.push_back(entry->second.row);
+                        {
+                            auto& row = agent.sessions.emplace_back(entry->second.row);
+                            row.pinOrder = session.pinOrder;
+                            row.activityTime = session.updatedAt ? session.updatedAt : session.createdAt;
+                        }
                     }
                     view.agents.push_back(std::move(agent));
                 }
                 result.push_back(std::move(view));
             }
-            std::stable_partition(result.begin(), result.end(), [](const auto& workspace) { return workspace.pinned; });
             return result;
         }
         // 发布所有窗口共用内容与各窗口选择。Returns: 更新内存快照并异步通知。
@@ -638,8 +645,14 @@ namespace agent_dock
                     for (const auto& agent : workspace.agents)
                         if (agent.agentId == resolved.target.agentId)
                         {
-                            // 无论该 Agent 历史目录是否已有旧会话，首次添加完成后均直接新建一条会话，历史会话照常同步展示。
-                            Execute({SessionAction::Create, resolved}, id);
+                            if (agent.sessions.empty())
+                                Execute({SessionAction::Create, resolved}, id);
+                            else
+                            {
+                                selection = { workspace.id, agent.sessions.front().key, agent.agentId };
+                                Publish();
+                                Finish(id, true);
+                            }
                             return;
                         }
             Finish(id, true);
@@ -800,10 +813,15 @@ namespace agent_dock
                     WorkspaceCommand(command);
                     return;
                 }
-                if (command.action == SessionAction::PinWorkspace || command.action == SessionAction::UnpinWorkspace)
+                const bool pinSession = command.action == SessionAction::PinSession || command.action == SessionAction::UnpinSession;
+                if (pinSession || command.action == SessionAction::PinWorkspace || command.action == SessionAction::UnpinWorkspace)
                 {
                     auto candidate = *store;
-                    candidate.SetWorkspacePinned(command.context.target.workspaceId, command.action == SessionAction::PinWorkspace);
+                    const auto& target = command.context.target;
+                    if (pinSession)
+                        candidate.SetSessionPinned(target.workspaceId, target.agentId, target.appSessionId, command.action == SessionAction::PinSession);
+                    else
+                        candidate.SetWorkspacePinned(target.workspaceId, command.action == SessionAction::PinWorkspace);
                     ports.save(candidate);
                     *store = std::move(candidate);
                     Publish();
@@ -818,6 +836,25 @@ namespace agent_dock
                 if (command.action == SessionAction::RemoveAgent)
                 {
                     RemoveScope(command, false);
+                    return;
+                }
+                if (command.action == SessionAction::MoveWorkspace)
+                {
+                    const auto& move = command.workspaceMove.value();
+                    const auto& key = command.context.target;
+                    if (!key.agentId.empty() || !key.appSessionId.empty()) throw std::invalid_argument("Workspace target required");
+                    auto candidate = *store;
+                    if (candidate.MoveWorkspace(key.workspaceId, move.anchor, move.after, move.pinned))
+                    {
+                        ports.save(candidate);
+                        // 还未显式选项目的窗口也应保留拖动前的默认工作目录。
+                        const auto previous = SelectedWorkspace({});
+                        for (auto& [window, selection] : selections)
+                            if (selection.workspace.empty()) selection.workspace = previous;
+                        *store = std::move(candidate);
+                        Publish();
+                    }
+                    Finish(id, true);
                     return;
                 }
                 if (command.action == SessionAction::ReorderClients)

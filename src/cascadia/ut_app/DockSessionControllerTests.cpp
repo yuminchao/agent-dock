@@ -6,6 +6,37 @@ using namespace agent_dock;
 class DockSessionControllerTests
 {
     TEST_CLASS(DockSessionControllerTests);
+    TEST_METHOD(MoveWorkspacePreservesSelectionAndPublishesOnlySavedOrder)
+    {
+        DockSessionTestRig r;
+        const auto a = r.AddWorkspace(L"A");
+        const auto b = r.AddWorkspace(L"B");
+        r.controller->SelectWorkspaceView(1, a.id);
+        r.Drain();
+        SessionCommand move{ SessionAction::MoveWorkspace, { L"move-fail", { b.id, {}, {} }, 1 } };
+        move.workspaceMove = WorkspaceMove{ a.id, false, false };
+        std::optional<OperationResult> response;
+        const auto submit = [&] {
+            response.reset();
+            r.controller->Submit(move, [&](const auto& result) { response = result; });
+            r.Drain();
+        };
+        r.failSave = true;
+        submit();
+        VERIFY_IS_TRUE(response && !response->ok);
+        VERIFY_IS_TRUE(r.ReadSnapshot().workspaces.front().id == a.id);
+        r.failSave = false;
+        move.context.operationId = L"move-ok";
+        submit();
+        VERIFY_IS_TRUE(response && response->ok);
+        const auto current = r.ReadSnapshot();
+        VERIFY_IS_TRUE(current.workspaces.front().id == b.id && current.selectedWorkspaceId == a.id);
+        VERIFY_IS_TRUE(r.openCount == 0 && r.prepareCount == 0);
+        move.workspaceMove->after = true;
+        submit();
+        VERIFY_IS_TRUE(response && !response->ok);
+        VERIFY_IS_TRUE(r.ReadSnapshot().workspaces.front().id == b.id);
+    }
     TEST_METHOD(UnboundCodexSessionIsVisibleOnlyWhileOpen)
     {
         DockSessionTestRig r;

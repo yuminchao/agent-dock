@@ -1,5 +1,6 @@
 #include "precomp.h"
 #include "../TerminalApp/DockStore.h"
+#include "../TerminalApp/DockProjectSessions.h"
 #include "../TerminalApp/DockLifecycle.h"
 #include "../TerminalApp/DockHistoryLabels.h"
 #include "../TerminalApp/DockSearch.h"
@@ -13,6 +14,104 @@ using namespace WEX::TestExecution;
 class DockStoreTests
 {
     TEST_CLASS(DockStoreTests);
+    TEST_METHOD(ProjectDragPersistsGroupOrderAndFolderIdentity)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto path = (root / L"state.json").wstring();
+        DockStore store{ path };
+        std::vector<Workspace> items;
+        for (auto name : { L"a", L"b", L"c", L"d", L"e" })
+        {
+            std::filesystem::create_directories(root / name);
+            items.push_back(store.AddWorkspace((root / name).wstring(), L"same"));
+        }
+        const auto& a = items[0].id;
+        const auto& b = items[1].id;
+        const auto& c = items[2].id;
+        const auto& d = items[3].id;
+        const auto& e = items[4].id;
+        store.SetWorkspacePinned(b, true);
+        store.SetWorkspacePinned(d, true);
+        VERIFY_IS_TRUE(store.Workspaces()[0].id == d);
+        VERIFY_THROWS(store.MoveWorkspace(b, a, false, true), std::invalid_argument);
+        VERIFY_THROWS(store.MoveWorkspace(a, L"removed", true, false), std::invalid_argument);
+        VERIFY_IS_FALSE(store.MoveWorkspace(c, c, false, false));
+        VERIFY_IS_FALSE(store.MoveWorkspace(c, a, true, false));
+        VERIFY_IS_TRUE(store.MoveWorkspace(d, b, true, true));
+        VERIFY_IS_TRUE(store.MoveWorkspace(e, a, false, false));
+        VERIFY_IS_TRUE(store.MoveWorkspace(a, c, true, false));
+        store.Save();
+        DockStore restored{ path };
+        const auto order = restored.Workspaces();
+        VERIFY_IS_TRUE(order.size() == 5 && order[0].id == b && order[1].id == d &&
+                       order[2].id == e && order[3].id == c && order[4].id == a);
+        for (const auto& item : items)
+            VERIFY_IS_TRUE(restored.AddWorkspace(item.path, L"existing").id == item.id);
+        restored.SetWorkspacePinned(b, false);
+        restored.SetWorkspacePinned(d, false);
+        const auto normal = restored.Workspaces();
+        VERIFY_IS_TRUE(normal[0].id == e && normal[1].id == b && normal[2].id == c &&
+                       normal[3].id == d && normal[4].id == a);
+    }
+    TEST_METHOD(ProjectSessionOrderingMixesAgentsWithoutDuplicatePins)
+    {
+        using namespace agent_dock;
+        WorkspaceView ws{ L"workspace", L"demo", L"", {} };
+        ws.agents.push_back({ ws.id, L"a", L"Codex", {}, AgentKind::Codex });
+        ws.agents.push_back({ ws.id, L"b", L"OpenCode", {}, AgentKind::OpenCode });
+        for (uint64_t i = 0; i < 8; ++i)
+        {
+            auto& agent = ws.agents[i % 2];
+            auto& row = agent.sessions.emplace_back();
+            row.key = { ws.id, agent.agentId, std::to_wstring(i) };
+            row.pinOrder = i < 2 ? i + 1 : 0;
+            row.activityTime = 100 + i;
+            if (i == 0 || i == 2 || i == 3) row.status.phase = InstancePhase::Running;
+        }
+        const auto preview = ProjectSessions(ws, 3, {});
+        VERIFY_ARE_EQUAL(size_t{ 4 }, preview.hidden);
+        std::wstring order;
+        for (const auto& row : preview.rows) order += row.session->key.appSessionId;
+        VERIFY_IS_TRUE(order == L"10327654");
+        VERIFY_ARE_EQUAL(size_t{ 3 }, ProjectSessions(ws, 1, L"5").hidden);
+        VERIFY_ARE_EQUAL(size_t{ 0 }, ProjectSessions(ws, 50, {}).hidden);
+    }
+    TEST_METHOD(SessionPinsPersistIndependentlyAndValidateOwnership)
+    {
+        using namespace agent_dock;
+        GUID guid{};
+        VERIFY_SUCCEEDED(CoCreateGuid(&guid));
+        const auto root = std::filesystem::temp_directory_path() / winrt::to_hstring(guid).c_str();
+        std::filesystem::create_directories(root);
+        const auto cleanup = wil::scope_exit([&] { std::filesystem::remove_all(root); });
+        const auto path = (root / L"state.json").wstring();
+        DockStore store{ path };
+        const auto ws = store.AddWorkspace(root.wstring(), L"project");
+        const auto a = store.AddClient({ {}, ws.id, L"cli", {}, AgentKind::Codex });
+        const auto b = store.AddClient({ {}, ws.id, L"cli", {}, AgentKind::OpenCode });
+        const auto first = store.AddSession({ {}, ws.id, a.id, L"same", L"one", SessionState::Exited, false });
+        const auto second = store.AddSession({ {}, ws.id, b.id, L"same", L"two", SessionState::Exited, false });
+        VERIFY_THROWS(store.SetSessionPinned(L"other", a.id, first.id, true), std::invalid_argument);
+        VERIFY_THROWS(store.SetSessionPinned(ws.id, b.id, first.id, true), std::invalid_argument);
+        store.SetSessionPinned(ws.id, a.id, first.id, true);
+        store.SetSessionPinned(ws.id, b.id, second.id, true);
+        store.SetSessionPinned(ws.id, a.id, first.id, true);
+        store.RenameSession(first.id, L"changed");
+        store.Save();
+        DockStore loaded{ path };
+        const auto sessions = loaded.Sessions(ws.id);
+        VERIFY_ARE_EQUAL(size_t{ 2 }, sessions.size());
+        VERIFY_IS_TRUE(sessions.front().pinOrder == 1 && sessions.back().pinOrder == 2);
+        VERIFY_IS_FALSE(loaded.Workspaces().front().pinned);
+        loaded.SetSessionPinned(ws.id, a.id, first.id, false);
+        loaded.Save();
+        const auto saved = DockStore{ path }.Sessions(ws.id);
+        VERIFY_IS_TRUE(saved.front().pinOrder == 0 && saved.back().pinOrder == 2);
+    }
     TEST_METHOD(SshProfilesPersistAuthenticationAndQuoteIdentityPath)
     {
         using namespace agent_dock::ssh;
@@ -50,7 +149,9 @@ class DockStoreTests
         auto anchor=store.AddSession({{},w.id,c.id,L"new",{},SessionState::Running,false});
         auto history=store.AddSession({{},w.id,c.id,L"history",L"native",SessionState::Exited,false});
         store.AddSession({{},w.id,c2.id,L"isolated",L"native",SessionState::Running,false});store.AddSession({{},other.id,c3.id,L"isolated",L"native",SessionState::Running,false});
+        store.SetSessionPinned(w.id, c.id, history.id, true);
         auto removed=store.MergeNativeSession(anchor.id,w.id,c.id,L"native");VERIFY_ARE_EQUAL(size_t{1},removed.size());VERIFY_IS_TRUE(removed[0]==history.id);
+        VERIFY_ARE_EQUAL(uint64_t{ 1 }, store.Sessions(w.id).front().pinOrder);
         VERIFY_ARE_EQUAL(size_t{2},store.Sessions(w.id).size());VERIFY_ARE_EQUAL(size_t{1},store.Sessions(other.id).size());
         auto competing=store.AddSession({{},w.id,c.id,L"second",{},SessionState::Starting,false});
         VERIFY_THROWS(store.MergeNativeSession(competing.id,w.id,c.id,L"native"),std::logic_error);

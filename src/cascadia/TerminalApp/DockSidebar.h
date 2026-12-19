@@ -29,6 +29,12 @@ namespace winrt::TerminalApp::implementation
         // 读取或更新统一设置（外观、会话默认折叠条数、更新代理、SSH 配置）。
         const agent_dock::DockSettings& Settings() const { return _settings; }
         uint32_t SessionPreviewLimit() const { return _settings.appearance.sessionPreviewLimit; }
+        std::map<std::wstring, bool> ProjectExpansion;
+        void SetProjectExpanded(const std::wstring& id, bool expanded)
+        {
+            ProjectExpansion[id] = expanded;
+            _SaveProjectExpansion(id, expanded);
+        }
         void SetSessionPreviewLimit(uint32_t limit);
         std::wstring StartupBehavior() const { return _settings.startup.behavior; }
         void SetStartupBehavior(std::wstring behavior);
@@ -58,23 +64,8 @@ namespace winrt::TerminalApp::implementation
         std::thread _settingsWatchThread;
         winrt::Windows::UI::Xaml::ElementTheme _preferredTheme{winrt::Windows::UI::Xaml::ElementTheme::Default};
         friend class TerminalAppLocalTests::TabTests;
-        // 重算上下区域，仅首次有效布局推导 180 DIP 偏好。Args: 无。Returns: 无。Raises: XAML 错误。
-        void _LayoutSplit();
-        // 处理生产拖动及取消，取消恢复拖动前比例。Args: delta/canceled 为交互参数。Returns: 无。Raises: XAML 错误。
-        void _BeginSplit();
-        void _DragSplit(double delta);
-        void _EndSplit(bool canceled);
-        // 处理分隔条键盘调整。Args: key 为按键。Returns: 是否处理。Raises: XAML 错误。
-        bool _KeySplit(winrt::Windows::System::VirtualKey key);
-        // 原子写入独立比例配置。Args: 无。Returns: 无。Raises: 无，存储失败保留内存偏好。
-        void _SaveSplit() noexcept;
-        double _preferredRatio{ .3 };
-        double _splitAvailable{};
-        double _dragStartRatio{};
-        bool _ratioInitialized{};
-        bool _splitDragging{};
-        winrt::Windows::UI::Core::CoreCursor _splitPreviousCursor{ nullptr };
-        HCURSOR _splitPreviousNativeCursor{};
+        // 获取或保存项目展开偏好。Args: id 为项目身份，expanded 为目标状态。Returns: 无。Raises: 存储失败保留内存值。
+        void _SaveProjectExpansion(const std::wstring& id, bool expanded) noexcept;
 
         // 根据宿主可用空间限制侧栏宽度，保留至少 320 像素终端区域。
         // Args: availableWidth: 宿主的实际宽度。

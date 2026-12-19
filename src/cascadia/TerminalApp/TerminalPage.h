@@ -330,6 +330,25 @@ namespace winrt::TerminalApp::implementation
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, agent_dock::SessionKey>> _dockRecentSessionNodes;
         std::vector<std::pair<Microsoft::UI::Xaml::Controls::TreeViewNode, std::wstring>> _dockAgentNodes;
         std::set<std::wstring> _dockExpandedSessionLists;
+        std::wstring _dockMenuWorkspace;
+        std::map<std::wstring, bool> _dockProjectExpansion;
+        struct ProjectDrag
+        {
+            Windows::UI::Xaml::Input::Pointer pointer{ nullptr };
+            Windows::Foundation::Point start{};
+            std::wstring id;
+            bool pinned{};
+            bool moving{};
+        };
+        std::optional<ProjectDrag> _dockProjectDrag;
+        // 绑定树上的鼠标捕获和取消操作。Args: 无。Returns: 无。Raises: XAML 错误。
+        void _DockInitProjectDrag();
+        // 定位同组项目的插入边界并更新指示线。Args: point 为树内坐标。Returns: 有效落点或空。Raises: XAML 错误。
+        std::optional<agent_dock::WorkspaceMove> _DockProjectDropAt(Windows::Foundation::Point point);
+        // 按松手位置提交排序或触发标题点击。Args: point 为树内坐标。Returns: 无。Raises: XAML 错误。
+        void _DockFinishProjectDrag(Windows::Foundation::Point point);
+        // 清理拖动指示并释放指针。Args: 无。Returns: 无。Raises: XAML 错误。
+        void _DockCancelProjectDrag();
         // 激活会话对应的本窗口终端。Args: node: 用户调用的会话节点。
         void _DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node);
         // 释放移出本窗口的终端绑定。Args: tab: 原生流程正在移除的标签。
@@ -371,7 +390,7 @@ namespace winrt::TerminalApp::implementation
         bool _dockRefreshing{ false };
         bool _dockProbeRunning{ false };
         // 检测并登记工具。Returns: 异步完成，错误在侧栏显示。
-        safe_void_coroutine _DockAddAgent(agent_dock::AgentKind kind = agent_dock::AgentKind::Codex);
+        safe_void_coroutine _DockAddAgent(agent_dock::AgentKind kind = agent_dock::AgentKind::Codex, std::wstring workspaceId = {});
         // 确认后移除捕获的 Agent 登记；存在活动终端时提示先关闭。
         // Args: workspaceId/clientId: 项目与 Agent 身份。Returns: 异步完成。Raises: 错误显示在侧栏。
         safe_void_coroutine _DockDeleteAgent(std::wstring workspaceId, std::wstring clientId);
@@ -383,7 +402,7 @@ namespace winrt::TerminalApp::implementation
         // 打开内嵌交互终端将对应 Agent CLI 更新到最新版本。Args: workspaceId/clientId 为菜单捕获的身份。Returns: 异步完成。
         safe_void_coroutine _DockUpgradeAgent(std::wstring workspaceId, std::wstring clientId);
         // 按默认终端配置直接为当前项目打开原生终端。Returns: 无；错误显示在侧栏。
-        void _DockNewTerminal();
+        void _DockNewTerminal(std::wstring workspaceId = {});
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
         void _DockInitializeSsh();
         // 接入远程会话同步设置面板、窗口路由与会话输出监听。Raises: XAML 事件注册失败。
@@ -418,7 +437,8 @@ namespace winrt::TerminalApp::implementation
         // 填充首页的项目与会话。Raises: XAML 控件访问失败。
         void _RefreshDockHome();
         // 更新当前项目。
-        void _DockWorkspaceSelectionChanged();
+        // 按稳定项目 ID 加载对应行及会话。Args: workspace 为快照，visible 为展开状态。Returns: 项目节点。Raises: XAML 错误。
+        Microsoft::UI::Xaml::Controls::TreeViewNode _DockProjectNode(const agent_dock::WorkspaceView& workspace, bool visible);
         // 显示项目登记对话框，保存成功后发布工作区快照。
         // Returns: 异步完成；输入或保存错误在侧栏显示。
         safe_void_coroutine _DockAddWorkspace();

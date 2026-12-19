@@ -355,20 +355,20 @@ namespace agent_dock
         return slot;
     }
 
-    // 在现有列后追加右对齐的固定图标。Args: row: 项目行。Raises: XAML 或 WinRT 错误。
-    inline void AppendDockWorkspacePin(const winrt::Windows::UI::Xaml::Controls::Grid& row)
+    // 在图标栏叠加主题色图钉，不改变标题位置或拦截输入。
+    // Args: slot 为文件夹或品牌图标容器，folder 标明文件夹的左对齐布局。Returns: 无。Raises: XAML 加载错误。
+    inline void AppendDockPin(const winrt::Windows::UI::Xaml::Controls::Grid& slot, bool folder)
     {
         using namespace winrt::Windows::UI::Xaml;
-        using namespace winrt::Windows::UI::Xaml::Controls;
-        const auto column = row.ColumnDefinitions().Size();
-        ColumnDefinition pinColumn;
-        pinColumn.Width(GridLengthHelper::FromPixels(24));
-        row.ColumnDefinitions().Append(pinColumn);
-        const auto pin = CreateDockStandardSvgIcon(DockPinPath, L"DockWorkspacePin");
-        pin.HorizontalAlignment(HorizontalAlignment::Right);
+        const auto pin = Markup::XamlReader::Load(LR"(<Path xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+            Width="9" Height="9" Stretch="Uniform" IsHitTestVisible="False"
+            Fill="{ThemeResource SystemControlHighlightAccentBrush}" Stroke="{ThemeResource SystemControlBackgroundAltHighBrush}"
+            StrokeThickness="0.7" Data="M85 400 Q173 276 452 311 L604 100 L555 65 Q530 40 565 6 L983 296 Q973 339 937 326 L898 299 L746 510 Q852 745 750 868 L467 673 L117 1020 L361 600 Z"/>)").as<FrameworkElement>();
+        pin.HorizontalAlignment(HorizontalAlignment::Left);
         pin.VerticalAlignment(VerticalAlignment::Center);
-        Grid::SetColumn(pin, static_cast<int>(column));
-        row.Children().Append(pin);
+        pin.Margin({ folder ? 8.0 : 12.0, 8, 0, 0 });
+        Automation::AutomationProperties::SetAutomationId(pin, folder ? L"DockWorkspacePin" : L"DockSessionPin");
+        slot.Children().Append(pin);
     }
 
     enum class DockHeaderIcon { Folder, Terminal, Chat };
@@ -403,7 +403,7 @@ namespace agent_dock
         row.Children().Append(title);
         if (pinned)
         {
-            AppendDockWorkspacePin(row);
+            AppendDockPin(row, true);
         }
         // 阻止 TreeViewItem 默认双击再次反转 IsExpanded，确保每次点击只由 ItemInvoked 切换一次。
         row.DoubleTapped([](auto&&, const Input::DoubleTappedRoutedEventArgs& args) { args.Handled(true); });
@@ -550,13 +550,14 @@ namespace agent_dock
     // 在树项处理按键前处理 Agent，方向导航不会调用会话激活。
     // Args: tree: 实际树；isAgent: 稳定节点类型判断。Returns: 无。Raises: WinRT 错误。
     inline void ConfigureDockAgentKeyboard(const winrt::Microsoft::UI::Xaml::Controls::TreeView& tree,
-        std::function<bool(const winrt::Microsoft::UI::Xaml::Controls::TreeViewNode&)> isAgent)
+        std::function<bool(const winrt::Microsoft::UI::Xaml::Controls::TreeViewNode&)> isAgent,
+        std::function<void(const winrt::Microsoft::UI::Xaml::Controls::TreeViewNode&)> toggle = {})
     {
         const auto contextKeyHandled = std::make_shared<bool>(false);
         tree.PreviewKeyUp([contextKeyHandled](auto&&, const winrt::Windows::UI::Xaml::Input::KeyRoutedEventArgs& args) {
             if (args.Key() == winrt::Windows::System::VirtualKey::F10 && *contextKeyHandled) { *contextKeyHandled = false; args.Handled(true); }
         });
-        tree.PreviewKeyDown([contextKeyHandled, weak = winrt::make_weak(tree), isAgent = std::move(isAgent)](auto&&, const winrt::Windows::UI::Xaml::Input::KeyRoutedEventArgs& args) {
+        tree.PreviewKeyDown([contextKeyHandled, weak = winrt::make_weak(tree), isAgent = std::move(isAgent), toggle = std::move(toggle)](auto&&, const winrt::Windows::UI::Xaml::Input::KeyRoutedEventArgs& args) {
             using namespace winrt;
             using namespace winrt::Windows::UI::Xaml;
             if (const auto current = weak.get())
@@ -571,9 +572,14 @@ namespace agent_dock
                 using winrt::Windows::System::VirtualKey;
                 // WinUI 已从 Shift+F10 产生 ContextRequested；只消费按键，避免宿主再打开系统菜单。
                 if (args.Key() == VirtualKey::F10 && (::GetKeyState(VK_SHIFT) & 0x8000)) *contextKeyHandled = true;
-                else if (args.Key() == VirtualKey::Left) node.IsExpanded(false);
-                else if (args.Key() == VirtualKey::Right) node.IsExpanded(true);
-                else if (args.Key() == VirtualKey::Enter || args.Key() == VirtualKey::Space) node.IsExpanded(!node.IsExpanded());
+                else if (args.Key() == VirtualKey::Left || args.Key() == VirtualKey::Right ||
+                         args.Key() == VirtualKey::Enter || args.Key() == VirtualKey::Space)
+                {
+                    if ((args.Key() == VirtualKey::Left && !node.IsExpanded()) ||
+                        (args.Key() == VirtualKey::Right && node.IsExpanded())) return;
+                    if (toggle) toggle(node);
+                    else node.IsExpanded(!node.IsExpanded());
+                }
                 else return;
                 args.Handled(true);
             }

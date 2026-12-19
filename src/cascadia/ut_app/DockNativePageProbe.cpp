@@ -329,21 +329,24 @@ namespace TerminalAppLocalTests
                 destination = seed.AddSession({{}, project.id, client.id, L"目标会话", L"native-target", agent_dock::SessionState::Exited, false});
             }
             std::wstring otherProjectId;
+            const bool dragProbe = !views && !bootstrap && !realAgy &&
+                GetEnvironmentVariableW(L"AGENT_DOCK_PROJECT_DRAG_PROBE", nullptr, 0) > 0;
             std::optional<agent_dock::Client> secondAgyClient;
             if (realAgy)
             {
                 const auto second = seed.AddWorkspace(secondAgyProject.wstring(), L"隔离项目");
                 secondAgyClient = seed.AddClient({{}, second.id, realAgyPath, {}, agent_dock::AgentKind::Antigravity});
             }
-            if (views)
+            if (views || dragProbe)
             {
-                seed.SetWorkspacePinned(project.id, true);
+                if (views) seed.SetWorkspacePinned(project.id, true);
                 std::filesystem::create_directories(root / L"other-project");
                 otherProjectId = seed.AddWorkspace((root / L"other-project").wstring(), L"另一个项目").id;
             }
             seed.Save();
             auto page=make_self<impl::TerminalPage>(*props,*manager);
-            page->_dockWorkbench=agent_dock::DockWorkbenchServices::Create({fixtureRuntime.wstring(),(root/L"new-workbench").wstring()});
+            // 目录同步由用例主动触发，避免墙钟定时器混入主题和布局的请求计数。
+            page->_dockWorkbench=agent_dock::DockWorkbenchServices::Create({fixtureRuntime.wstring(),(root/L"new-workbench").wstring()}, {}, false);
             CascadiaSettings settings{LR"({"defaultProfile":"{6239a42c-1111-49a3-80bd-e8fdd045185c}","showTabsInTitlebar":false,"profiles":[{"name":"fixture","guid":"{6239a42c-1111-49a3-80bd-e8fdd045185c}","commandline":"cmd.exe /d /q /k","closeOnExit":"never","unfocusedAppearance":{"background":"#101010","foreground":"#eeeeee"}}]})",L""};
             page->SetSettings(settings,false);
             if (views) page->SetDockHomeStartup();
@@ -371,12 +374,145 @@ namespace TerminalAppLocalTests
             if(failedPage->_dockWorkbenchSnapshot.modelPhase!=agent_dock::WorkbenchModelPhase::Failed || !failedPage->_dockWorkbenchSnapshot.modelError)return 63;
             if(page->_dockWorkbenchSnapshot.modelPhase!=agent_dock::WorkbenchModelPhase::Ready)return 64;
             std::printf("PageServiceReadyAndFailureObservable=PASS\n");std::fflush(stdout);
-            if(page->_DockSnapshot()->Workspaces().size()!=((views || realAgy) ? 2u : 1u) || page->_DockSnapshot()->Workspaces()[0].id!=project.id || page->_dockCatalogTimer)return 65;
+            if(page->_DockSnapshot()->Workspaces().size()!=((views || realAgy || dragProbe) ? 2u : 1u) || page->_DockSnapshot()->Workspaces()[0].id!=project.id || page->_dockCatalogTimer)return 65;
             std::printf("PageControllerOwnsModel=PASS\n");std::fflush(stdout);
             failedPage=nullptr;
             page->_hostingHwnd=hwnd;
             const auto servicePump=[] {for(int i=0;i<150;++i){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
             if(!bootstrap){page->_dockWorkbench->SelectWorkspaceView(77,project.id);servicePump();}
+            if (dragProbe)
+            {
+                wchar_t mode[16]{};
+                GetEnvironmentVariableW(L"AGENT_DOCK_PROJECT_DRAG_PROBE", mode, ARRAYSIZE(mode));
+                if (std::wstring_view{ mode } != L"mouse")
+                {
+                    // 使用真实树项坐标验证落点、取消和持久化，无需占用桌面输入。
+                    const auto sidebar = get_self<impl::DockSidebar>(page->DockNavigation());
+                    page->UpdateLayout();
+                    const auto tree = sidebar->AgentTree();
+                    const auto first = page->_dockAgentNodes.at(0).first;
+                    const auto second = page->_dockAgentNodes.at(1).first;
+                    const auto pointOn = [&](const auto& node, float y) {
+                        return tree.ContainerFromNode(node).template as<FrameworkElement>().TransformToVisual(tree).TransformPoint({ 40, y });
+                    };
+                    const auto start = pointOn(second, 12);
+                    const auto before = pointOn(first, 4);
+                    const auto after = pointOn(first, 24);
+                    page->_dockProjectDrag.emplace(nullptr, start, otherProjectId, false, false);
+                    if (page->_DockProjectDropAt({ start.X, start.Y - 4 }) || page->_dockProjectDrag->moving) return 245;
+                    const auto upper = page->_DockProjectDropAt(before);
+                    if (!upper || upper->anchor != project.id || upper->after || sidebar->ProjectDropLine().Visibility() != Visibility::Visible) return 246;
+                    const auto upperY = sidebar->ProjectDropOffset().Y();
+                    const auto lower = page->_DockProjectDropAt(after);
+                    if (!lower || !lower->after || sidebar->ProjectDropOffset().Y() <= upperY) return 247;
+                    page->_DockFinishProjectDrag({ -1, after.Y });
+                    if (page->_dockProjectDrag || sidebar->ProjectDropLine().Visibility() != Visibility::Collapsed ||
+                        page->_dockAgentNodes.front().second != project.id) return 248;
+                    page->_dockProjectDrag.emplace(nullptr, start, otherProjectId, false, false);
+                    page->_DockFinishProjectDrag(before);
+                    servicePump();
+                    const agent_dock::DockStore saved{ (root/L"new-workbench/workbench.json").wstring() };
+                    if (saved.Workspaces().front().id != otherProjectId || page->_dockAgentNodes.front().first != second ||
+                        !first.IsExpanded() || second.IsExpanded() || page->_dockWorkbenchSnapshot.selectedWorkspaceId != project.id) return 249;
+                    const auto click = pointOn(second, 10);
+                    page->_dockProjectDrag.emplace(nullptr, click, otherProjectId, false, false);
+                    page->_DockFinishProjectDrag(click);
+                    servicePump();
+                    if (!second.IsExpanded() || page->_dockWorkbenchSnapshot.selectedWorkspaceId != otherProjectId) return 250;
+                    std::printf("ProjectDragLayout=PASS Threshold=PASS Indicator=PASS Cancel=PASS Persisted=PASS Click=PASS\n");
+                    return 0;
+                }
+                // 仅在测试窗口实际拥有输入时执行短距离拖动，失去前台立即停止。
+                const auto previousWindow = GetForegroundWindow();
+                POINT previousPoint{};
+                if (!GetCursorPos(&previousPoint) || (GetAsyncKeyState(VK_LBUTTON) & 0x8000))
+                {
+                    std::printf("ProjectDrag guard: cursor unavailable or button down\n");
+                    return 243;
+                }
+                bool down = false;
+                const auto release = wil::scope_exit([&] {
+                    if (down)
+                    {
+                        INPUT up{};
+                        up.type = INPUT_MOUSE;
+                        up.mi.dwFlags = MOUSEEVENTF_LEFTUP;
+                        SendInput(1, &up, sizeof(up));
+                    }
+                    if (GetForegroundWindow() == hwnd)
+                    {
+                        SetCursorPos(previousPoint.x, previousPoint.y);
+                        if (previousWindow) SetForegroundWindow(previousWindow);
+                    }
+                });
+                ShowWindow(hwnd, SW_SHOW);
+                SetForegroundWindow(hwnd);
+                SetFocus(child);
+                servicePump();
+                const auto sidebar = get_self<impl::DockSidebar>(page->DockNavigation());
+                page->UpdateLayout();
+                const auto first = page->_dockAgentNodes.at(0).first;
+                const auto second = page->_dockAgentNodes.at(1).first;
+                const auto expanded = first.IsExpanded();
+                const auto origin = [&](const auto& node, float y) {
+                    const auto row = node.Content().template as<FrameworkElement>();
+                    return row.TransformToVisual(*page).TransformPoint({ 42, y });
+                };
+                const auto mouse = [&](DWORD flags, winrt::Windows::Foundation::Point pt) {
+                    const auto scale = page->XamlRoot().RasterizationScale();
+                    POINT screen{ static_cast<LONG>(pt.X * scale), static_cast<LONG>(pt.Y * scale) };
+                    if (!ClientToScreen(child, &screen) || GetForegroundWindow() != hwnd ||
+                        GetAncestor(WindowFromPoint(screen), GA_ROOT) != hwnd)
+                    {
+                        std::printf("ProjectDrag guard: flags=%lu foreground=%d hit=%d x=%ld y=%ld\n",
+                            flags, GetForegroundWindow() == hwnd, GetAncestor(WindowFromPoint(screen), GA_ROOT) == hwnd,
+                            screen.x, screen.y);
+                        return false;
+                    }
+                    INPUT input{};
+                    input.type = INPUT_MOUSE;
+                    input.mi.dwFlags = flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+                    input.mi.dx = MulDiv(screen.x - GetSystemMetrics(SM_XVIRTUALSCREEN), 65535, GetSystemMetrics(SM_CXVIRTUALSCREEN) - 1);
+                    input.mi.dy = MulDiv(screen.y - GetSystemMetrics(SM_YVIRTUALSCREEN), 65535, GetSystemMetrics(SM_CYVIRTUALSCREEN) - 1);
+                    if (SendInput(1, &input, sizeof(input)) != 1)
+                    {
+                        std::printf("ProjectDrag SendInput error=%lu\n",GetLastError());
+                        return false;
+                    }
+                    if (flags) down = flags == MOUSEEVENTF_LEFTDOWN;
+                    for (int i = 0; i < 8; ++i)
+                    {
+                        MSG m{};
+                        while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&m); DispatchMessageW(&m); }
+                        Sleep(5);
+                    }
+                    return true;
+                };
+                const auto start = origin(second, 12);
+                const auto end = origin(first, 5);
+                if (!mouse(0, start) || !mouse(MOUSEEVENTF_LEFTDOWN, start)) return 243;
+                const bool pressed = page->_dockProjectDrag.has_value();
+                if (!mouse(0, { start.X, start.Y - 16 }) || !mouse(0, end)) return 243;
+                const bool line = sidebar->ProjectDropLine().Visibility() == Visibility::Visible;
+                std::printf("ProjectDrag Moving=%d\n",page->_dockProjectDrag && page->_dockProjectDrag->moving);
+                if (!mouse(MOUSEEVENTF_LEFTUP, end)) return 243;
+                servicePump();
+                const bool ordered = page->_dockAgentNodes.front().second == otherProjectId;
+                const bool preserved = first.IsExpanded() == expanded && !second.IsExpanded() &&
+                    page->_dockWorkbenchSnapshot.selectedWorkspaceId == project.id && !page->_dockProjectDrag &&
+                    sidebar->ProjectDropLine().Visibility() == Visibility::Collapsed;
+                std::printf("ProjectDrag Pressed=%d Line=%d Ordered=%d Preserved=%d\n",pressed,line,ordered,preserved);
+                if (!pressed || !line || !ordered || !preserved) return 241;
+                const agent_dock::DockStore saved{ (root/L"new-workbench/workbench.json").wstring() };
+                if (saved.Workspaces().front().id != otherProjectId) return 242;
+                std::printf("ProjectDragPersisted=PASS\n");
+                const auto click = origin(second, 10);
+                if (!mouse(0, click) || !mouse(MOUSEEVENTF_LEFTDOWN, click) || !mouse(MOUSEEVENTF_LEFTUP, click)) return 243;
+                servicePump();
+                if (!second.IsExpanded() || page->_dockWorkbenchSnapshot.selectedWorkspaceId != otherProjectId) return 244;
+                std::printf("ProjectClickAfterDrag=PASS\n");
+                return 0;
+            }
             if (realAgy)
             {
                 using namespace agent_dock;
@@ -557,13 +693,12 @@ namespace TerminalAppLocalTests
                 }
                 page->RequestedTheme(originalTheme);
                 std::printf("StartupHomeOpaqueBackground=PASS\n");
-                const auto row = get_self<impl::DockSidebar>(page->DockNavigation())->WorkspaceList().Items().GetAt(0)
-                                     .as<Controls::ListViewItem>().Content().as<Controls::Grid>();
-                if (row.Children().Size() != 3) return 203;
-                const auto pin = row.Children().GetAt(2).try_as<Controls::Viewbox>();
-                if (!pin || pin.ActualWidth() <= 0) return 203;
+                const auto row = page->_dockAgentNodes.front().first.Content().as<Controls::Grid>();
+                if (row.Children().Size() != 4) return 203;
+                const auto pin = row.Children().GetAt(2).try_as<FrameworkElement>();
+                if (!pin || pin.ActualWidth() <= 0 || pin.IsHitTestVisible()) return 203;
                 const auto pinPosition = pin.TransformToVisual(row).TransformPoint({ 0, 0 });
-                if (std::abs(pinPosition.X + pin.ActualWidth() - row.ActualWidth()) > 1) return 204;
+                if (pinPosition.X < 5 || pinPosition.X + pin.ActualWidth() > 20) return 204;
                 std::printf("StartupHomeProjectAndSessionColumns=PASS\n");
                 std::fflush(stdout);
                 const auto otherProject = projects.Items().GetAt(1).as<Controls::ListViewItem>();
@@ -582,6 +717,7 @@ namespace TerminalAppLocalTests
                     session.key.appSessionId = L"preview-session-" + std::to_wstring(agent.sessions.size());
                     agent.sessions.push_back(std::move(session));
                 }
+                page->_dockProjectExpansion[project.id] = true;
                 page->_RefreshDock();
                 const auto agentNode = page->_dockAgentNodes.at(0).first;
                 if (agentNode.Children().Size() != 11 || page->_dockSessionNodes.size() != 10) return 219;
@@ -631,6 +767,7 @@ namespace TerminalAppLocalTests
                 {
                     const auto element = childElement.as<FrameworkElement>();
                     const auto position = element.TransformToVisual(header).TransformPoint({0, 0});
+                    if (winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetAutomationId(element) == L"DockWorkspacePin") continue;
                     if (element.ActualHeight() <= 0 ||
                         std::abs(position.Y + element.ActualHeight() / 2 - header.ActualHeight() / 2) > 1) return 222;
                 }
@@ -1120,8 +1257,7 @@ namespace TerminalAppLocalTests
             const auto businessSelection=page->_dockWorkbenchSnapshot.selectedSession;
             const auto stableAgent=page->_dockAgentNodes.front().first;
             bool pureSidebar=sidebar->AgentTree().SelectionMode()==winrt::Microsoft::UI::Xaml::Controls::TreeViewSelectionMode::None;
-            // 驱动生产交互入口，检查真实布局、独立落盘、取消和缩放恢复。
-            const auto splitFile=root/L"ui-prefs/sidebar-split.json";
+            // 单一滚动区域在窄窗口下仍应保留底部操作区。
             const auto readProbeFile=[](const std::filesystem::path& path) { std::ifstream input{path};return std::string(std::istreambuf_iterator<char>(input),{}); };
             const auto requestBefore=readProbeFile(fixtureRuntime/L"request-count.log");
             const auto modelBefore=readProbeFile(root/L"new-workbench/workbench.json");
@@ -1133,57 +1269,35 @@ namespace TerminalAppLocalTests
                 for(int i=0;i<Media::VisualTreeHelper::GetChildrenCount(node);++i)if(auto found=findScroll(Media::VisualTreeHelper::GetChild(node,i)))return found;
                 return nullptr;
             };
-            const auto projectScroll=findScroll(sidebar->WorkspaceList());
             const auto agentScroll=findScroll(sidebar->AgentTree());
-            const auto projectOffset=projectScroll.VerticalOffset(), agentOffset=agentScroll.VerticalOffset();
+            const auto agentOffset=agentScroll.VerticalOffset();
             const auto widthBefore=sidebar->_preferredWidth;
-            sidebar->UpdateLayout();sidebar->_LayoutSplit();sidebar->UpdateLayout();
-            const auto initialHeight=sidebar->WorkspaceList().ActualHeight();
-            const auto initialRatio=sidebar->_preferredRatio;
-            bool splitOk=initialHeight>0 && sidebar->AgentTree().ActualHeight()>0;
-            sidebar->_BeginSplit();sidebar->_DragSplit(20);sidebar->UpdateLayout();
-            splitOk &= !std::filesystem::exists(splitFile) && sidebar->WorkspaceList().ActualHeight()>initialHeight;
-            sidebar->_EndSplit(true);sidebar->UpdateLayout();
-            splitOk &= std::abs(sidebar->_preferredRatio-initialRatio)<.0001 && !std::filesystem::exists(splitFile);
-            sidebar->_BeginSplit();sidebar->_DragSplit(20);sidebar->_EndSplit(false);sidebar->UpdateLayout();
-            splitOk &= std::filesystem::exists(splitFile);
-            const auto savedRatio=sidebar->_preferredRatio;
-            const auto savedHeight=sidebar->WorkspaceList().ActualHeight();
-            auto restored=make_self<impl::DockSidebar>();
-            splitOk &= std::abs(restored->_preferredRatio-savedRatio)<.0001;
-            { std::ofstream invalid{splitFile};invalid << "{\"ratio\":7}"; }
-            auto invalidSidebar=make_self<impl::DockSidebar>();
-            splitOk &= !invalidSidebar->_ratioInitialized;
-            sidebar->_SaveSplit();
-            const auto savedTime=std::filesystem::last_write_time(splitFile);
-            sidebar->Height(300);sidebar->UpdateLayout();sidebar->_LayoutSplit();sidebar->UpdateLayout();
-            const auto smallTotal=sidebar->WorkspaceList().ActualHeight()+sidebar->AgentTree().ActualHeight();
-            splitOk &= smallTotal<=sidebar->_splitAvailable+1 && sidebar->NewTerminalButton().Visibility()==Visibility::Collapsed && sidebar->GlobalSearchBox().ActualHeight()>0;
+            sidebar->UpdateLayout();
+            const auto initialHeight=sidebar->AgentTree().ActualHeight();
+            sidebar->Height(300);
+            sidebar->UpdateLayout();
+            bool splitOk=initialHeight>0 && sidebar->AgentTree().ActualHeight()>0 && !sidebar->FindName(L"SidebarSplitThumb");
             const auto footerY=sidebar->GlobalSearchBox().TransformToVisual(*sidebar).TransformPoint({0,0}).Y;
             splitOk &= footerY>=0 && footerY+sidebar->GlobalSearchBox().ActualHeight()<=sidebar->ActualHeight();
-            splitOk &= sidebar->_preferredRatio==savedRatio && std::filesystem::last_write_time(splitFile)==savedTime;
-            sidebar->Height(NAN);sidebar->UpdateLayout();sidebar->_LayoutSplit();sidebar->UpdateLayout();
-            splitOk &= std::abs(sidebar->WorkspaceList().ActualHeight()-savedHeight)<1;
-            sidebar->_KeySplit(winrt::Windows::System::VirtualKey::Up);sidebar->UpdateLayout();
-            splitOk &= std::abs(sidebar->WorkspaceList().ActualHeight()-(savedHeight-10))<1;
-            sidebar->_KeySplit(winrt::Windows::System::VirtualKey::Home);sidebar->UpdateLayout();
-            splitOk &= std::abs(sidebar->WorkspaceList().ActualHeight()-96)<1;
-            sidebar->_KeySplit(winrt::Windows::System::VirtualKey::End);sidebar->UpdateLayout();
-            splitOk &= std::abs(sidebar->AgentTree().ActualHeight()-120)<1;
+            sidebar->Height(NAN);
+            sidebar->UpdateLayout();
+            splitOk &= std::abs(sidebar->AgentTree().ActualHeight()-initialHeight)<1;
             splitOk &= sidebar->_preferredWidth==widthBefore && !std::filesystem::exists(root/L"ui-prefs/sidebar-width.json");
-            sidebar->_preferredRatio=savedRatio;sidebar->_LayoutSplit();sidebar->_SaveSplit();sidebar->UpdateLayout();
             splitOk &= page->_dockAgentNodes.front().first==stableAgent && page->_dockWorkbenchSnapshot.selectedSession->appSessionId==businessSelection->appSessionId;
             servicePump();
             splitOk &= requestBefore==readProbeFile(fixtureRuntime/L"request-count.log") && modelBefore==readProbeFile(root/L"new-workbench/workbench.json") && modelTime==std::filesystem::last_write_time(root/L"new-workbench/workbench.json");
             splitOk &= stableAgent.IsExpanded()==expandedBefore;
-            splitOk &= projectScroll.VerticalOffset()==projectOffset && agentScroll.VerticalOffset()==agentOffset;
+            splitOk &= agentScroll.VerticalOffset()==agentOffset;
             splitOk &= sidebarOpens==0 && sidebarFocuses==0;
-            std::printf("SidebarSplitNoRequestsOrModelWrite=%s InvalidPrefsFallback=%d FooterBottom=%.1f\n",splitOk?"PASS":"FAIL",!invalidSidebar->_ratioInitialized,footerY+sidebar->GlobalSearchBox().ActualHeight());
-            std::printf("SidebarSplitActualLayout=%s Initial=%.1f Saved=%.1f SmallTotal=%.1f Ratio=%.5f HostOpen=%d HostFocus=%d\n",splitOk?"PASS":"FAIL",initialHeight,savedHeight,smallTotal,savedRatio,sidebarOpens,sidebarFocuses);std::fflush(stdout);
+            std::printf("ProjectTreeLayout=%s FooterBottom=%.1f\n",splitOk?"PASS":"FAIL",footerY+sidebar->GlobalSearchBox().ActualHeight());
             if(!splitOk)return 111;
             const auto refreshHeader=stableAgent.Content().as<Controls::Grid>();
             const auto refreshMenu=refreshHeader.ContextFlyout().as<Controls::MenuFlyout>();
-            const auto refreshButton=refreshMenu.Items().GetAt(0).as<Controls::MenuFlyoutItem>();
+            std::printf("ProjectMenuItems=%u\n",refreshMenu.Items().Size());
+            const auto agentsMenu=refreshMenu.Items().GetAt(1).as<Controls::MenuFlyoutSubItem>();
+            const auto firstAgent=agentsMenu.Items().GetAt(0).as<Controls::MenuFlyoutSubItem>();
+            std::printf("ProjectAgentActions=%u\n",firstAgent.Items().Size());
+            const auto refreshButton=firstAgent.Items().GetAt(0).as<Controls::MenuFlyoutItem>();
             const auto refreshPeer=winrt::Windows::UI::Xaml::Automation::Peers::FrameworkElementAutomationPeer::CreatePeerForElement(refreshButton);
             for(int refreshRepeat=0;refreshRepeat<2;++refreshRepeat){
                 refreshPeer.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();servicePump();
@@ -1279,11 +1393,16 @@ namespace TerminalAppLocalTests
             if(auto brush=sidebar->Background().try_as<Media::SolidColorBrush>()){const auto color=brush.Color();std::printf("SidebarVisualTheme=%d Background=%u,%u,%u,%u\n",static_cast<int>(sidebar->ActualTheme()),color.A,color.R,color.G,color.B);}
             auto& visualProject=page->_dockWorkbenchSnapshot.workspaces.front();
             visualProject.name=L"Agent Dock · 工作项目";
+            visualProject.pinned=true;
+            visualProject.agents.front().sessions.front().pinOrder=1;
             auto visualAgent=visualProject.agents.front();visualAgent.agentId=L"visual-claude";visualAgent.kind=agent_dock::AgentKind::ClaudeCode;
             for(auto& session:visualAgent.sessions){session.key.agentId=visualAgent.agentId;session.key.appSessionId=L"visual-"+session.key.appSessionId;session.name=L"界面回归 · 示例会话";}
             visualProject.agents.push_back(std::move(visualAgent));
+            visualProject.agents.back().sessions.front().pinOrder=2;
+            page->_dockProjectExpansion[visualProject.id]=true;
             page->_dockWorkbenchSnapshot.workspaces.push_back({L"visual-project",L"演示项目",root.wstring(),{}});
-            page->_RefreshDock();for(const auto& visualNode:page->_dockAgentNodes)visualNode.first.IsExpanded(true);
+            page->_dockProjectExpansion[L"visual-project"]=true;
+            page->_RefreshDock();
             page->UpdateLayout();servicePump();
             bool measuredHeader=false;
             for(const auto& entry:page->_dockSessionNodes)
@@ -1324,7 +1443,11 @@ namespace TerminalAppLocalTests
             if(darkTerminal.R>80 || darkTerminal.G>80 || darkTerminal.B>80)return 147;
             if(originalControl.Connection().State()!=winrt::Microsoft::Terminal::TerminalConnection::ConnectionState::Connected)return 148;
             CaptureFixture(*page,root/L"sidebar-page-dark-fixture.bmp");
-            if(themeModel!=readProbeFile(root/L"new-workbench/workbench.json") || themeRequests!=readProbeFile(fixtureRuntime/L"request-count.log") || themeOpens!=sidebarOpens || themeFocuses!=sidebarFocuses)return 145;
+            const bool modelChanged=themeModel!=readProbeFile(root/L"new-workbench/workbench.json");
+            const bool requestsChanged=themeRequests!=readProbeFile(fixtureRuntime/L"request-count.log");
+            std::printf("ThemeProbe ModelChanged=%d RequestsChanged=%d Opens=%d Focuses=%d\n",
+                modelChanged, requestsChanged, themeOpens!=sidebarOpens, themeFocuses!=sidebarFocuses);
+            if(modelChanged || requestsChanged || themeOpens!=sidebarOpens || themeFocuses!=sidebarFocuses)return 145;
             std::printf("AppearanceImmediateReloadInvalidNoBusinessWrite=PASS\n");
             std::printf("SidebarThemeContrastLightDark=PASS\n");std::fflush(stdout);
             sidebar->RequestedTheme(ElementTheme::Default);
@@ -1400,57 +1523,19 @@ namespace TerminalAppLocalTests
                 page->UpdateLayout();servicePump();
                 std::printf("SidebarConcurrentNativeIndicators=PASS Count=%d NameStable=PASS\n",visibleIndicators);
             }
-            for(const auto& button:{sidebar->AddWorkspaceButton(),sidebar->AddAgentButton()})
-                if(button.ActualWidth()!=28 || button.ActualHeight()!=28 || button.BorderThickness().Left!=0)return 171;
-            for(const auto& button:{sidebar->AddWorkspaceButton(),sidebar->AddAgentButton()}) {
-                const auto plusIcon=button.ContentTemplate().LoadContent().as<Controls::Viewbox>();
-                const auto plusCanvas=plusIcon.Child().as<Controls::Canvas>();
-                if(plusIcon.Width()!=16 || plusCanvas.Children().Size()!=1 || plusCanvas.Width()!=1024)return 194;
-            }
-            const auto actionCenterX=[&](FrameworkElement element) {
-                return element.TransformToVisual(*sidebar).TransformPoint({static_cast<float>(element.ActualWidth()/2.0),static_cast<float>(element.ActualHeight()/2.0)}).X;
-            };
-            const auto workspaceActionX=actionCenterX(sidebar->AddWorkspaceButton());
-            const auto agentActionX=actionCenterX(sidebar->AddAgentButton());
-            std::printf("SidebarActionAlignment Workspace=%g Agent=%g\n",workspaceActionX,agentActionX);std::fflush(stdout);
-            if(std::abs(workspaceActionX-agentActionX)>0.5)return 197;
-            for(const auto& [treeNode,id]:page->_dockAgentNodes)
+            if (sidebar->AddWorkspaceButton().ActualWidth()!=28) return 171;
+            for (const auto& [treeNode,id] : page->_dockAgentNodes)
             {
                 const auto row=treeNode.Content().as<Controls::Grid>();
-                const auto plus=row.Children().GetAt(1).as<Controls::HyperlinkButton>();
-                const auto editActionX=actionCenterX(plus);
-                std::printf("SidebarActionAlignment Edit=%g Reference=%g Delta=%g\n",editActionX,agentActionX,editActionX-agentActionX);std::fflush(stdout);
-                if(std::abs(editActionX-agentActionX)>0.5)return 198;
-                if(row.Children().Size()!=4 || row.ColumnDefinitions().Size()!=3 || plus.Width()!=28 || plus.Height()!=28)return 172;
-                const auto editIcon=plus.Content().as<Controls::Viewbox>();
-                if(editIcon.Width()!=16 || editIcon.Height()!=16 || editIcon.Child().as<Controls::Canvas>().Children().Size()!=3)return 173;
-                if(plus.Padding().Left!=0 || plus.Padding().Top!=0 || plus.VerticalAlignment()!=VerticalAlignment::Center || row.ColumnDefinitions().GetAt(2).Width().Value!=28)return 195;
-                const auto editTransform=editIcon.Child().as<Controls::Canvas>().RenderTransform().as<Media::CompositeTransform>();
-                if(editTransform.ScaleX()!=0.875 || editTransform.TranslateX()!=64)return 196;
-            }
-            for(const auto& [treeNode,id]:page->_dockAgentNodes)
-            {
-                const auto item=sidebar->AgentTree().ContainerFromNode(treeNode).as<Controls::Control>();
-                if(!item || !Media::VisualTreeHelper::GetChildrenCount(item))return 182;
-                const auto templateRoot=Media::VisualTreeHelper::GetChild(item,0).as<FrameworkElement>();
-                const auto folder=templateRoot.FindName(L"ExpandCollapseChevron").as<Controls::Grid>();
-                const auto view=treeNode.Content().as<Controls::Grid>().Children().GetAt(2).as<Controls::Viewbox>();
-                const auto canvas=view.Child().as<Controls::Canvas>();
-                const auto folderX=view.TransformToVisual(*sidebar).TransformPoint({0,0}).X;
-                const auto agentTitleX=treeNode.Content().as<Controls::Grid>().Children().GetAt(0).as<FrameworkElement>().TransformToVisual(*sidebar).TransformPoint({0,0}).X;
-                if(std::abs(agentTitleX-folderX-view.ActualWidth()-4)>0.5)return 187;
-                const auto headingX=sidebar->AgentHeading().TransformToVisual(*sidebar).TransformPoint({0,0}).X;
-                std::printf("FolderX=%g HeadingX=%g Width=%g Paths=%u\n",folderX,headingX,view.ActualWidth(),canvas.Children().Size());
-                if(std::abs(folderX-headingX)>0.5 || view.IsHitTestVisible() || canvas.Width()!=1024 || canvas.Height()!=1024 || canvas.Children().Size()!=4)return 183;
-                const auto projectItem=sidebar->WorkspaceList().SelectedItem().as<Controls::ListViewItem>();
-                const auto projectRow=projectItem.Content().as<Controls::Grid>();
-                const auto projectIcon=projectRow.Children().GetAt(0).as<Controls::Viewbox>();
-                const auto projectX=projectIcon.TransformToVisual(*sidebar).TransformPoint({0,0}).X;
-                const auto projectTitleX=projectRow.Children().GetAt(1).as<FrameworkElement>().TransformToVisual(*sidebar).TransformPoint({0,0}).X;
-                std::printf("ProjectFolderX=%g AgentChatX=%g ProjectTitleX=%g AgentTitleX=%g\n",projectX,folderX,projectTitleX,agentTitleX);
-                if(std::abs(projectX-folderX)>0.5 ||
-                   std::abs(projectTitleX-projectX-projectIcon.ActualWidth()-4)>0.5 ||
-                   projectIcon.Child().as<Controls::Canvas>().Children().Size()!=2)return 196;
+                const auto button=row.Children().GetAt(row.Children().Size()-1).as<Controls::Button>();
+                if (!button.ContentTemplate() || row.ColumnDefinitions().Size()!=3 || row.ColumnDefinitions().GetAt(2).Width().Value!=28) return 172;
+                const auto icon=row.Children().GetAt(0).as<Controls::Viewbox>();
+                if(icon.Child().as<Controls::Canvas>().Children().Size()!=2) return 183;
+                const auto item=sidebar->AgentTree().ContainerFromNode(treeNode).try_as<Controls::Control>();
+                if (!item || !Media::VisualTreeHelper::GetChildrenCount(item)) continue;
+                const auto rootElement=Media::VisualTreeHelper::GetChild(item,0).as<FrameworkElement>();
+                const auto arrow=rootElement.FindName(L"ExpandCollapseChevron").as<Controls::Grid>();
+                if (arrow.ActualWidth()>0 || button.ActualWidth()!=28 || button.ActualHeight()!=28) return 195;
             }
             const auto searchGrid=Media::VisualTreeHelper::GetParent(sidebar->GlobalSearchBox()).as<Controls::Grid>();
             const auto searchBorder=Media::VisualTreeHelper::GetParent(searchGrid).as<Controls::Border>();

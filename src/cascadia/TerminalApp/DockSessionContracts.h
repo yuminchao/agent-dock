@@ -47,10 +47,13 @@ namespace agent_dock
         RenameWorkspace,
         RemoveWorkspace,
         PinWorkspace,
+        PinSession,
+        UnpinSession,
         UnpinWorkspace,
         RenameSession,
         FocusRunning,
-        ReorderClients
+        ReorderClients,
+        MoveWorkspace
     };
     enum class HostEventKind
     {
@@ -97,6 +100,13 @@ namespace agent_dock
     {
         std::wstring path, name;
     };
+    struct WorkspaceMove
+    {
+        std::wstring anchor;
+        bool after{};
+        bool pinned{};
+        bool operator==(const WorkspaceMove&) const = default;
+    };
     struct SessionCommand
     {
         SessionAction action;
@@ -105,6 +115,7 @@ namespace agent_dock
         std::optional<WorkspaceRegistration> workspace;
         std::wstring sessionTitle;
         std::vector<std::wstring> orderedClientIds;
+        std::optional<WorkspaceMove> workspaceMove;
     };
     // 原生启动知识：已调用后端但未证实结果时，不能假定进程从未启动。
     enum class NativeStartup
@@ -143,6 +154,7 @@ namespace agent_dock
         std::optional<OperationError> operationError;
         uint64_t openedOrder{};
         std::wstring openingOperationId;
+        uint64_t pinOrder{}, activityTime{};
     };
     struct AgentView
     {

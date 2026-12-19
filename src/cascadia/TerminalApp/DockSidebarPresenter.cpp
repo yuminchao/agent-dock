@@ -59,10 +59,11 @@ namespace agent_dock
         for (const auto& entry : _staged) if (entry.first == candidate) { key = entry.second; break; }
         const auto found = _nodes.find(key);
         Node node = found == _nodes.end() ? Node{} : found->second;
-        if (found == _nodes.end()) node.IsExpanded(_expanded.contains(key) ? _expanded.at(key) : candidate.IsExpanded());
+        const bool project = key.starts_with(L"project/") && IsDockFolderHeader(candidate.Content());
+        if (!project && found == _nodes.end()) node.IsExpanded(_expanded.contains(key) ? _expanded.at(key) : candidate.IsExpanded());
         const auto previousHeader = node.Content().try_as<winrt::Windows::UI::Xaml::Controls::Grid>();
         const auto nextHeader = candidate.Content().try_as<winrt::Windows::UI::Xaml::Controls::Grid>();
-        if (IsDockFolderHeader(previousHeader) && IsDockFolderHeader(nextHeader) &&
+        if (!project && IsDockFolderHeader(previousHeader) && IsDockFolderHeader(nextHeader) &&
             winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetName(previousHeader) ==
                 winrt::Windows::UI::Xaml::Automation::AutomationProperties::GetName(nextHeader) &&
             (previousHeader.Children().Size() == nextHeader.Children().Size() ||
@@ -74,6 +75,11 @@ namespace agent_dock
         std::vector<Node> children;
         for (const auto& child : candidate.Children()) children.push_back(_Apply(child));
         _Sync(node.Children(), children);
+        if (project)
+        {
+            node.HasUnrealizedChildren(children.empty());
+            node.IsExpanded(candidate.IsExpanded());
+        }
         if (const auto header = node.Content().try_as<winrt::Windows::UI::Xaml::Controls::Grid>(); IsDockFolderHeader(header))
             AppendDockAgentSessionToggle(header, node);
         _nodes[key] = node;
