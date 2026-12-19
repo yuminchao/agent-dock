@@ -8,6 +8,40 @@
 
 namespace agent_dock::remote_projects
 {
+    // 判断回复资格。Args: 依次为焦点、快照、在线状态与实例匹配。Returns: 是否允许发送。
+    inline bool CanReply(bool focused, bool snapshot, bool active, bool sameRun) noexcept
+    {
+        return focused && snapshot && active && sameRun;
+    }
+
+    // 仅保留常用绘制指令，跨帧保存未完序列。Args: text 为解码文本。Returns: 供本地终端解析的安全输出。
+    struct DisplayFilter
+    {
+        std::wstring pending;
+        std::wstring Feed(std::wstring_view text)
+        {
+            std::wstring result;
+            for (const wchar_t ch : text)
+            {
+                if (ch == 27)
+                    pending.assign(1, ch);
+                else if (pending == L"\033" && ch == '[')
+                    pending += ch;
+                else if (pending.size() >= 2 && pending.size() < 128 &&
+                         ((ch >= '0' && ch <= '9') || ch == ';' || ch == ':'))
+                    pending += ch;
+                else if (!pending.empty())
+                {
+                    if (pending.size() >= 2 && ch && std::wstring_view{ L"ABCDEFGHJKLMPSTXdfm" }.find(ch) != std::wstring_view::npos)
+                        result += pending + ch;
+                    pending.clear();
+                }
+                else if ((ch >= 32 && (ch < 127 || ch >= 160)) || ch == '\r' || ch == '\n' || ch == '\t' || ch == '\b')
+                    result += ch;
+            }
+            return result;
+        }
+    };
     using ProjectKey = std::tuple<std::wstring, std::wstring, std::wstring>;
     struct RemoteRef
     {

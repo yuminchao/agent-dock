@@ -58,6 +58,7 @@ namespace winrt::TerminalApp::implementation
     {
         using namespace agent_dock;
         const bool switching = !targetAgent.empty();
+        if (!switching && !rebuild && _dockHideRemote) _dockHideRemote();
         if (!failedNative.empty() && (!rebuild || targetAgent != _dockFailedAgent || failedNative != _dockFailedNative))
         {
             notify(L"请重新确认恢复失败的助手会话。");

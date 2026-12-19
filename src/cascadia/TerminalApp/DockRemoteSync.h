@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -143,7 +144,13 @@ namespace agent_dock::remote_sync
         // 监听连接和原始协议帧。Args: windowId 为窗口，callback 为空时取消，空帧表示重新读取状态。
         void ListenDesktop(uint64_t windowId, std::function<void(uint64_t, const std::string&)> callback);
         // 排队发送查看端请求。Args: epoch 为连接代号，frame 为 UTF-8 JSON。Returns: 当前连接接受请求。
-        bool SendDesktop(uint64_t epoch, std::string frame);
+        struct Ticket
+        {
+            std::mutex mutex;
+            std::string subscription;
+            bool failed{};
+        };
+        bool SendDesktop(uint64_t epoch, std::string frame, std::shared_ptr<Ticket> ticket = {});
         // 复核源机授权。Args: epoch 为收到输入时的连接代号。Returns: 是否仍可回复。
         bool AllowsDesktopInput(uint64_t epoch) const;
 

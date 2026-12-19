@@ -16,6 +16,7 @@
 #include "DockSsh.h"
 #include "DockActiveSessions.h"
 #include "DockRemoteSyncCredentials.h"
+#include "DockRemoteView.h"
 #include "DockCliRuntime.h"
 #include "DockServiceHosts.h"
 #include <atomic>
@@ -2222,6 +2223,19 @@ namespace winrt::TerminalApp::implementation
         });
         auto nav = get_self<implementation::DockSidebar>(DockNavigation());
         nav->RemoteService = _dockRemoteSync;
+        const auto profile = _settings.FindProfile(_currentWindowSettings().DefaultProfile());
+        const auto config = Microsoft::Terminal::Settings::TerminalSettings::CreateWithProfile(_settings, _currentWindowSettings(), profile);
+        auto views = agent_dock::remote_projects::CreateViews(Root(), *config.DefaultSettings(), _dockRemoteSync);
+        nav->OpenRemoteSession = [views](const auto& session, const auto& title) { OpenView(*views, session, title); };
+        nav->RemoveRemoteViews = agent_dock::remote_projects::RemoveViews;
+        _dockHideRemote = [views] { HideViews(*views); };
+        _tabView.SelectionChanged([weak](auto&&, auto&&) {
+            if (auto page = weak.get(); page && page->_dockHideRemote) page->_dockHideRemote();
+        });
+        _tabView.Tapped([weak](auto&&, auto&&) {
+            if (auto page = weak.get(); page && page->_dockHideRemote) page->_dockHideRemote();
+        });
+        nav->RemoteFrame = [views](uint64_t epoch, const auto& frame) { Receive(*views, epoch, frame); };
         _dockRemoteSync->ListenDesktop(windowId, [weak, dispatcher](uint64_t epoch, const std::string& frame) {
             dispatcher.RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal, [weak, epoch, frame] {
                 const auto page = weak.get();
@@ -3896,6 +3910,7 @@ namespace winrt::TerminalApp::implementation
     void TerminalPage::_DockSessionInvoked(const Microsoft::UI::Xaml::Controls::TreeViewNode& node)
     {
         if (_dockRefreshing) return;
+        if (_dockHideRemote) _dockHideRemote();
         if (node && agent_dock::IsDockFolderHeader(node.Content()))
         {
             for (const auto& [projectNode, id] : _dockAgentNodes)

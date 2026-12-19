@@ -613,6 +613,7 @@ namespace winrt::TerminalApp::implementation
         };
         std::shared_ptr<agent_dock::remote_sync::DockRemoteSync> _dockRemoteSync;
         std::shared_ptr<uint64_t> _dockRemoteSyncRegistration;
+        std::function<void()> _dockHideRemote;
         uint64_t _dockRemoteSyncRegisteredWindow{};
         std::map<std::wstring, DockRemoteOutputSubscription> _dockRemoteOutputRevokers;
         Windows::Foundation::Collections::IMapView<hstring, hstring> _dockSshLaunchEnvironment{ nullptr };

@@ -582,6 +582,8 @@ namespace agent_dock::remote_sync
         void ResetDesktopLocked()
         {
             desktop = { desktop.epoch + 1, DesktopState::Offline, config.server, {} };
+            requests.clear();
+            bound.clear();
             sourceAllowed = false;
             outbox.clear();
             queuedBytes = 0;
@@ -637,6 +639,37 @@ namespace agent_dock::remote_sync
                 else if (type != "input" && type != "desktop_input" && type != "pong")
                 {
                     if (desktop.state != DesktopState::Ready) return;
+                    if (type == "snapshot" || (type == "desktop_error" && root["operation"] == "subscribe"))
+                    {
+                        const auto id = type == "snapshot" ? root["subscriptionId"].asString() : std::string{};
+                        if (!bound.contains(id))
+                        {
+                            const auto request = requests.find(Target(root));
+                            if (request == requests.end()) return;
+                            const auto ticket = request->second.lock();
+                            requests.erase(request);
+                            std::unique_lock<std::mutex> guard;
+                            if (ticket) guard = std::unique_lock{ ticket->mutex };
+                            if (!ticket || ticket->failed)
+                            {
+                                if (!id.empty())
+                                {
+                                    Json::Value cancel;
+                                    cancel["type"] = "unsubscribe";
+                                    cancel["subscriptionId"] = id;
+                                    auto message = Json::writeString(Json::StreamWriterBuilder{}, cancel);
+                                    queuedBytes += message.size();
+                                    outbox.emplace_back(std::move(message));
+                                    cv.notify_all();
+                                }
+                                return;
+                            }
+                            ticket->subscription = id;
+                            ticket->failed = id.empty();
+                            if (!id.empty()) bound.emplace(id, ticket);
+                        }
+                    }
+                    if (type == "session_closed") bound.erase(root["subscriptionId"].asString());
                     if (type == "desktop_catalog" && root["devices"].isArray()) desktop.catalog = payload;
                     else if (type != "snapshot" && type != "output" && type != "session_closed" && type != "desktop_error") return;
                 }
@@ -1219,6 +1252,14 @@ namespace agent_dock::remote_sync
         size_t queuedBytes{};
         std::vector<std::string> outbox;
         std::map<uint64_t, std::function<void(uint64_t, const std::string&)>> listeners;
+        // 提取完整订阅目标。Args: frame 为请求或首帧。Returns: 匹配键。
+        static std::vector<std::string> Target(const Json::Value& frame)
+        {
+            return { frame["deviceId"].asString(), frame["workspaceId"].asString(),
+                     frame["sessionId"].asString(), frame["runId"].asString() };
+        }
+        std::multimap<std::vector<std::string>, std::weak_ptr<Ticket>> requests;
+        std::map<std::string, std::weak_ptr<Ticket>> bound;
         uint32_t reconnectAttempt{};
         RemoteSyncState state{ RemoteSyncState::Disabled };
         std::wstring statusDetail;
@@ -1401,7 +1442,7 @@ namespace agent_dock::remote_sync
         return _impl->desktop.epoch == epoch && _impl->sourceAllowed;
     }
 
-    bool DockRemoteSync::SendDesktop(uint64_t epoch, std::string frame)
+    bool DockRemoteSync::SendDesktop(uint64_t epoch, std::string frame, std::shared_ptr<Ticket> ticket)
     {
         if (frame.size() > 512 * 1024) return false;
         Json::CharReaderBuilder builder;
@@ -1420,6 +1461,12 @@ namespace agent_dock::remote_sync
         std::lock_guard lock{ _impl->mutex };
         if (_impl->desktop.state != DesktopState::Ready || _impl->desktop.epoch != epoch ||
             _impl->queuedBytes + frame.size() > 4 * 1024 * 1024 || _impl->outbox.size() >= 4096) return false;
+        if (type == "subscribe")
+        {
+            if (!ticket || _impl->requests.size() >= 128) return false;
+            _impl->requests.emplace(Impl::Target(root), ticket);
+        }
+        if (type == "unsubscribe") _impl->bound.erase(root["subscriptionId"].asString());
         _impl->queuedBytes += frame.size();
         _impl->outbox.emplace_back(std::move(frame));
         _impl->cv.notify_all();

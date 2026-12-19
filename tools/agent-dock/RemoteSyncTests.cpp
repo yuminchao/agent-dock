@@ -601,6 +601,14 @@ namespace
 int main(int argc, char** argv)
 {
     using namespace agent_dock::remote_projects;
+    Require(!CanReply(true,false,true,true),"wait for snapshot");
+    Require(!CanReply(true,true,true,false),"replaced");
+    Require(!CanReply(false,true,true,true),"unfocused");
+    Require(!CanReply(true,true,false,true),"inactive");
+    Require(CanReply(true,true,true,true),"ready");
+    DisplayFilter display;
+    Require(display.Feed(L"ok\033[3") == L"ok" && display.Feed(L"1m") == L"\033[31m", "split color");
+    Require(display.Feed(L"\033]52;c;QQ==\007\033[6n\x009d").find_first_of(L"\033\007\x009d") == std::wstring::npos, "block terminal side effects");
     const ProjectKey b{ L"s", L"B", L"w" };
     const ProjectKey c{ L"s", L"C", L"w" };
     Require(b != c, "same project on two devices");

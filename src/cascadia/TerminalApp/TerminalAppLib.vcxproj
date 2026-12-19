@@ -238,6 +238,8 @@
     </ClCompile>
     <ClCompile Include="DockSidebar.cpp" />
     <ClCompile Include="TerminalPage.Dock.cpp" />
+    <ClCompile Include="DockRemoteView.cpp" />
+    <ClInclude Include="DockRemoteView.h" />
     <ClCompile Include="TerminalPage.DockHost.cpp" />
     <ClCompile Include="TabHeaderControl.cpp">
       <DependentUpon>TabHeaderControl.xaml</DependentUpon>
