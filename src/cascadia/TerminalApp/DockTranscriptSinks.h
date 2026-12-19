@@ -230,7 +230,9 @@ namespace agent_dock
         // Args: binding/kind/cwd: 固定来源；checkpoint: 自有元数据；callbacks: 服务与状态。Returns: 接收器。Raises: 分配错误。
         DockTranscriptSinks(EventBindings binding,AgentKind kind,std::wstring cwd,const std::filesystem::path& checkpoint,
             std::function<HistoryHostResult(const std::string&,Json::Value)> exchange,std::function<void(const std::string&)> status,std::function<void(const CapturedEvent&)> observer,std::function<bool()> active={}):
-            _binding(std::move(binding)),_kind(kind),_cwd(std::move(cwd)),_historyCursor(checkpoint),_memoryCursor(std::filesystem::path{checkpoint.wstring()+L".memory.json"}),
+            _binding(std::move(binding)),_kind(kind),_cwd(std::move(cwd)),_historyCursor(checkpoint),
+            _memoryCursor(std::filesystem::path{(_binding.workspaceId == "bot:default" ?
+                DockNativeTranscript::BotCheckpoint(checkpoint, _binding.nativeSessionId) : checkpoint).wstring()+L".memory.json"}),
             _exchange(std::move(exchange)),_status(std::move(status)),_observer(std::move(observer)),_active(std::move(active)) {}
         // 析构不阻塞 UI；生产全局服务后台释放原票，测试自定义回调不越过其栈生命周期。
         // Args: 无。Returns: 无。Raises: 无。

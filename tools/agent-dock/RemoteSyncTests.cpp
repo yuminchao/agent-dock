@@ -8,7 +8,7 @@
 
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
 #include "../../src/cascadia/TerminalApp/DockBotTurns.h"
-#include "../../src/cascadia/TerminalApp/DockNativeTranscript.h"
+#include "../../src/cascadia/TerminalApp/DockSessionCatalog.h"
 #include "../../src/cascadia/TerminalApp/DockBotState.h"
 #include "../../src/cascadia/TerminalApp/DockActiveSessions.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
@@ -101,7 +101,10 @@ namespace
         Require(!secondWindow.CanReplace(L"codex", L"old"), "stale failure");
         Require(secondWindow.CanReplace(L"codex", L"native-1"), "confirmed failed binding");
         const auto cursor = directory / L"test.cursor";
-        const auto source = directory / L"native-1.jsonl";
+        const auto sessions = directory / L"sessions";
+        const auto archive = directory / L"archived_sessions";
+        std::filesystem::create_directories(sessions / L"2026/12/19");
+        const auto source = sessions / L"rollout-native-1.jsonl";
         Json::Value checkpoint;
         checkpoint["native_session_id"] = "native-1";
         checkpoint["source_path"] = winrt::to_string(source.wstring());
@@ -109,11 +112,58 @@ namespace
         checkpoint["offset"] = 1;
         checkpoint["skip_partial"] = false;
         std::ofstream{cursor} << checkpoint;
-        Require(DockNativeTranscript::ProvenMissing(cursor, "native-1", directory), "known file missing");
-        Require(!DockNativeTranscript::ProvenMissing(cursor, "other", directory), "different native");
-        Require(!DockNativeTranscript::ProvenMissing(cursor, "native-1", directory / L"other"), "wrong profile");
-        std::ofstream{source} << "{}";
-        Require(!DockNativeTranscript::ProvenMissing(cursor, "native-1", directory), "source returned");
+        Require(DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "known file missing");
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "other", sessions), "different native");
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", directory / L"other"), "wrong profile");
+        std::ofstream{source} << R"({"type":"session_meta","payload":{"id":"native-1","source":"cli"}})" << '\n';
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "source returned");
+        const auto moved = sessions / L"2026/12/19" / source.filename();
+        std::filesystem::rename(source, moved);
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "moved Codex session");
+        std::filesystem::create_directories(archive);
+        std::filesystem::rename(moved, archive / source.filename());
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "archived Codex session");
+        const auto renamed = archive / L"renamed.jsonl";
+        std::filesystem::rename(archive / source.filename(), renamed);
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "archived ID in metadata");
+        std::ofstream{renamed} << "{broken\n";
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "incomplete archive metadata");
+        std::ofstream{renamed} << R"({"type":"session_meta","payload":{"id":"native-2","source":"cli"}})" << '\n';
+        Require(DockSessionCatalog::ProvenMissing(cursor, "native-1", sessions), "unrelated archive");
+        const auto projects = directory / L"projects";
+        std::filesystem::create_directories(projects / L"old");
+        std::filesystem::create_directories(projects / L"new");
+        checkpoint["source_path"] = winrt::to_string((projects / L"old/native-1.jsonl").wstring());
+        std::ofstream{cursor} << checkpoint;
+        Require(DockSessionCatalog::ProvenMissing(cursor, "native-1", projects), "Claude profile isolated from Codex");
+        std::ofstream{projects / L"new/native-1.jsonl"} << R"({"sessionId":"native-1"})" << '\n';
+        Require(!DockSessionCatalog::ProvenMissing(cursor, "native-1", projects), "moved Claude session");
+        const auto original = ReadAllText(cursor);
+        const auto candidate = projects / L"new/native-2.jsonl";
+        std::ofstream{candidate} << "{}\n";
+        DockNativeTranscript replacement{cursor};
+        replacement.AttachBot(candidate, "native-2", {});
+        Require(ReadAllText(cursor) == original, "candidate leaves previous cursor intact");
+        const auto records = replacement.Read(candidate);
+        Require(records.size() == 1, "replacement starts with its own history");
+        replacement.Commit(records.front());
+        DockNativeTranscript reopened{cursor};
+        reopened.AttachBot(candidate, "native-2", {});
+        Require(!reopened.HasUnread(), "resume replacement at its own offset");
+        Require(ReadAllText(cursor) == original, "previous cursor survives candidate commits");
+        DockNativeTranscript retry{cursor};
+        bool mismatch{};
+        try { retry.AttachBot(candidate, "native-2", "wrong-identity"); }
+        catch (const std::runtime_error&) { mismatch = true; }
+        Require(mismatch, "reject changed candidate identity");
+        mismatch = false;
+        try { retry.AttachBot(candidate, "native-2", "wrong-identity"); }
+        catch (const std::runtime_error&) { mismatch = true; }
+        Require(mismatch, "failed attach must not bypass identity verification on retry");
+        retry.AttachBot(candidate, "native-2", {});
+        Require(!retry.HasUnread(), "retry resumes the same cursor");
+        std::filesystem::remove(candidate);
+        Require(DockSessionCatalog::ProvenMissing(cursor, "native-2", projects), "replacement uses its own checkpoint for recovery");
         Require(!RequestBotFocus(), "no stale owner");
         Require(!secondWindow.AcceptsLaunch(L"claude-code"), "reject stale executable");
         Require(secondWindow.AcceptsLaunch(L"codex"), "allow matching executable");

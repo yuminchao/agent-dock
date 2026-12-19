@@ -588,6 +588,9 @@ namespace winrt::TerminalApp::implementation
                                         std::wstring failedNative = {});
         // Args: agent 为客户端，native 为绑定 ID。Returns: 记录文件是否已确认缺失。
         static bool _DockBotSourceMissing(const std::wstring& agent, const std::wstring& native) noexcept;
+        // Args: generation 为设置打开序号。仅在后台确认旧绑定丢失后显示替换选项。
+        safe_void_coroutine _DockCheckBotReplacement(uint64_t generation);
+        uint64_t _dockBotSettingsGeneration{};
         std::wstring _dockFailedAgent, _dockFailedNative;
         std::shared_ptr<BotWindow> _dockCandidate;
         // 取消本窗口待确认的交接并恢复原输入。

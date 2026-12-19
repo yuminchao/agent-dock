@@ -27,6 +27,33 @@ namespace agent_dock
                 (data.empty() ? home / L".local/share" : data) / L"opencode", dsh.empty() ? home / L".dsh" : dsh,
                 length && length < ARRAYSIZE(executable) ? std::filesystem::path{executable}.parent_path() / L"adapters/dsh/session-catalog.mjs" : std::filesystem::path{}};
         }
+        // 后台验证助手绑定已丢失。跨项目排查同一 ID，不使用普通目录列表的项目或来源过滤条件。
+        // Args: base 为助手检查点基准路径，native 为原生 ID，root 为当前配置的会话目录。
+        // Returns: 旧文件明确缺失且完整目录中没有同一 ID 时返回真。
+        static bool ProvenMissing(const std::filesystem::path& base, const std::string& native,
+                                  const std::filesystem::path& root) noexcept
+        {
+            try
+            {
+                const bool codex = root.filename() == L"sessions";
+                const auto checkpoint = DockNativeTranscript::BotCheckpoint(base, native);
+                if ((!codex && root.filename() != L"projects") || !DockNativeTranscript::CheckpointFileMissing(checkpoint, native, root))
+                    return false;
+                const auto id = Wide(native);
+                if (!ExcludesNativeId(root, id, codex)) return false;
+                if (codex)
+                {
+                    const auto archive = root.parent_path() / L"archived_sessions";
+                    if (GetFileAttributesW(archive.c_str()) == INVALID_FILE_ATTRIBUTES)
+                    {
+                        if (GetLastError() != ERROR_FILE_NOT_FOUND) return false;
+                    }
+                    else if (!ExcludesNativeId(archive, id, true)) return false;
+                }
+                return DockNativeTranscript::CheckpointFileMissing(checkpoint, native, root);
+            }
+            catch (...) { return false; }
+        }
         // 后台枚举精确项目下的原生会话，不读取认证配置或执行 CLI。
         // Args: kind: 客户端；project: 项目绝对路径；cancel: 取消检查；roots: 可注入存储根。
         // Returns: 原生身份和标题；error 非空表示快照不完整。 Raises: 内存分配失败。
@@ -113,6 +140,28 @@ namespace agent_dock
         }
     private:
         struct Cancelled {};
+        // Claude 按文件名恢复，Codex 还需检查改名后的首条会话元数据。遇到链接或不完整记录时保留绑定。
+        // Args: root 为活动或归档目录，id 为原生 ID，codex 表示 Codex 目录。
+        // Returns: 是否能排除同一 ID。Raises: 目录不可访问或元数据无法读取。
+        static bool ExcludesNativeId(const std::filesystem::path& root, const std::wstring& id, bool codex)
+        {
+            const auto guard = Guard(root);
+            for (const auto& entry : std::filesystem::recursive_directory_iterator{root})
+            {
+                const auto& path = entry.path();
+                const auto attributes = GetFileAttributesW(path.c_str());
+                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+                if ((attributes & FILE_ATTRIBUTE_DIRECTORY) || _wcsicmp(path.extension().c_str(), L".jsonl") != 0) continue;
+                const auto stem = path.stem().wstring();
+                if (stem.size() >= id.size() && _wcsicmp(stem.c_str() + stem.size() - id.size(), id.c_str()) == 0) return false;
+                if (!codex) continue;
+                const auto row = DockNativeTranscript::FirstRecord(path);
+                const auto& candidate = row["payload"]["id"];
+                if (row["type"] != "session_meta" || !candidate.isString() || candidate.asString().empty() ||
+                    _wcsicmp(Wide(candidate.asString()).c_str(), id.c_str()) == 0) return false;
+            }
+            return true;
+        }
         // 生成 CreateProcess 的独立参数，不经过 shell。
         // Args: value: 参数。 Returns: Windows argv 引用。 Raises: 分配失败。
         static std::wstring Quote(const std::wstring& value)

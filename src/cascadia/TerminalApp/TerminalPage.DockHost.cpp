@@ -15,7 +15,7 @@ namespace winrt::TerminalApp::implementation
             if (native.empty() || (agent != L"codex" && agent != L"claude-code")) return false;
             const auto roots = agent_dock::DockSessionCatalog::DefaultRoots();
             const auto root = agent == L"codex" ? roots.codex / L"sessions" : roots.claude / L"projects";
-            return agent_dock::DockNativeTranscript::ProvenMissing(
+            return agent_dock::DockSessionCatalog::ProvenMissing(
                 agent_dock::DefaultBotDirectory() / (agent + L".cursor"), to_string(native), root);
         }
         catch (...) { return false; }
@@ -265,7 +265,7 @@ namespace winrt::TerminalApp::implementation
         co_await ui;
         const auto self = weak.get();
         if (!self || (switching ? self->_dockCandidate : self->_dockBot) != bot) co_return;
-        if (!bot->resumeId.empty() && !error.empty() && _DockBotSourceMissing(bot->context->client.id, bot->resumeId))
+        if (!bot->resumeId.empty() && !error.empty())
         {
             self->_dockFailedAgent = bot->context->client.id;
             self->_dockFailedNative = bot->resumeId;
@@ -376,7 +376,8 @@ namespace winrt::TerminalApp::implementation
             const auto result = agent_dock::history_ui::Exchange("bot.context", request);
             const auto& batch = result.response["result"];
             current = result.ok() && batch["missing"] == false && batch["through"] == request["after"] &&
-                      batch["messages"].isArray() && batch["messages"].empty();
+                      batch["messages"].isArray() && batch["messages"].empty() &&
+                      (!bot->replacing || _DockBotSourceMissing(bot->context->client.id, bot->replaced.nativeId));
         }
         catch (...) { LOG_CAUGHT_EXCEPTION(); }
         co_await ui;
@@ -440,7 +441,7 @@ namespace winrt::TerminalApp::implementation
             for (const auto& bot : {_dockBot, _dockCandidate})
             {
                 if (bot && bot->control && bot->control.ContentId() == content && !bot->bound &&
-                    !bot->cancelled && !bot->resumeId.empty() && _DockBotSourceMissing(bot->context->client.id, bot->resumeId))
+                    !bot->cancelled && !bot->resumeId.empty())
                 {
                     _dockFailedAgent = bot->context->client.id;
                     _dockFailedNative = bot->resumeId;

@@ -89,8 +89,8 @@ namespace agent_dock
     public:
         // Args: checkpoint 为宿主检查点，native 为原生 ID，root 为当前客户端记录根目录。
         // Returns: 仅当已验证目录内的绑定文件明确缺失时返回真。
-        static bool ProvenMissing(const std::filesystem::path& checkpoint, const std::string& native,
-                                  const std::filesystem::path& root) noexcept
+        static bool CheckpointFileMissing(const std::filesystem::path& checkpoint, const std::string& native,
+                                          const std::filesystem::path& root) noexcept
         {
             try
             {
@@ -107,10 +107,9 @@ namespace agent_dock
             catch (...) { return false; }
         }
 
-        struct KnownSource { std::filesystem::path path; std::string identity; };
-        // 仅从宿主既有 checkpoint 取得精确来源；不恢复旧 offset、不枚举客户端目录。
-        // Args: checkpoint: 宿主会话文件；native: 显式恢复身份。Returns: 既有路径和文件身份。Raises: 非链接/范围/格式错误。
-        static KnownSource ReadKnownSource(const std::filesystem::path& checkpoint,const std::string& native)
+    private:
+        // Args: checkpoint 为宿主检查点。Returns: 经格式校验的检查点。Raises: 路径或格式错误。
+        static Json::Value ReadCheckpoint(const std::filesystem::path& checkpoint)
         {
             const auto opened=Open(checkpoint,false);
             if(opened.size==0||opened.size>65536)throw std::runtime_error{"ResumeSourceUnavailable"};
@@ -118,8 +117,30 @@ namespace agent_dock
             if(!ReadFile(opened.file.get(),bytes.data(),static_cast<DWORD>(bytes.size()),&count,nullptr)||count!=bytes.size()||!MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data(),static_cast<int>(bytes.size()),nullptr,0))throw std::runtime_error{"ResumeSourceUnavailable"};
             Json::CharReaderBuilder builder;builder["rejectDupKeys"]=true;builder["failIfExtra"]=true;builder["allowComments"]=false;
             std::unique_ptr<Json::CharReader> reader{builder.newCharReader()};Json::Value value;std::string errors;
-            if(!reader->parse(bytes.data(),bytes.data()+bytes.size(),&value,&errors)||!value.isObject()||value.size()!=5||value["native_session_id"]!=native||
+            if(!reader->parse(bytes.data(),bytes.data()+bytes.size(),&value,&errors)||!value.isObject()||value.size()!=5||!value["native_session_id"].isString()||
                 !value["source_path"].isString()||!value["file_identity"].isString()||value["file_identity"].asString().empty()||!value["offset"].isUInt64()||!value["skip_partial"].isBool())throw std::runtime_error{"ResumeSourceUnavailable"};
+            return value;
+        }
+    public:
+        // Args: base 为助手的旧版检查点，native 为原生 ID。Returns: 独立检查点或同一 ID 的旧版文件。Raises: 非法 ID 或检查点不可读。
+        static std::filesystem::path BotCheckpoint(const std::filesystem::path& base, const std::string& native)
+        {
+            if (base.empty() || native.empty() || native.size() > 128 ||
+                native.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != std::string::npos)
+                throw std::runtime_error{"InvalidBotCheckpoint"};
+            auto scoped = base;
+            scoped += "." + native + ".cursor";
+            if (!std::filesystem::exists(scoped) && std::filesystem::exists(base) && ReadCheckpoint(base)["native_session_id"] == native)
+                return base;
+            return scoped;
+        }
+        struct KnownSource { std::filesystem::path path; std::string identity; };
+        // 仅从宿主既有 checkpoint 取得精确来源；不恢复旧 offset、不枚举客户端目录。
+        // Args: checkpoint: 宿主会话文件；native: 显式恢复身份。Returns: 既有路径和文件身份。Raises: 非链接/范围/格式错误。
+        static KnownSource ReadKnownSource(const std::filesystem::path& checkpoint,const std::string& native)
+        {
+            const auto value = ReadCheckpoint(checkpoint);
+            if (value["native_session_id"] != native) throw std::runtime_error{"ResumeSourceUnavailable"};
             return {std::filesystem::path{winrt::to_hstring(value["source_path"].asString()).c_str()},value["file_identity"].asString()};
         }
         // 只探测已公开单文件的首条元数据，仍使用相同的非链接打开规则。
@@ -230,20 +251,26 @@ namespace agent_dock
             Json::Value value;value["file_identity"]=_identity;value["byte_offset"]=Json::UInt64{record.begin};value["end_offset"]=Json::UInt64{record.end};
             value["explicit_source_path"]=winrt::to_string(_path.wstring());return value;
         }
-        // 处理完来源记录后持久提交 cursor；正文只进入独立 History/Memory 流程。
-        // Args: record: 最近读取的下一条记录。 Returns: 无。 Raises: 非顺序提交或持久化错误。
-        // Args: path/native 为重新验证的助手来源。仅复用同一文件的已提交轮次位置。
+        // Args: path/native 为重新验证的助手来源，expectedIdentity 为文件身份。Raises: 身份不一致或检查点不可用。
         void AttachBot(const std::filesystem::path& path, const std::string& native, const std::string& expectedIdentity)
         {
-            if (_path.empty() && std::filesystem::exists(_checkpoint))
+            if (!_path.empty())
             {
-                ResumeAttached(path, native);
                 if (!expectedIdentity.empty() && expectedIdentity != _identity) throw std::runtime_error{"Bot source changed"};
-                return;
+                return Attach(path, native, true, expectedIdentity);
             }
-            Attach(path, native, true, expectedIdentity);
+            DockNativeTranscript candidate{BotCheckpoint(_checkpoint, native)};
+            if (std::filesystem::exists(candidate._checkpoint))
+            {
+                candidate.ResumeAttached(path, native);
+                if (!expectedIdentity.empty() && expectedIdentity != candidate._identity) throw std::runtime_error{"Bot source changed"};
+            }
+            else candidate.Attach(path, native, true, expectedIdentity);
+            *this = std::move(candidate);
         }
 
+        // 处理完来源记录后持久提交 cursor；正文只进入独立 History/Memory 流程。
+        // Args: record: 最近读取的下一条记录。 Returns: 无。 Raises: 非顺序提交或持久化错误。
         void Commit(const Record& record, bool durable = true)
         {
             if (record.begin != _offset || record.end <= record.begin) throw std::runtime_error{"CursorOrderMismatch"};

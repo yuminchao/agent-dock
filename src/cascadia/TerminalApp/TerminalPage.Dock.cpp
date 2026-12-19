@@ -618,6 +618,8 @@ namespace winrt::TerminalApp::implementation
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
             const auto choice = nav->BotChoice();
             choice.Items().Clear();
+            ++page->_dockBotSettingsGeneration;
+            nav->BotReplace().Visibility(Visibility::Collapsed);
             nav->BotApply().IsEnabled(false);
             nav->BotCancel().Visibility(page->_dockCandidate ? Visibility::Visible : Visibility::Collapsed);
             notify({});
@@ -640,9 +642,9 @@ namespace winrt::TerminalApp::implementation
                     Visibility::Visible : Visibility::Collapsed);
                 nav->BotRebuild().Tag(box_value(hstring{state.agent}));
                 nav->BotReplace().IsChecked(false);
-                nav->BotReplace().Visibility(nav->BotRebuild().Visibility() == Visibility::Visible &&
-                    state.CanReplace(page->_dockFailedAgent, page->_dockFailedNative) &&
-                    _DockBotSourceMissing(page->_dockFailedAgent, page->_dockFailedNative) ? Visibility::Visible : Visibility::Collapsed);
+                if (nav->BotRebuild().Visibility() == Visibility::Visible &&
+                    state.CanReplace(page->_dockFailedAgent, page->_dockFailedNative))
+                    page->_DockCheckBotReplacement(page->_dockBotSettingsGeneration);
                 nav->BotReplaceText().Text(L"确认替换恢复失败的 " + std::wstring{label(page->_dockFailedAgent)} + L" 会话 " + page->_dockFailedNative);
                 nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
                 nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :
@@ -671,7 +673,7 @@ namespace winrt::TerminalApp::implementation
                     return;
                 }
                 const bool replace = nav->BotReplace().Visibility() == Visibility::Visible && nav->BotReplace().IsChecked().Value();
-                if (replace && target != page->_dockFailedAgent)
+                if (replace && (target != page->_dockFailedAgent || unbox_value<hstring>(nav->BotReplace().Tag()) != page->_dockFailedNative))
                     return nav->BotHint().Text(L"所选 Agent 与待替换的会话不符。");
                 if (replace || (nav->BotRebuild().Visibility() == Visibility::Visible && nav->BotRebuild().IsChecked().Value()))
                 {
@@ -704,6 +706,24 @@ namespace winrt::TerminalApp::implementation
                 }
             }
         });
+    }
+
+    // Args: generation 为设置打开序号。忽略已过期的目录结果，确认时仍核对本次显示的原生 ID。
+    safe_void_coroutine TerminalPage::_DockCheckBotReplacement(uint64_t generation)
+    {
+        const auto weak = get_weak();
+        const auto agent = _dockFailedAgent;
+        const auto native = _dockFailedNative;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        if (!_DockBotSourceMissing(agent, native)) co_return;
+        co_await ui;
+        const auto page = weak.get();
+        if (!page || page->_dockBotSettingsGeneration != generation || page->_dockBot || page->_dockCandidate ||
+            page->_dockFailedAgent != agent || page->_dockFailedNative != native) co_return;
+        const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+        nav->BotReplace().Tag(box_value(hstring{native}));
+        nav->BotReplace().Visibility(Windows::UI::Xaml::Visibility::Visible);
     }
 
     // 加载用户登记并连接弱引用事件；加载错误仅显示，不保存覆盖原文件。

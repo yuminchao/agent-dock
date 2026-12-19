@@ -100,7 +100,9 @@ namespace agent_dock
             if(_kind!=AgentKind::Codex||!_preboundNative||!_rootProcess||!SourceAlive())return false;
             if(!_boundTranscript.empty())return true;
             try{
-                const auto source=DockNativeTranscript::ReadKnownSource(_checkpoint,_binding.nativeSessionId);
+                const auto checkpoint = _binding.workspaceId == "bot:default" ?
+                    DockNativeTranscript::BotCheckpoint(_checkpoint, _binding.nativeSessionId) : _checkpoint;
+                const auto source=DockNativeTranscript::ReadKnownSource(checkpoint,_binding.nativeSessionId);
                 DockNativeTranscript::FirstRecord(source.path,[&](const Json::Value& header){
                     if(!SourceAlive()||!CodexDiscoveryMatches(header,_binding.nativeSessionId,_cwd,0,Now()))throw std::runtime_error{"ResumeSourceMismatch"};
                     auto sinks=std::make_unique<DockTranscriptSinks>(_binding,_kind,_cwd,_checkpoint,_history,[this](const std::string& status){Status(status);},_memory,[this]{return SourceAlive();});
