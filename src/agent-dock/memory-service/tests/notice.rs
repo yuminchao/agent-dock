@@ -254,3 +254,37 @@ fn changed_instructions_refresh_snapshot_with_unchanged_file_revisions() {
         "none"
     );
 }
+
+#[test]
+fn invalid_instructions_leave_file_notices_available_and_refresh_after_repair() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "initial");
+    let original = prepare(&mut host, &channel, "start");
+    assert_eq!(
+        ack(&mut host, &channel, "start", &original)["result"]["acknowledged"],
+        true
+    );
+    std::fs::write(root.path().join("memory-instructions.md"), [0xff]).unwrap();
+    assert_eq!(prepare(&mut host, &channel, "no changes")["mode"], "none");
+
+    write(&mut host, &channel, "project", "one.md");
+    let delta = prepare(&mut host, &channel, "delta");
+    assert_eq!(delta["mode"], "delta");
+    assert_eq!(delta["changes"][0]["name"], "one.md");
+    assert_eq!(
+        ack(&mut host, &channel, "delta", &delta)["result"]["acknowledged"],
+        true
+    );
+    assert_eq!(prepare(&mut host, &channel, "after delta")["mode"], "none");
+
+    agent_dock_memory::instructions::save(root.path(), "repaired maintenance text").unwrap();
+    let updated = prepare(&mut host, &channel, "repaired");
+    assert_eq!(updated["mode"], "snapshot");
+    assert_eq!(updated["from"], delta["upper"]);
+    assert_eq!(updated["upper"], delta["upper"]);
+    assert_eq!(
+        updated["opening"]["contract"]["instructions"],
+        "repaired maintenance text"
+    );
+}

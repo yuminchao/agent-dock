@@ -97,6 +97,8 @@ pub fn parse(input: &[u8]) -> Result<Value, serde_json::Error> {
 pub trait Backend {
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str>;
 
+    /// 查询可用于 MCP 初始化的当前记忆规范。
+    /// Args: 无。Returns: 可选的后端响应。Raises: 无。
     fn initialize_contract(&mut self) -> Option<Value> {
         None
     }

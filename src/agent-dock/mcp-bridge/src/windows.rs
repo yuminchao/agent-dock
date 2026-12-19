@@ -264,7 +264,7 @@ fn connect(path: &[u16], parent: &Handle, deadline: Instant) -> io::Result<Handl
 }
 
 /// 验证服务 PID、同用户 SID 和稳定进程创建时间后交换一次 JSONL。
-/// Args: name: 公共管道名；pid: 预期宿主；bytes: 请求。Returns: 响应帧。Raises: 固定 I/O 错误。
+/// Args: name 为公共管道名，host 为预期宿主，bytes 为请求，timeout 为传输期限。Returns: 响应帧。Raises: 固定 I/O 错误。
 pub fn exchange(name: &str, host: &Host, bytes: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
     // 仅剥离一次规范本机前缀，其余输入仍须满足原短名称白名单。
     let name = name.strip_prefix(r"\\.\pipe\").unwrap_or(name);

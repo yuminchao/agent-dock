@@ -27,7 +27,7 @@ impl Client {
     }
 
     /// 调用已绑定会话管道，不重试任何请求。
-    /// Args: method/params: 白名单内层调用。Returns: 相关响应。Raises: 固定不可用错误。
+    /// Args: method/params 为白名单内层调用，timeout 为传输期限。Returns: 相关响应。Raises: 固定不可用错误。
     fn exchange(
         &mut self,
         method: &str,
@@ -69,6 +69,8 @@ impl Backend for Client {
         self.exchange(method, params, Duration::from_secs(10))
     }
 
+    /// 在初始化时通过绑定宿主限时读取记忆规范。
+    /// Args: 无。Returns: 规范响应，传输失败时返回空值。Raises: 无。
     fn initialize_contract(&mut self) -> Option<Value> {
         self.exchange("memory.contract", json!({}), Duration::from_secs(1))
             .ok()

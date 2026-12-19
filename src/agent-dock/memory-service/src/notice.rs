@@ -54,7 +54,7 @@ struct Batch {
     expires: Instant,
     force_snapshot: bool,
     scopes: Vec<Window>,
-    instructions_digest: String,
+    instructions_digest: Option<String>,
     result: Value,
 }
 
@@ -247,15 +247,20 @@ impl Notices {
                 &json!({"personal":batch.upper[0],"project":batch.upper[1]}),
             ));
         }
-        let contract = crate::contract::contract(crate::instructions::load(root)?);
-        let instructions_digest = contract["instructions_digest"]
-            .as_str()
-            .expect("contract always includes the instructions digest");
+        let contract = crate::instructions::load(root).map(crate::contract::contract);
+        let instructions_digest = contract.as_ref().ok().map(|contract| {
+            contract["instructions_digest"]
+                .as_str()
+                .expect("contract always includes the instructions digest")
+        });
         if let Some((id, batch)) = self.pending.iter().find(|(_, b)| {
             b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot
         }) {
             let db = store.notice_db();
-            let mut reusable = batch.instructions_digest == instructions_digest;
+            let mut reusable = match instructions_digest {
+                Some(digest) => batch.instructions_digest.as_deref() == Some(digest),
+                None => batch.result["mode"] == "delta",
+            };
             for scope in &batch.scopes {
                 let current =
                     prepare(db, &key, &scope.scope, db_generation).map_err(unavailable)?;
@@ -291,7 +296,7 @@ impl Notices {
             .map_err(unavailable)?;
         tx.commit().map_err(unavailable)?;
         let snapshot = force_snapshot
-            || previous_digest.as_deref() != Some(instructions_digest)
+            || instructions_digest.is_some_and(|digest| previous_digest.as_deref() != Some(digest))
             || prepared.iter().any(|p| p.window.snapshot);
         let from = json!({"personal":prepared[0].window.from,"project":prepared[1].window.from});
         if !snapshot && prepared.iter().all(|p| p.changes.is_empty()) {
@@ -304,7 +309,9 @@ impl Notices {
         {
             return Err(MemoryError::Busy);
         }
+        let batch_digest = instructions_digest.map(str::to_owned);
         let opening = if snapshot {
+            let contract = contract?;
             let opening = store.opening_locked(context)?;
             let notes: Vec<_> = opening
                 .notes
@@ -352,7 +359,7 @@ impl Notices {
                 expires: time + LIFETIME,
                 force_snapshot,
                 scopes: prepared.into_iter().map(|p| p.window).collect(),
-                instructions_digest: instructions_digest.to_owned(),
+                instructions_digest: batch_digest,
                 result: result.clone(),
             },
         );
@@ -398,13 +405,15 @@ impl Notices {
                 _ => MemoryError::Unavailable,
             })?;
         }
-        if batch.result["mode"] == "snapshot" {
+        if batch.result["mode"] == "snapshot"
+            && let Some(digest) = &batch.instructions_digest
+        {
             tx.execute(
                 "INSERT INTO dock_memory_instructions_cursor(session_key,digest,ctime,mtime)
                  VALUES (?1,?2,?3,?3)
                  ON CONFLICT(session_key) DO UPDATE SET
                  digest=excluded.digest,isvalid=1,mtime=excluded.mtime",
-                params![key, batch.instructions_digest, t],
+                params![key, digest, t],
             )
             .map_err(unavailable)?;
         }
