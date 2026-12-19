@@ -324,6 +324,7 @@ namespace agent_dock
                                 sequence = through.asUInt64();
                             }
                             _historyCursor.Commit(record, next.Idle());
+                            if (next.Aborted() && _status) _status("BotAborted:" + std::to_string(record.end));
                             if (sequence && _status) _status("BotCompleted:" + std::to_string(sequence));
                             _botTurns = std::move(next);
                         }

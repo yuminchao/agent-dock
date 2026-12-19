@@ -163,6 +163,7 @@ namespace winrt::TerminalApp::implementation
                 if (const auto active = owner.lock())
                 {
                     if (status == "BotStored") active->activity.Stored();
+                    else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
                     else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
                     else if (status == "BotBusy" || status == "BotHistoryUnavailable" || status == "TranscriptUnavailable")
                         active->activity.Busy();

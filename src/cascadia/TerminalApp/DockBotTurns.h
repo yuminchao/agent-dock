@@ -8,7 +8,7 @@ namespace agent_dock
     class BotActivity
     {
         std::atomic_uint64_t _generation{};
-        std::atomic_uint64_t _pending{}, _lastCompleted{};
+        std::atomic_uint64_t _pending{}, _lastCompleted{}, _lastAborted{};
         std::atomic_bool _stored{};
     public:
         // 提交后等待原生记录，禁止旧的轮询结果重新开放切换。
@@ -16,17 +16,23 @@ namespace agent_dock
         // 标记来源变动并使旧交接失效。
         void Busy() noexcept { _stored = false; ++_generation; }
         // Args: sequence 为按原生记录顺序提交的历史序号，每个新序号最多解除一次等待。
-        void Completed(uint64_t sequence) noexcept
+        void Completed(uint64_t sequence) noexcept { Resolve(_lastCompleted, sequence); }
+        // Args: end 为已提交的取消记录末尾位置，与历史序号分别去重。
+        void Aborted(uint64_t end) noexcept { Resolve(_lastAborted, end); }
+    private:
+        // Args: watermark 为来源进度，sequence 为已确认的终止事件位置。
+        void Resolve(std::atomic_uint64_t& watermark, uint64_t sequence) noexcept
         {
-            auto last = _lastCompleted.load();
+            auto last = watermark.load();
             do
             {
                 if (sequence <= last) return;
-            } while (!_lastCompleted.compare_exchange_weak(last, sequence));
+            } while (!watermark.compare_exchange_weak(last, sequence));
             ++_generation;
             auto count = _pending.load();
             while (count && !_pending.compare_exchange_weak(count, count - 1)) {}
         }
+    public:
         // 来源已读至完整轮次末尾。
         void Stored() noexcept { _stored = true; }
         // Returns: 当前无提交等待且已追平来源。
@@ -40,8 +46,11 @@ namespace agent_dock
     class BotTurns
     {
         Json::Value _user;
-        bool _started{};
+        std::string _turnId;
+        bool _started{}, _aborted{};
     public:
+        // Returns: 最近一条记录是否取消了正在处理的轮次。
+        bool Aborted() const noexcept { return _aborted; }
         // Returns: 当前没有待完成轮次。
         bool Idle() const noexcept { return !_started && _user.isNull(); }
 
@@ -49,14 +58,28 @@ namespace agent_dock
         // Returns: 完整轮次或空。Raises: 身份不一致或轮次缺失。
         Json::Value Accept(const Json::Value& row, uint64_t offset, const std::string& agent, const std::string& native)
         {
+            _aborted = false;
             std::string text, id = std::to_string(offset);
             bool user{};
             if (agent == "codex")
             {
                 if (row["type"] != "event_msg") return {};
                 const auto& event = row["payload"];
-                if (event["type"] == "task_started") { _started = true; return {}; }
-                if (event["type"] == "turn_aborted") { _started = false; _user = {}; return {}; }
+                if (event["type"] == "task_started")
+                {
+                    _turnId = event["turn_id"].asString();
+                    _started = true;
+                    return {};
+                }
+                if (event["type"] == "turn_aborted")
+                {
+                    if (Idle() || (!_turnId.empty() && event["turn_id"] != _turnId)) return {};
+                    _aborted = true;
+                    _turnId.clear();
+                    _started = false;
+                    _user = {};
+                    return {};
+                }
                 user = event["type"] == "user_message";
                 if (!user && event["type"] != "task_complete") return {};
                 text = event[user ? "message" : "last_agent_message"].asString();
@@ -97,6 +120,7 @@ namespace agent_dock
             params["messages"].append(_user);
             params["messages"].append(message);
             _user = {};
+            _turnId.clear();
             _started = false;
             return params;
         }
