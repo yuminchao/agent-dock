@@ -190,8 +190,10 @@ namespace agent_dock
                     entries.emplace(s.id, std::move(e));
                 }
         }
-        // 生成所有窗口共用的项目和会话。Returns: 按侧栏顺序排列的项目。
-        std::vector<WorkspaceView> BuildWorkspaces() const
+        // 生成所有窗口共用的项目和会话。
+        // Args: botExecutables 为发布快照时收集的本机助手入口。
+        // Returns: 按侧栏顺序排列的项目。Raises: 读取存储或分配内存失败。
+        std::vector<WorkspaceView> BuildWorkspaces(std::map<std::wstring, std::wstring>* botExecutables = nullptr) const
         {
             std::vector<WorkspaceView> result;
             for (const auto& w : store->Workspaces())
@@ -207,6 +209,11 @@ namespace agent_dock
                 for (const auto& c : store->Clients(w.id))
                 {
                     if (ports.agentEnabled && !ports.agentEnabled(c.kind)) continue;
+                    if (botExecutables && c.distribution.empty() && !c.executable.empty())
+                    {
+                        if (c.kind == AgentKind::Codex) botExecutables->try_emplace(L"codex", c.executable);
+                        if (c.kind == AgentKind::ClaudeCode) botExecutables->try_emplace(L"claude-code", c.executable);
+                    }
                     AgentView agent{ w.id, c.id, AgentName(c.kind), {}, c.kind };
                     // 等待原生身份回报期间，暂缓展示同期扫描导入的候选，保留登记供精确合并。
                     uint64_t earliestDraft{};
@@ -243,7 +250,7 @@ namespace agent_dock
         void Publish()
         {
             WorkbenchSnapshot result;
-            result.workspaces = BuildWorkspaces();
+            result.workspaces = BuildWorkspaces(&result.botExecutables);
             {
                 std::lock_guard lock{ gate };
                 result.revision = published.revision + 1;

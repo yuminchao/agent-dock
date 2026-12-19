@@ -579,21 +579,8 @@ namespace winrt::TerminalApp::implementation
                 if (!message.empty()) nav->StatusText().Text(message);
             }
         };
-        const auto clients = [weak] {
-            std::map<std::wstring, std::wstring> paths;
-            if (const auto page = weak.get())
-                if (const auto model = page->_DockSnapshot())
-                    for (const auto& workspace : model->Workspaces())
-                        for (const auto& client : model->Clients(workspace.id))
-                        {
-                            if (!client.distribution.empty() || client.executable.empty()) continue;
-                            if (client.kind == AgentKind::Codex) paths.try_emplace(L"codex", client.executable);
-                            if (client.kind == AgentKind::ClaudeCode) paths.try_emplace(L"claude-code", client.executable);
-                        }
-            return paths;
-        };
         notify({});
-        sidebar->BotButton().Click([weak, clients, notify](auto&&, auto&&) {
+        sidebar->BotButton().Click([weak, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
@@ -603,7 +590,7 @@ namespace winrt::TerminalApp::implementation
                 if (page->_dockCandidate) return nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
                 if (!page->_dockBot && RequestBotFocus()) return;
                 const auto state = LoadBotState();
-                const auto paths = clients();
+                const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
                 switch (DecideBot(!!page->_dockBot, paths.contains(state.agent)))
                 {
                 case BotAction::Focus: page->_DockOpenBot({}, notify); break;
@@ -613,7 +600,7 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
         });
-        sidebar->BotSettingsFlyout().Opening([weak, clients, label, notify](auto&&, auto&&) {
+        sidebar->BotSettingsFlyout().Opening([weak, label, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
@@ -627,7 +614,7 @@ namespace winrt::TerminalApp::implementation
             try
             {
                 const auto state = LoadBotState();
-                const auto paths = clients();
+                const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
                 for (const auto& entry : paths)
                 {
                     Windows::UI::Xaml::Controls::ComboBoxItem item;
@@ -637,6 +624,10 @@ namespace winrt::TerminalApp::implementation
                     if (entry.first == (state.pendingAgent.empty() ? state.agent : state.pendingAgent))
                         choice.SelectedItem(item);
                 }
+                if (paths.size() == 1 && state.agent.empty() && state.pendingAgent.empty())
+                    choice.SelectedIndex(0);
+                choice.PlaceholderText(paths.empty() ? L"暂无可用 Agent" : L"选择 Agent");
+                choice.IsEnabled(!paths.empty() && !page->_dockCandidate);
                 nav->BotApply().IsEnabled(!paths.empty() && !page->_dockCandidate);
                 nav->BotRebuild().IsChecked(false);
                 nav->BotRebuild().Visibility(!page->_dockBot && !page->_dockCandidate && !state.bindings.empty() ?
@@ -655,7 +646,7 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...) { nav->BotHint().Text(L"助手配置不可用，请检查 bot.json。"); }
         });
-        sidebar->BotApply().Click([weak, clients, notify](auto&&, auto&&) {
+        sidebar->BotApply().Click([weak, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
@@ -664,7 +655,7 @@ namespace winrt::TerminalApp::implementation
                 const auto item = nav->BotChoice().SelectedItem().try_as<Windows::UI::Xaml::Controls::ComboBoxItem>();
                 if (!item) return nav->BotHint().Text(L"请选择 Agent。");
                 const std::wstring target{unbox_value<hstring>(item.Tag())};
-                const auto executable = clients().at(target);
+                const auto executable = page->_dockWorkbenchSnapshot.botExecutables.at(target);
                 if (page->_dockBot)
                 {
                     if (nav->BotApply().Content().as<hstring>() != L"确认切换")

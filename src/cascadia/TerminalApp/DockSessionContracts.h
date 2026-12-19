@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "DockTypes.h"
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <vector>
 namespace agent_dock
@@ -185,6 +186,8 @@ namespace agent_dock
         // 服务初始化状态独立于业务会话状态；Controller 的快照已准备就绪。
         WorkbenchModelPhase modelPhase{ WorkbenchModelPhase::Ready };
         std::optional<OperationError> modelError;
+        // Bot 启动入口只取启用且已在本机配置的原生 CLI，按类型去重。
+        std::map<std::wstring, std::wstring> botExecutables;
     };
     // 不可写的 UI 查询投影，不持有 Store 或文件路径。
     struct DockReadView

@@ -677,6 +677,13 @@ namespace TerminalAppLocalTests
                 botSidebar->BotSettingsFlyout().ShowAt(botSidebar->BotSettingsButton());
                 servicePump();
                 if (page->_dockBotSettingsGeneration != settingsGeneration + 1 || page->_tabs.Size() != 0) return 271;
+                const auto botChoice = botSidebar->BotChoice();
+                std::printf("BotPicker Count=%u Selected=%d Enabled=%d\n",
+                            botChoice.Items().Size(), botChoice.SelectedIndex(), botSidebar->BotApply().IsEnabled());
+                std::fflush(stdout);
+                if (botChoice.Items().Size() != 1 || botChoice.SelectedIndex() != 0 || !botSidebar->BotApply().IsEnabled()) return 273;
+                const auto botItem = botChoice.SelectedItem().as<Controls::ComboBoxItem>();
+                if (unbox_value<hstring>(botItem.Content()) != L"Codex" || unbox_value<hstring>(botItem.Tag()) != L"codex") return 274;
                 botSidebar->BotSettingsFlyout().Hide();
                 servicePump();
                 std::puts("BotSettingsOpensWithoutTerminal=PASS");
