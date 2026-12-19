@@ -164,3 +164,54 @@ fn cleanup_changes_epoch_and_delta_is_bounded_across_scopes() {
     );
     assert_eq!(prepare(&mut host, &channel, "next")["mode"], "none");
 }
+
+#[test]
+fn unacknowledged_refresh_keeps_confirmed_cursor_on_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "one");
+    write(&mut host, &channel, "project", "one.md");
+    let baseline = prepare(&mut host, &channel, "start");
+    assert_eq!(
+        ack(&mut host, &channel, "start", &baseline)["result"]["acknowledged"],
+        true
+    );
+    write(&mut host, &channel, "project", "two.md");
+    let mut request = turn("memory.notice.prepare", &channel, "force");
+    request["force_snapshot"] = json!(true);
+    assert_eq!(call(&mut host, request)["result"]["mode"], "snapshot");
+    drop(host);
+
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "restart");
+    let delta = prepare(&mut host, &channel, "next");
+    assert_eq!(delta["mode"], "delta");
+    assert_eq!(delta["from"]["project"], 1);
+    assert_eq!(delta["changes"][0]["name"], "two.md");
+}
+
+#[test]
+fn delivered_batches_free_pending_slots_and_empty_turns_bypass_capacity() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "one");
+    for i in 0..257 {
+        let id = i.to_string();
+        let mut request = turn("memory.notice.prepare", &channel, &id);
+        request["force_snapshot"] = json!(true);
+        let repeat = request.clone();
+        let batch = call(&mut host, request)["result"].clone();
+        assert_eq!(batch["mode"], "snapshot");
+        assert_eq!(
+            ack(&mut host, &channel, &id, &batch)["result"]["acknowledged"],
+            true
+        );
+        assert_eq!(call(&mut host, repeat)["result"]["mode"], "none");
+    }
+    for i in 0..256 {
+        let mut request = turn("memory.notice.prepare", &channel, "unconfirmed");
+        request["native_session"] = json!(format!("other-{i}"));
+        assert_eq!(call(&mut host, request)["result"]["mode"], "snapshot");
+    }
+    assert_eq!(prepare(&mut host, &channel, "empty")["mode"], "none");
+}

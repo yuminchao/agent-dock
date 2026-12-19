@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -43,6 +43,7 @@ impl Turn {
 #[derive(Default)]
 pub(crate) struct Notices {
     pending: HashMap<String, Batch>,
+    completed: VecDeque<Completed>,
 }
 
 struct Batch {
@@ -52,19 +53,31 @@ struct Batch {
     generation: u64,
     expires: Instant,
     force_snapshot: bool,
-    delivered: bool,
-    scopes: Vec<Prepared>,
+    scopes: Vec<Window>,
     result: Value,
 }
 
-#[derive(Clone)]
+struct Completed {
+    channel: String,
+    turn: Turn,
+    generation: u64,
+    expires: Instant,
+    force_snapshot: bool,
+    from: Value,
+    upper: Value,
+}
+
 struct Prepared {
+    window: Window,
+    changes: BTreeMap<String, (String, i64)>,
+}
+
+struct Window {
     scope: String,
     from: Option<i64>,
     upper: i64,
-    epoch: i64,
+    epoch: Option<i64>,
     snapshot: bool,
-    changes: BTreeMap<String, (String, i64)>,
 }
 
 /// 在数据库迁移事务中安装会话游标和历史清理触发器。
@@ -101,11 +114,13 @@ fn prepare(db: &Connection, key: &str, scope: &str, generation: i64) -> rusqlite
         )
         .optional()?;
     let mut batch = Prepared {
-        scope: scope.to_owned(),
-        from: cursor.filter(|c| c.3).map(|c| c.0),
-        upper,
-        epoch: cursor.map_or(0, |c| c.1),
-        snapshot: true,
+        window: Window {
+            scope: scope.to_owned(),
+            from: cursor.filter(|c| c.3).map(|c| c.0),
+            upper,
+            epoch: cursor.map(|c| c.1),
+            snapshot: true,
+        },
         changes: BTreeMap::new(),
     };
     let Some((from, _, _, _)) =
@@ -133,7 +148,7 @@ fn prepare(db: &Connection, key: &str, scope: &str, generation: i64) -> rusqlite
         last = rev;
         batch.changes.insert(name, (cause, rev));
     }
-    batch.snapshot = last != upper;
+    batch.window.snapshot = last != upper;
     Ok(batch)
 }
 
@@ -151,7 +166,13 @@ fn clock(db: &Connection, scope: &str) -> rusqlite::Result<(i64, i64)> {
 /// 在写事务中确认已验证的批次上界，允许同基线的乱序回执。
 /// Args: batch 为服务端取回的作用域计划，t 为 UTC 毫秒。
 /// Returns: 提交结果。Raises: 失效批次或 SQLite 错误。
-fn ack(db: &Connection, key: &str, batch: &Prepared, t: i64) -> rusqlite::Result<()> {
+fn ack(
+    db: &Connection,
+    key: &str,
+    batch: &Window,
+    t: i64,
+    generation: i64,
+) -> rusqlite::Result<()> {
     let (upper, floor) = clock(db, &batch.scope)?;
     if batch.upper > upper
         || batch.upper < floor
@@ -159,11 +180,30 @@ fn ack(db: &Connection, key: &str, batch: &Prepared, t: i64) -> rusqlite::Result
     {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
-    let updated = db.execute(
-        "UPDATE dock_memory_cursor SET last_announced_rev=MAX(last_announced_rev,?4),
+    let updated = if batch.snapshot {
+        match batch.epoch {
+            None => db.execute(
+                "INSERT OR IGNORE INTO dock_memory_cursor
+                 (session_key,scope,last_announced_rev,epoch,generation,isvalid,ctime,mtime)
+                 VALUES(?1,?2,?3,random(),?4,1,?5,?5)",
+                params![key, batch.scope, batch.upper, generation, t],
+            )?,
+            Some(epoch) => db.execute(
+                "UPDATE dock_memory_cursor SET last_announced_rev=
+                    CASE WHEN isvalid=1 AND generation=?5 AND last_announced_rev<=?7
+                         THEN MAX(last_announced_rev,?4) ELSE ?4 END,
+                    epoch=random(),generation=?5,isvalid=1,mtime=?6
+                 WHERE session_key=?1 AND scope=?2 AND epoch=?3",
+                params![key, batch.scope, epoch, batch.upper, generation, t, upper],
+            )?,
+        }
+    } else {
+        db.execute(
+            "UPDATE dock_memory_cursor SET last_announced_rev=MAX(last_announced_rev,?4),
                    isvalid=1,mtime=?5 WHERE session_key=?1 AND scope=?2 AND epoch=?3",
-        params![key, batch.scope, batch.epoch, batch.upper, t],
-    )?;
+            params![key, batch.scope, batch.epoch, batch.upper, t],
+        )?
+    };
     if updated != 1 {
         return Err(rusqlite::Error::QueryReturnedNoRows);
     }
@@ -189,38 +229,34 @@ impl Notices {
         let db_generation = i64::try_from(generation).map_err(|_| MemoryError::Unavailable)?;
         self.pending
             .retain(|_, b| b.expires > time && b.generation == generation);
+        self.completed
+            .retain(|b| b.expires > time && b.generation == generation);
+        if let Some(batch) = self
+            .completed
+            .iter()
+            .find(|b| b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot)
+        {
+            return Ok(empty(&batch.from, &batch.upper));
+        }
         if let Some((id, batch)) = self.pending.iter().find(|(_, b)| {
             b.channel == channel && b.turn == turn && b.force_snapshot == force_snapshot
         }) {
-            if batch.delivered {
-                let mut result = batch.result.clone();
-                result["mode"] = json!("none");
-                result["batch_id"] = Value::Null;
-                result["changes"] = json!([]);
-                result["remaining"] = json!(0);
-                result["notice"] = json!("");
-                result["opening"] = Value::Null;
-                return Ok(result);
-            }
             let db = store.notice_db();
             let mut reusable = true;
             for scope in &batch.scopes {
                 let current =
                     prepare(db, &key, &scope.scope, db_generation).map_err(unavailable)?;
                 let (_, floor) = clock(db, &scope.scope).map_err(unavailable)?;
-                reusable &= current.epoch == scope.epoch
-                    && scope.upper <= current.upper
+                reusable &= current.window.epoch == scope.epoch
+                    && scope.upper <= current.window.upper
                     && scope.upper >= floor
-                    && (scope.snapshot || !current.snapshot);
+                    && (scope.snapshot || !current.window.snapshot);
             }
             if reusable {
                 return Ok(batch.result.clone());
             }
             let id = id.clone();
             self.pending.remove(&id);
-        }
-        if self.pending.len() >= LIMIT {
-            return Err(MemoryError::Busy);
         }
         let (project, _) = Scope::Project(context.workspace_id.clone()).resolve(context)?;
         let scopes = [String::new(), project.ok_or(MemoryError::InvalidPath)?];
@@ -233,7 +269,19 @@ impl Notices {
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(unavailable)?;
         tx.commit().map_err(unavailable)?;
-        let opening = if force_snapshot || prepared.iter().any(|p| p.snapshot) {
+        let snapshot = force_snapshot || prepared.iter().any(|p| p.window.snapshot);
+        let from = json!({"personal":prepared[0].window.from,"project":prepared[1].window.from});
+        if !snapshot && prepared.iter().all(|p| p.changes.is_empty()) {
+            return Ok(empty(
+                &from,
+                &json!({"personal":prepared[0].window.upper,"project":prepared[1].window.upper}),
+            ));
+        }
+        if self.pending.len() >= LIMIT && !(snapshot && self.pending.values().any(|b| b.key == key))
+        {
+            return Err(MemoryError::Busy);
+        }
+        let opening = if snapshot {
             let opening = store.opening_locked(context)?;
             let contract = crate::contract::contract(crate::instructions::load(root)?);
             let notes: Vec<_> = opening
@@ -249,50 +297,27 @@ impl Notices {
             let opening = json!({"personal_summary":opening.personal_summary,
                 "project_summary":opening.project_summary,"notes":notes,
                 "problems":opening.problems,"contract":contract});
-            let tx =
-                rusqlite::Transaction::new_unchecked(db, rusqlite::TransactionBehavior::Immediate)
-                    .map_err(unavailable)?;
-            let t = crate::runtime::now() as i64;
+            let tx = db.unchecked_transaction().map_err(unavailable)?;
             for p in &mut prepared {
-                p.snapshot = true;
+                p.window.snapshot = true;
                 p.changes.clear();
-                p.upper = clock(&tx, &p.scope).map_err(unavailable)?.0;
-                p.epoch = tx.query_row(
-                    "INSERT INTO dock_memory_cursor(session_key,scope,last_announced_rev,epoch,generation,isvalid,ctime,mtime)
-                     VALUES(?1,?2,-1,random(),?3,0,?4,?4)
-                     ON CONFLICT(session_key,scope) DO UPDATE SET last_announced_rev=-1,epoch=random(),
-                         generation=excluded.generation,isvalid=0,mtime=excluded.mtime
-                     RETURNING epoch",
-                    params![key, p.scope, db_generation, t], |r| r.get(0),
-                ).map_err(unavailable)?;
+                p.window.upper = clock(&tx, &p.window.scope).map_err(unavailable)?.0;
             }
             tx.commit().map_err(unavailable)?;
             Some(opening)
         } else {
             None
         };
-        let snapshot = opening.is_some();
         let (changes, remaining, notice) = render(&prepared);
-        let mode = if snapshot {
-            "snapshot"
-        } else if changes.is_empty() {
-            "none"
-        } else {
-            "delta"
-        };
-        if mode == "none" {
-            return Ok(
-                json!({"mode":mode,"batch_id":null,"from":json!({"personal":prepared[0].from,"project":prepared[1].from}),
-                "upper":json!({"personal":prepared[0].upper,"project":prepared[1].upper}),
-                "changes":changes,"remaining":remaining,"notice":notice,"opening":null}),
-            );
-        }
+        let mode = if snapshot { "snapshot" } else { "delta" };
         let id: String = store
             .notice_db()
             .query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0))
             .map_err(unavailable)?;
-        let from = json!({"personal":prepared[0].from,"project":prepared[1].from});
-        let upper = json!({"personal":prepared[0].upper,"project":prepared[1].upper});
+        let upper = json!({"personal":prepared[0].window.upper,"project":prepared[1].window.upper});
+        if snapshot {
+            self.pending.retain(|_, batch| batch.key != key);
+        }
         let result = json!({"mode":mode,"batch_id":id,"from":from,"upper":upper,
             "changes":changes,"remaining":remaining,"notice":notice,"opening":opening});
         self.pending.insert(
@@ -304,8 +329,7 @@ impl Notices {
                 generation,
                 expires: time + LIFETIME,
                 force_snapshot,
-                delivered: false,
-                scopes: prepared,
+                scopes: prepared.into_iter().map(|p| p.window).collect(),
                 result: result.clone(),
             },
         );
@@ -328,14 +352,13 @@ impl Notices {
         let key = turn.key(context)?;
         let batch = self
             .pending
-            .get_mut(id)
+            .get(id)
             .filter(|b| {
                 b.channel == channel
                     && b.key == key
                     && b.turn == turn
                     && b.generation == generation
                     && b.expires > Instant::now()
-                    && !b.delivered
                     && &b.result["upper"] == upper
             })
             .ok_or(MemoryError::Forbidden)?;
@@ -345,20 +368,39 @@ impl Notices {
         )
         .map_err(unavailable)?;
         let t = crate::runtime::now() as i64;
+        let db_generation = i64::try_from(generation).map_err(|_| MemoryError::Unavailable)?;
         for scope in &batch.scopes {
-            ack(&tx, &key, scope, t).map_err(|e| match e {
+            ack(&tx, &key, scope, t, db_generation).map_err(|e| match e {
                 rusqlite::Error::QueryReturnedNoRows => MemoryError::Forbidden,
                 _ => MemoryError::Unavailable,
             })?;
         }
         tx.commit().map_err(unavailable)?;
-        batch.delivered = true;
+        let batch = self.pending.remove(id).expect("validated pending batch");
+        if self.completed.len() >= LIMIT {
+            self.completed.pop_front();
+        }
+        self.completed.push_back(Completed {
+            channel: batch.channel,
+            turn: batch.turn,
+            generation,
+            expires: batch.expires,
+            force_snapshot: batch.force_snapshot,
+            from: batch.result["from"].clone(),
+            upper: batch.result["upper"].clone(),
+        });
         Ok(())
     }
 
     pub(crate) fn release(&mut self, channel: &str) {
         self.pending.retain(|_, batch| batch.channel != channel);
+        self.completed.retain(|batch| batch.channel != channel);
     }
+}
+
+fn empty(from: &Value, upper: &Value) -> Value {
+    json!({"mode":"none","batch_id":null,"from":from,"upper":upper,
+        "changes":[],"remaining":0,"notice":"","opening":null})
 }
 
 fn unavailable(_: rusqlite::Error) -> MemoryError {
