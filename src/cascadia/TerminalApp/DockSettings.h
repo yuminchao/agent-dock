@@ -335,6 +335,30 @@ namespace agent_dock
         return result;
     }
 
+    // 在同一登录会话的窗口和进程间串行更新设置。Raises: 超时或系统调用失败。
+    struct SettingsGuard
+    {
+        wil::unique_handle handle{ CreateMutexW(nullptr, FALSE, L"Local\\AgentDock.Settings.Write.v1") };
+        SettingsGuard()
+        {
+            THROW_LAST_ERROR_IF_NULL(handle.get());
+            const auto result = WaitForSingleObject(handle.get(), 5000);
+            THROW_HR_IF(HRESULT_FROM_WIN32(ERROR_BUSY), result != WAIT_OBJECT_0 && result != WAIT_ABANDONED);
+        }
+        ~SettingsGuard() { ReleaseMutex(handle.get()); }
+    };
+
+    // 只修改指定字段。Args: mutate 在锁内修改最新设置。Returns: 写入结果。Raises: 读写错误。
+    template<typename F>
+    inline DockSettings EditSettings(const std::filesystem::path& path, F&& mutate)
+    {
+        SettingsGuard guard;
+        auto current = ParseSettingsFile(path);
+        mutate(current);
+        SaveSettings(path, current);
+        return current;
+    }
+
     // 加载 settings.json；若不存在则从旧配置迁移并写出带中文注释的默认配置文件。
     // Args: settingsPath: 目标路径；legacyDir: 旧 appearance.json/ssh.json 目录；legacyUpdateProxy: 旧注册表代理串。
     // Returns: 生效设置。Raises: 解析或写入错误。
@@ -342,6 +366,7 @@ namespace agent_dock
                                                  const std::filesystem::path& legacyDir,
                                                  const std::wstring& legacyUpdateProxy = {})
     {
+        SettingsGuard guard;
         if (std::filesystem::exists(settingsPath))
             return ParseSettingsFile(settingsPath);
 

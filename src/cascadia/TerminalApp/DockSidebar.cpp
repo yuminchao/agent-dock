@@ -64,10 +64,7 @@ namespace winrt::TerminalApp::implementation
             try
             {
                 const auto path = agent_dock::SettingsPath();
-                agent_dock::SaveSettings(path, _settings);
-                std::error_code ec;
-                const auto mtime = std::filesystem::last_write_time(path, ec);
-                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+                agent_dock::EditSettings(path, [&](auto& current) { current.appearance.theme = _settings.appearance.theme; });
             } catch(...) { }
         }
         _syncingSettingsUi = true;
@@ -90,10 +87,7 @@ namespace winrt::TerminalApp::implementation
             try
             {
                 const auto path = agent_dock::SettingsPath();
-                agent_dock::SaveSettings(path, _settings);
-                std::error_code ec;
-                const auto mtime = std::filesystem::last_write_time(path, ec);
-                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+                agent_dock::EditSettings(path, [&](auto& current) { current.appearance.sessionPreviewLimit = clamped; });
             } catch(...) { }
             if (SessionPreviewLimitChanged) SessionPreviewLimitChanged(clamped);
             if (SettingsChanged) SettingsChanged(_settings);
@@ -113,10 +107,7 @@ namespace winrt::TerminalApp::implementation
             try
             {
                 const auto path = agent_dock::SettingsPath();
-                agent_dock::SaveSettings(path, _settings);
-                std::error_code ec;
-                const auto mtime = std::filesystem::last_write_time(path, ec);
-                if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+                agent_dock::EditSettings(path, [&](auto& current) { current.startup.behavior = normalized; });
             } catch(...) { }
             if (SettingsChanged) SettingsChanged(_settings);
         }
@@ -184,15 +175,23 @@ namespace winrt::TerminalApp::implementation
         try
         {
             const auto path = agent_dock::SettingsPath();
-            auto settings = agent_dock::ParseSettingsFile(path);
-            if (settings.remoteProjects != _settings.remoteProjects || settings.remoteSync.serverUrl != _settings.remoteSync.serverUrl)
+            bool conflict{};
+            {
+                agent_dock::SettingsGuard guard;
+                auto settings = agent_dock::ParseSettingsFile(path);
+                conflict = settings.remoteProjects != _settings.remoteProjects || settings.remoteSync.serverUrl != _settings.remoteSync.serverUrl;
+                if (!conflict)
+                {
+                    settings.remoteProjects = std::move(refs);
+                    agent_dock::SaveSettings(path, settings);
+                    _settings.remoteProjects = std::move(settings.remoteProjects);
+                }
+            }
+            if (conflict)
             {
                 ReloadSettingsFromDisk(true);
                 return false;
             }
-            settings.remoteProjects = std::move(refs);
-            agent_dock::SaveSettings(path, settings);
-            _settings.remoteProjects = std::move(settings.remoteProjects);
             RefreshRemoteProjects();
             return true;
         }
@@ -204,6 +203,8 @@ namespace winrt::TerminalApp::implementation
     {
         const auto list = RemoteList(AgentTree());
         if (!list) return;
+        ui::ScrollViewer::SetVerticalScrollMode(list, ui::ScrollMode::Enabled);
+        ui::ScrollViewer::SetVerticalScrollBarVisibility(list, ui::ScrollBarVisibility::Auto);
         auto directory = ReadRemote(*this);
         auto refs = _settings.remoteProjects;
         rp::Names machines;
@@ -280,12 +281,13 @@ namespace winrt::TerminalApp::implementation
                         message.TextWrapping(Windows::UI::Xaml::TextWrapping::Wrap);
                         body.Children().Append(message);
                         auto accept = RemoteRow(body, L"确认移除", 8);
-                        accept.Click([weak, key, popup = make_weak(confirm)](auto&&, auto&&) {
+                        accept.Click([weak, key, message, popup = make_weak(confirm)](auto&&, auto&&) {
                             if (auto owner = weak.get())
                             {
                                 auto next = owner->_settings.remoteProjects;
-                                if (next.erase(key) && owner->SaveRemoteProjects(std::move(next)) && owner->RemoveRemoteViews)
-                                    owner->RemoveRemoteViews(key);
+                                if (next.erase(key) && !owner->SaveRemoteProjects(std::move(next)))
+                                    return message.Text(L"移除失败，设置可能已变更。请重试。");
+                                if (owner->RemoveRemoteViews) owner->RemoveRemoteViews(key);
                                 if (auto flyout = popup.get()) flyout.Hide();
                             }
                         });
@@ -302,6 +304,24 @@ namespace winrt::TerminalApp::implementation
                 {
                     const auto title = machine + L" / " + project + L" / " + session.name;
                     auto button = RemoteRow(footer, session.agent + L"  " + session.name, 44);
+                    using agent_dock::AgentKind;
+                    static const std::map<std::wstring, AgentKind> kinds{
+                        { L"codex", AgentKind::Codex }, { L"claude-code", AgentKind::ClaudeCode },
+                        { L"opencode", AgentKind::OpenCode }, { L"antigravity", AgentKind::Antigravity },
+                        { L"pi", AgentKind::Pi }, { L"dsh", AgentKind::Dsh }
+                    };
+                    if (const auto kind = kinds.find(session.agent); kind != kinds.end())
+                    {
+                        ui::StackPanel content;
+                        content.Orientation(ui::Orientation::Horizontal);
+                        content.Spacing(6);
+                        content.Children().Append(agent_dock::CreateDockRecentSessionAgentIcon(kind->second));
+                        ui::TextBlock name;
+                        name.Text(session.name);
+                        name.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                        content.Children().Append(name);
+                        button.Content(content);
+                    }
                     button.Click([weak, target = session, title](auto&&, auto&&) {
                         const auto self = weak.get();
                         if (!self || !self->OpenRemoteSession || !self->_settings.remoteProjects.contains(target.key)) return;
@@ -378,7 +398,17 @@ namespace winrt::TerminalApp::implementation
                 }
                 if (!checked) return note.Text(L"请选择项目");
                 if (next != self->_settings.remoteProjects && !self->SaveRemoteProjects(std::move(next))) return note.Text(L"保存失败，请刷新后重试");
-                if (!valid) return note.Text(L"部分项目已失效，请刷新。仍有效的项目已添加。");
+                if (!valid)
+                {
+                    for (const auto& [key, box] : *boxes)
+                    {
+                        if (!box.IsEnabled() || !self->_settings.remoteProjects.contains(key)) continue;
+                        box.IsChecked(false);
+                        box.IsEnabled(false);
+                        box.Content(box_value(unbox_value<hstring>(box.Content()) + L"  已添加"));
+                    }
+                    return note.Text(L"部分项目已失效，请刷新。仍有效的项目已添加。");
+                }
                 if (auto current = popup.get()) current.Hide();
             });
             machines.SelectionChanged([weak, choices, boxes, note, save, directory](const auto& sender, auto&&) {
@@ -426,13 +456,8 @@ namespace winrt::TerminalApp::implementation
     void DockSidebar::UpdateSettings(const std::function<void(agent_dock::DockSettings&)>& mutate)
     {
         if (!mutate) return;
-        auto candidate = _settings;
-        mutate(candidate);
         const auto path = agent_dock::SettingsPath();
-        agent_dock::SaveSettings(path, candidate);
-        std::error_code ec;
-        const auto mtime = std::filesystem::last_write_time(path, ec);
-        if (!ec) { _lastSettingsWriteTime = mtime; _hasSettingsWriteTime = true; }
+        const auto candidate = agent_dock::EditSettings(path, mutate);
         _ApplyLoadedSettings(candidate, true);
     }
 
@@ -654,6 +679,7 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     const auto path = agent_dock::SettingsPath();
+                    agent_dock::SettingsGuard guard;
                     if (!std::filesystem::exists(path)) agent_dock::SaveSettings(path, self->_settings);
                     ShellExecuteW(nullptr, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 }

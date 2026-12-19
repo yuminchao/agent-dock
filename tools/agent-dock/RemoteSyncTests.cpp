@@ -15,6 +15,7 @@
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSync.h"
 
+#include <thread>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -218,6 +219,29 @@ namespace
         Require(parsed.remoteSync.deviceName == original.remoteSync.deviceName, "Parsed remoteSync.deviceName");
         Require(parsed.remoteSync.deviceId == original.remoteSync.deviceId, "Parsed remoteSync.deviceId");
         Require(parsed.appearance.theme == L"dark", "Parsed appearance.theme");
+        auto directory = catalog;
+        const ProjectKey second{ L"s", L"C", L"w" }, third{ L"s", L"B", L"a" };
+        directory.projects[L"C"][L"w"] = L"same";
+        directory.projects[L"B"][L"a"] = L"same";
+        directory.sessions[second] = directory.sessions.at(key);
+        directory.sessions[third] = directory.sessions.at(key);
+        std::thread writer([&] {
+            agent_dock::EditSettings(settingsPath, [&](auto& settings) {
+                Sleep(25);
+                Add(settings.remoteProjects, directory, second);
+                Add(settings.remoteProjects, directory, third);
+            });
+        });
+        agent_dock::EditSettings(settingsPath, [](auto& settings) {
+            Sleep(25);
+            settings.appearance.theme = L"light";
+        });
+        writer.join();
+        const auto restarted = agent_dock::ParseSettingsFile(settingsPath);
+        const auto& refs = restarted.remoteProjects;
+        Require(restarted.appearance.theme == L"light" && refs.size() == 3 && refs.at(key).order < refs.at(second).order &&
+                refs.at(second).order < refs.at(third).order && refs.at(third).machineOrder == refs.at(key).machineOrder &&
+                refs.at(third).machineOrder < refs.at(second).machineOrder, "concurrent edits and persisted group order");
         std::puts("SettingsRoundTripAndNoToken=PASS");
     }
 
