@@ -558,6 +558,32 @@ class DockAgentBrokerTests
             broker.Stop();
         }
     }
+    TEST_METHOD(SnapshotEnvelopeRemainsUnchanged)
+    {
+        agent_dock::DockAgentBroker broker;
+        VERIFY_IS_TRUE(broker.Start({}, "workspace", GetCurrentProcess(), {}, {}, {}, {},
+            [](const Json::Value& frame, DWORD, auto) { return frame; }).ok());
+        for (const std::string body : {
+                 R"({"protocol":"agent-dock-opencode-plugin-v1","event_id":"snapshot","event":{"native_event":{"type":"session.bound"}}})",
+                 R"({"event_id":"no-event"})",
+                 R"({"event":{"hook_event_name":"UserPromptSubmit"}})" })
+        {
+            const auto name = broker.PipeName();
+            VERIFY_IS_TRUE(WaitNamedPipeW(name.c_str(), 5000));
+            wil::unique_handle pipe{CreateFileW(name.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, 0, nullptr)};
+            const auto input = body + "\n";
+            DWORD bytes{};
+            VERIFY_IS_TRUE(WriteFile(pipe.get(), input.data(), static_cast<DWORD>(input.size()), &bytes, nullptr));
+            char buffer[1024]{};
+            VERIFY_IS_TRUE(ReadFile(pipe.get(), buffer, sizeof(buffer), &bytes, nullptr));
+            Json::Value expected, actual;
+            std::unique_ptr<Json::CharReader> reader{Json::CharReaderBuilder{}.newCharReader()};
+            VERIFY_IS_TRUE(reader->parse(body.data(), body.data() + body.size(), &expected, nullptr));
+            VERIFY_IS_TRUE(reader->parse(buffer, buffer + bytes, &actual, nullptr));
+            VERIFY_IS_TRUE(actual == expected);
+        }
+    }
+
     TEST_METHOD(BotHistoryReadsOnlyTheHostBoundScope)
     {
         auto source = std::filesystem::current_path();

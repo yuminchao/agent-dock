@@ -186,10 +186,11 @@ namespace agent_dock
                 {
                     const auto now = GetTickCount64();
                     if (now >= deadline) return;
-                    if (snapshotCapture && envelope.isObject() && envelope["event"].isObject() &&
-                        envelope["event"]["hook_event_name"] == "UserPromptSubmit" && envelope["event_id"].isString())
+                    const auto& frame = envelope;
+                    if (snapshotCapture && frame.isObject() && frame["event"].isObject() &&
+                        frame["event"]["hook_event_name"] == "UserPromptSubmit" && frame["event_id"].isString())
                     {
-                        promptTurn = envelope["event_id"].asString();
+                        promptTurn = frame["event_id"].asString();
                         std::erase_if(writtenPrompts, [now](const auto& item) { return item.second <= now; });
                         if (writtenPrompts.contains(promptTurn) || writtenPrompts.size() >= 512) return;
                     }
