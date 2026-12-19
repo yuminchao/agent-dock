@@ -2,6 +2,7 @@
 // Licensed under the MIT license.
 
 #pragma once
+#include <atomic>
 #include "InitialConnectionState.h"
 #include "DockResumeCommand.h"
 
@@ -316,7 +317,7 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         };
         AltNumpadState _altNumpadState;
 
-        bool _closing{ false };
+        std::atomic<bool> _closing{ false };
         bool _focused{ false };
         bool _initializedTerminal{ false };
         bool _quickFixButtonCollapsible{ false };
@@ -360,16 +361,16 @@ namespace winrt::Microsoft::Terminal::Control::implementation
 
         Control::CursorDisplayState _cursorVisibility{ Control::CursorDisplayState::Default };
 
+        // 在 UI 线程检查关闭状态。Args: 无。Returns: 是否已开始关闭。Raises: 无。
         inline bool _IsClosing() const noexcept
         {
 #ifndef NDEBUG
-            // _closing isn't atomic and may only be accessed from the main thread.
             if (const auto dispatcher = Dispatcher())
             {
                 assert(dispatcher.HasThreadAccess());
             }
 #endif
-            return _closing;
+            return _closing.load();
         }
 
         void _initializeForAttach();

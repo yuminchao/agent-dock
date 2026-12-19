@@ -417,7 +417,8 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         _revokers.coreScrollPositionChanged = _core->ScrollPositionChanged(winrt::auto_revoke, { get_weak(), &TermControl::_ScrollPositionChanged });
         _revokers.WarningBell = _core->WarningBell(winrt::auto_revoke, { get_weak(), &TermControl::_coreWarningBell });
         _revokers.TerminalOutput = _core->TerminalOutput(winrt::auto_revoke, [weakThis = get_weak()](const std::wstring_view output) {
-            if (const auto control{ weakThis.get() }; control && !control->_IsClosing())
+            // ConPTY 输出线程只读原子关闭标志，不能访问 XAML Dispatcher。
+            if (const auto control{ weakThis.get() }; control && !control->_closing.load())
             {
                 control->_coreTerminalOutput(output);
             }
