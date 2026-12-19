@@ -25,3 +25,4 @@ pub mod instructions;
 mod migration;
 
 pub mod contract;
+mod notice;

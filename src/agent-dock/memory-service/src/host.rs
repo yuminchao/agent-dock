@@ -11,6 +11,26 @@ const LIMIT: usize = 256;
 #[derive(Deserialize)]
 #[serde(tag = "method", deny_unknown_fields)]
 enum Envelope {
+    #[serde(rename = "memory.notice.prepare")]
+    NoticePrepare {
+        channel: String,
+        user: String,
+        agent: String,
+        native_session: String,
+        turn: String,
+        #[serde(default)]
+        force_snapshot: bool,
+    },
+    #[serde(rename = "memory.notice.ack")]
+    NoticeAck {
+        channel: String,
+        user: String,
+        agent: String,
+        native_session: String,
+        turn: String,
+        batch_id: String,
+        upper: Value,
+    },
     #[serde(rename = "host.bind")]
     Bind {
         connection_id: String,
@@ -92,6 +112,7 @@ pub struct Host {
     service: std::sync::Arc<Service>,
     runtime: crate::runtime::Runtime,
     channels: HashMap<String, Binding>,
+    notices: crate::notice::Notices,
     tickets: HashMap<String, (String, CaptureTicket)>,
     retry_fingerprints: HashMap<String, [u8; 32]>,
     next: u64,
@@ -108,6 +129,7 @@ impl Host {
             service,
             runtime,
             channels: HashMap::new(),
+            notices: crate::notice::Notices::default(),
             tickets: HashMap::new(),
             retry_fingerprints: HashMap::new(),
             next: 0,
@@ -208,6 +230,79 @@ impl Host {
             return error("InvalidRequest");
         }
         match envelope {
+            Envelope::NoticePrepare {
+                channel,
+                user,
+                agent,
+                native_session,
+                turn,
+                force_snapshot,
+            } => {
+                let Some(binding) = self
+                    .channels
+                    .get(&channel)
+                    .filter(|b| b.context.actor != Actor::Organizer)
+                else {
+                    return error("Forbidden");
+                };
+                let turn = crate::notice::Turn {
+                    user,
+                    agent,
+                    native_session,
+                    turn,
+                };
+                match self.service.with_notice(|store, generation, root| {
+                    self.notices.prepare(
+                        store,
+                        &channel,
+                        &binding.context,
+                        turn,
+                        generation,
+                        force_snapshot,
+                        root,
+                    )
+                }) {
+                    Ok(result) => json!({"result":result}),
+                    Err(e) => error(crate::server::code(&e)),
+                }
+            }
+            Envelope::NoticeAck {
+                channel,
+                user,
+                agent,
+                native_session,
+                turn,
+                batch_id,
+                upper,
+            } => {
+                let Some(binding) = self
+                    .channels
+                    .get(&channel)
+                    .filter(|b| b.context.actor != Actor::Organizer)
+                else {
+                    return error("Forbidden");
+                };
+                let turn = crate::notice::Turn {
+                    user,
+                    agent,
+                    native_session,
+                    turn,
+                };
+                match self.service.with_notice(|store, generation, _| {
+                    self.notices.ack(
+                        store,
+                        &channel,
+                        &binding.context,
+                        turn,
+                        generation,
+                        &batch_id,
+                        &upper,
+                    )
+                }) {
+                    Ok(()) => json!({"result":{"acknowledged":true}}),
+                    Err(e) => error(crate::server::code(&e)),
+                }
+            }
             Envelope::Bind {
                 connection_id,
                 workspace_id,
@@ -350,6 +445,7 @@ impl Host {
                 json!({"released":true})
             }
             Envelope::Release { channel } => {
+                self.notices.release(&channel);
                 if let Some(binding) = self.channels.remove(&channel)
                     && binding.context.actor != Actor::Organizer
                 {

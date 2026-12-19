@@ -15,6 +15,7 @@ type Result<T> = std::result::Result<T, MemoryError>;
 pub(crate) fn install_clock(conn: &Connection, t: i64) -> Result<()> {
     let tx = conn.unchecked_transaction().map_err(err)?;
     crate::revisions::install(&tx).map_err(err)?;
+    crate::notice::install(&tx).map_err(err)?;
     tx.execute(
         "INSERT OR IGNORE INTO dock_memory_clock(scope,rev,ctime,mtime)
          SELECT bot,MAX(rev),?1,?1 FROM (

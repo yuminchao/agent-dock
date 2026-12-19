@@ -1,0 +1,166 @@
+use agent_dock_memory::{host::Host, server::Service};
+use serde_json::{Value, json};
+
+fn call(host: &mut Host, message: Value) -> Value {
+    host.dispatch(message.to_string().as_bytes())
+}
+
+fn bind(host: &mut Host, connection: &str) -> String {
+    call(
+        host,
+        json!({"method":"host.bind","workspace_id":"A","actor":"User","connection_id":connection}),
+    )["channel"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn turn(method: &str, channel: &str, id: &str) -> Value {
+    json!({"method":method,"channel":channel,"user":"u","agent":"codex","native_session":"s","turn":id})
+}
+
+fn prepare(host: &mut Host, channel: &str, id: &str) -> Value {
+    let response = call(host, turn("memory.notice.prepare", channel, id));
+    assert!(response.get("result").is_some(), "{response}");
+    response["result"].clone()
+}
+
+fn ack(host: &mut Host, channel: &str, id: &str, batch: &Value) -> Value {
+    let mut request = turn("memory.notice.ack", channel, id);
+    request["upper"] = batch["upper"].clone();
+    request["batch_id"] = batch["batch_id"].clone();
+    call(host, request)
+}
+
+fn write(host: &mut Host, channel: &str, scope: &str, name: &str) -> u64 {
+    let req = json!({"id":1,"method":"memory.write","params":{"scope":scope,"name":name,"expected":0,
+        "content":"---\ndescription: Example\n---\n# Example\n\nContent."}});
+    let response = call(
+        host,
+        json!({"method":"host.dispatch","channel":channel,"request":req}),
+    );
+    response["result"]["version"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{response}"))
+}
+
+#[test]
+fn host_acknowledges_only_the_prepared_upper_and_persists_it() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "one");
+    let baseline = prepare(&mut host, &channel, "start");
+    assert_eq!(baseline["mode"], "snapshot");
+    assert_eq!(baseline["from"]["project"], Value::Null);
+    assert_eq!(baseline["upper"]["project"], 0);
+    assert_eq!(
+        ack(&mut host, &channel, "start", &baseline)["result"]["acknowledged"],
+        true
+    );
+
+    write(&mut host, &channel, "project", "one.md");
+    let old = prepare(&mut host, &channel, "1");
+    assert_eq!(old, prepare(&mut host, &channel, "1"));
+    write(&mut host, &channel, "project", "two.md");
+    let newer = prepare(&mut host, &channel, "2");
+    let mut future = old.clone();
+    future["upper"]["project"] = json!(2);
+    assert_eq!(
+        ack(&mut host, &channel, "1", &future)["error"]["code"],
+        "Forbidden"
+    );
+    assert_eq!(
+        ack(&mut host, &channel, "wrong", &old)["error"]["code"],
+        "Forbidden"
+    );
+    let other = bind(&mut host, "two");
+    assert_eq!(
+        ack(&mut host, &other, "1", &old)["error"]["code"],
+        "Forbidden"
+    );
+    assert_eq!(
+        ack(&mut host, &channel, "1", &old)["result"]["acknowledged"],
+        true
+    );
+    assert_eq!(
+        ack(&mut host, &channel, "1", &old)["error"]["code"],
+        "Forbidden"
+    );
+    let next = prepare(&mut host, &channel, "3");
+    assert_eq!(next["from"]["project"], 1);
+    assert_eq!(next["changes"][0]["name"], "two.md");
+    assert_eq!(next["changes"].as_array().unwrap().len(), 1);
+    write(&mut host, &channel, "project", "three.md");
+    let latest = prepare(&mut host, &channel, "4");
+    assert_eq!(
+        ack(&mut host, &channel, "4", &latest)["result"]["acknowledged"],
+        true
+    );
+    assert_eq!(
+        ack(&mut host, &channel, "2", &newer)["result"]["acknowledged"],
+        true
+    );
+    drop(host);
+
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "restart");
+    assert_eq!(
+        ack(&mut host, &channel, "3", &next)["error"]["code"],
+        "Forbidden"
+    );
+    let resumed = prepare(&mut host, &channel, "5");
+    assert_eq!(resumed["mode"], "none");
+    assert_eq!(resumed["from"]["project"], 3);
+}
+
+#[test]
+fn cleanup_changes_epoch_and_delta_is_bounded_across_scopes() {
+    let root = tempfile::tempdir().unwrap();
+    let mut host = Host::new(Service::new(root.path().into()).unwrap());
+    let channel = bind(&mut host, "one");
+    let baseline = prepare(&mut host, &channel, "start");
+    assert_eq!(
+        ack(&mut host, &channel, "start", &baseline)["result"]["acknowledged"],
+        true
+    );
+    write(&mut host, &channel, "personal", "a.md");
+    let version = write(&mut host, &channel, "project", "a.md");
+    let deleted = call(
+        &mut host,
+        json!({"method":"host.dispatch","channel":channel,"request":{
+        "id":1,"method":"memory.delete","params":{"scope":"project","name":"a.md","expected":version}}}),
+    );
+    assert!(deleted["error"].is_null(), "{deleted}");
+    for n in 0..5 {
+        write(&mut host, &channel, "project", &format!("z{n}.md"));
+    }
+    let delta = prepare(&mut host, &channel, "delta");
+    assert_eq!(delta["changes"].as_array().unwrap().len(), 5);
+    assert_eq!(delta["remaining"], 2);
+    assert_eq!(delta["changes"][0]["scope"], "personal");
+    assert_eq!(delta["changes"][1]["scope"], "project");
+    assert_eq!(delta["changes"][1]["invalid"], true);
+    assert!(
+        delta["notice"]
+            .as_str()
+            .unwrap()
+            .starts_with("<memory_update>")
+    );
+    let db = rusqlite::Connection::open(root.path().join("memory.sqlite")).unwrap();
+    db.execute(
+        "DELETE FROM memory_file_versions WHERE bot='workspace:A' AND rev=1",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        ack(&mut host, &channel, "delta", &delta)["error"]["code"],
+        "Forbidden"
+    );
+    let replacement = prepare(&mut host, &channel, "refresh");
+    assert_eq!(replacement["mode"], "snapshot");
+    assert_eq!(
+        ack(&mut host, &channel, "refresh", &replacement)["result"]["acknowledged"],
+        true
+    );
+    assert_eq!(prepare(&mut host, &channel, "next")["mode"], "none");
+}

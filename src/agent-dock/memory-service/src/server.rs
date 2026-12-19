@@ -76,6 +76,28 @@ enum WireScope {
     Project,
 }
 impl Service {
+    /// 在服务状态锁和当前启用代数下执行可信宿主通知操作。
+    /// Args: operation 接收记忆存储、开关代数和配置根目录。
+    /// Returns: 宿主调用结果。Raises: Busy、Forbidden 或存储错误。
+    pub(crate) fn with_notice<T>(
+        &self,
+        operation: impl FnOnce(&mut Store, u64, &std::path::Path) -> Result<T, MemoryError>,
+    ) -> Result<T, MemoryError> {
+        let mut state = self.state.try_lock().map_err(|e| match e {
+            TryLockError::WouldBlock => MemoryError::Busy,
+            _ => MemoryError::Unavailable,
+        })?;
+        if !state.settings.enabled {
+            return Err(MemoryError::Forbidden);
+        }
+        let generation = state.settings.generation;
+        let root = self
+            .settings_path
+            .parent()
+            .ok_or(MemoryError::Unavailable)?;
+        operation(&mut state.store, generation, root)
+    }
+
     /// 只读核实宿主稳定来源曾被接纳，不恢复授权或读取笔记正文。
     /// Args: context: 固定宿主项目；message: 原始稳定消息 ID。
     /// Returns: 是否有持久接纳证据；不代表笔记仍存在。Raises: Forbidden、Busy 或存储错误。
@@ -536,7 +558,7 @@ fn related_problems(store: &mut Store, context: &Context) -> Vec<Value> {
         }
     }
 }
-fn code(error: &MemoryError) -> &'static str {
+pub(crate) fn code(error: &MemoryError) -> &'static str {
     match error {
         MemoryError::Disabled => "Disabled",
         MemoryError::Conflict => "Conflict",

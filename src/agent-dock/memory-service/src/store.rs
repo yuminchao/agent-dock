@@ -938,6 +938,22 @@ impl Store {
     pub(crate) fn opening_snapshot(&mut self, ctx: &Context) -> Result<crate::opening::Opening> {
         let _l = lock(&self.root)?;
         reconcile::recover(&self.root, &self.conn)?;
+        self.opening_locked(ctx)
+    }
+
+    pub(crate) fn notice_db(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// 固定记忆目录并完成待恢复写入，供通知读取一致的内容与序号。
+    /// Returns: 文件锁。Raises: 存储错误。
+    pub(crate) fn notice_guard(&self) -> Result<File> {
+        let guard = lock(&self.root)?;
+        reconcile::recover(&self.root, &self.conn)?;
+        Ok(guard)
+    }
+
+    pub(crate) fn opening_locked(&self, ctx: &Context) -> Result<crate::opening::Opening> {
         let mut result = crate::opening::Opening {
             personal_summary: String::new(),
             project_summary: String::new(),
