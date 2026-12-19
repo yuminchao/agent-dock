@@ -375,7 +375,19 @@ namespace TerminalAppLocalTests
             std::printf("PageControllerOwnsModel=PASS\n");std::fflush(stdout);
             failedPage=nullptr;
             page->_hostingHwnd=hwnd;
-            const auto servicePump=[] {for(int i=0;i<150;++i){MSG m{};while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)){TranslateMessage(&m);DispatchMessageW(&m);}Sleep(10);}};
+            const auto servicePump=[] {
+                const auto until = GetTickCount64() + 1500;
+                do
+                {
+                    MSG message{};
+                    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+                    {
+                        TranslateMessage(&message);
+                        DispatchMessageW(&message);
+                    }
+                    Sleep(10);
+                } while (GetTickCount64() < until);
+            };
             if(!bootstrap){page->_dockWorkbench->SelectWorkspaceView(77,project.id);servicePump();}
             if (dragProbe)
             {
@@ -660,6 +672,14 @@ namespace TerminalAppLocalTests
                 const auto headingTop = heading.TransformToVisual(sidebarView).TransformPoint({ 0, 0 }).Y;
                 if (bot.ActualHeight() <= 0 || heading.ActualHeight() <= 0 || botBottom > headingTop) return 270;
                 std::printf("BotsAboveLocalProjects=PASS\n");
+                const auto botSidebar = get_self<impl::DockSidebar>(sidebarView);
+                const auto settingsGeneration = page->_dockBotSettingsGeneration;
+                botSidebar->BotSettingsFlyout().ShowAt(botSidebar->BotSettingsButton());
+                servicePump();
+                if (page->_dockBotSettingsGeneration != settingsGeneration + 1 || page->_tabs.Size() != 0) return 271;
+                botSidebar->BotSettingsFlyout().Hide();
+                servicePump();
+                std::puts("BotSettingsOpensWithoutTerminal=PASS");
                 const auto projects = page->DockHomeProjects();
                 const auto sessions = page->DockHomeSessions();
                 if (page->DockHome().Visibility() != Visibility::Visible || page->_tabs.Size() != 0 ||
@@ -924,15 +944,20 @@ namespace TerminalAppLocalTests
                 std::printf("SshSettingsHideRequested\n");
                 std::fflush(stdout);
                 servicePump();
+                std::puts("SshSettingsClosePumped"); std::fflush(stdout);
+                presenter->shown = nullptr;
                 page->_DockChooseSsh();
                 servicePump();
+                std::printf("SshPickerPumped Shown=%d\n", static_cast<bool>(presenter->shown)); std::fflush(stdout);
+                if (!presenter->shown) return 213;
                 const auto choices = presenter->shown.Content().try_as<Controls::ComboBox>();
                 const auto menuItems = navigation->AddSessionMenu().Items();
                 const auto hasSshCommand = std::ranges::any_of(menuItems, [&](const auto& item) {
                     return item == navigation->AddSshMenuItem();
                 });
-                const auto validSshMenu = hasSshCommand && choices &&
-                                          choices.Items().Size() == 1 && unbox_value<hstring>(choices.SelectedItem()) == L"测试 SSH";
+                const auto selectedProfile = choices ? choices.SelectedItem().try_as<Controls::ComboBoxItem>() : nullptr;
+                const auto validSshMenu = hasSshCommand && choices && choices.Items().Size() == 1 &&
+                                          selectedProfile && unbox_value<hstring>(selectedProfile.Tag()) == L"测试 SSH";
                 presenter->shown.Hide();
                 servicePump();
                 NewTerminalArgs shellArgs;
@@ -1629,12 +1654,19 @@ namespace TerminalAppLocalTests
             std::printf("SidebarNativeAgentNameAligned=PASS TerminalHiddenNoFooter=PASS Circle28=PASS AgentEditSvg16Hit28=PASS\n");std::fflush(stdout);
             const auto beforeFooterTabs=page->_tabs.Size();const auto beforeFooterSessions=page->_dockSessionNodes.size();
             auto terminalPeer=winrt::Windows::UI::Xaml::Automation::Peers::ButtonAutomationPeer{sidebar->NewTerminalButton()};
+            std::puts("SidebarNewTerminalInvoke"); std::fflush(stdout);
             terminalPeer.GetPattern(winrt::Windows::UI::Xaml::Automation::Peers::PatternInterface::Invoke).as<winrt::Windows::UI::Xaml::Automation::Provider::IInvokeProvider>().Invoke();servicePump();
+            std::printf("SidebarNewTerminalInvoked Tabs=%u Previous=%u\n", page->_tabs.Size(), beforeFooterTabs); std::fflush(stdout);
             if(page->_tabs.Size()!=beforeFooterTabs+1 || page->_dockSessionNodes.size()!=beforeFooterSessions)return 182;
             const auto footerTab=page->_tabs.GetAt(page->_tabs.Size()-1);
             bool footerNative=false;for(const auto& [treeNode,tab]:page->_dockNativeNodes)if(tab==footerTab)footerNative=true;
             if(!footerNative)return 183;
-            page->_RemoveTab(footerTab);servicePump();page->FocusTab(plain);
+            std::puts("SidebarNewTerminalCloseRequested"); std::fflush(stdout);
+            const auto closeTerminal = page->_HandleCloseTabRequested(footerTab, true);
+            const auto closeDeadline = GetTickCount64() + 10000;
+            while (page->_tabs.Size() > beforeFooterTabs && GetTickCount64() < closeDeadline) servicePump();
+            if (page->_tabs.Size() != beforeFooterTabs || page->_dockSessionNodes.size() != beforeFooterSessions) return 273;
+            page->FocusTab(plain);
             std::printf("SidebarFooterOriginalNativeTerminalClick=PASS NoBusinessSession=PASS\n");
             const auto newAppearanceControl=page->_GetTabImpl(plain)->GetActiveTerminalControl();
             if(newAppearanceControl.BackgroundColor().R>80)return 150;
@@ -1819,7 +1851,7 @@ extern "C" __declspec(dllexport) int RunDockNativeBootstrap()
 extern "C" __declspec(dllexport) int RunDockNativeViews()
 {
     try{return TerminalAppLocalTests::TabTests::NativePageProbe(false,false,false,true);}
-    catch(const winrt::hresult_error& e){std::printf("Views HRESULT=%08x\n",static_cast<unsigned>(e.code().value));return 2;}
+    catch(const winrt::hresult_error& e){std::printf("Views HRESULT=%08x\n",static_cast<unsigned>(e.code().value));std::fflush(stdout);return 2;}
     catch(const std::exception& e){std::printf("Views exception=%s\n",e.what());return 3;}
 }
 
