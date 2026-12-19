@@ -635,6 +635,25 @@ int main(int argc, char** argv)
         Require(DecideBot(false,true)==BotAction::Open,"open configured agent");
         Require(agent_dock::BotOwns(L"bot:default"), "default bot");
         Require(std::string_view{agent_dock::BotWorkspace} == "agent-dock-bot-default", "memory bind workspace");
+        std::istringstream jsonPositions{ R"({"positions":[0,7,-1,"7",null,7.5]})" };
+        Json::Value parsedPositions;
+        Require(Json::parseFromStream(Json::CharReaderBuilder{}, jsonPositions, &parsedPositions, nullptr), "parse positions");
+        const auto& positions = parsedPositions["positions"];
+        using agent_dock::MatchesBotPosition;
+        Require(MatchesBotPosition(positions[0], 0) && MatchesBotPosition(positions[1], 7), "parsed positions match unsigned cursors");
+        for (Json::ArrayIndex i = 2; i < positions.size(); ++i)
+            Require(!MatchesBotPosition(positions[i], 7), "invalid position rejected");
+        Require(!MatchesBotPosition(positions[1], 8), "mismatched position rejected");
+        agent_dock::BotActivity blank;
+        blank.Stored();
+        blank.Entered();
+        Require(blank.Idle(), "empty enter is not a submission");
+        blank.Pasted(L"question");
+        blank.Entered();
+        blank.Started();
+        blank.Completed(1);
+        blank.Stored();
+        Require(blank.Idle(), "empty enter before a question cannot leave pending work");
         agent_dock::BotActivity interactive;
         interactive.Stored();
         interactive.Pasted(L"one\ntwo\n");

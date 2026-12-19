@@ -173,7 +173,7 @@ namespace winrt::TerminalApp::implementation
                     const bool omitted = batch["missing"] == true;
                     if (!response.ok() || !batch["missing"].isBool() || !batch["messages"].isArray() ||
                         (omitted && (!batch["offeredThrough"].isUInt64() || batch["offeredThrough"].asUInt64() <= active->after ||
-                                     batch["through"] != Json::UInt64(active->after))) ||
+                                     !MatchesBotPosition(batch["through"], active->after))) ||
                         !batch["through"].isUInt64() || batch["through"].asUInt64() < active->after)
                     {
                         if (const auto dispatcher = queue.get()) dispatcher.TryEnqueue([weak, owner, notify] {
@@ -400,7 +400,8 @@ namespace winrt::TerminalApp::implementation
             request["budget"] = 131072;
             const auto result = agent_dock::history_ui::Exchange("bot.context", request);
             const auto& batch = result.response["result"];
-            current = result.ok() && batch["missing"] == false && batch["through"] == request["after"] &&
+            current = result.ok() && batch["missing"] == false &&
+                      agent_dock::MatchesBotPosition(batch["through"], request["after"].asUInt64()) &&
                       batch["messages"].isArray() && batch["messages"].empty() &&
                       (!bot->replacing || _DockBotSourceMissing(bot->context->client.id, bot->replaced.nativeId));
         }

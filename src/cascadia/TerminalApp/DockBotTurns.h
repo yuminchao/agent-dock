@@ -8,11 +8,18 @@
 
 namespace agent_dock
 {
+    // Args: position 是服务返回的进度，expected 是宿主快照位置。
+    // Returns: 进度可无损转换为非负整数，且与宿主位置一致。
+    inline bool MatchesBotPosition(const Json::Value& position, uint64_t expected)
+    {
+        return position.isUInt64() && position.asUInt64() == expected;
+    }
+
     class BotActivity
     {
         mutable std::mutex _gate;
         uint64_t _generation{}, _pending{}, _lastCompleted{}, _lastAborted{};
-        bool _stored{}, _native{}, _draft{};
+        bool _stored{}, _draft{};
     public:
         // 提交后等待原生记录，禁止旧的轮询结果重新开放切换。
         void Submitted() noexcept
@@ -33,7 +40,8 @@ namespace agent_dock
         void Entered() noexcept
         {
             std::lock_guard lock{_gate};
-            if (_draft || (!_native && !_pending)) ++_pending;
+            if (!_draft) return;
+            ++_pending;
             _draft = _stored = false;
             ++_generation;
         }
@@ -42,7 +50,6 @@ namespace agent_dock
         {
             std::lock_guard lock{_gate};
             if (!_pending) ++_pending;
-            _native = true;
             _stored = false;
             ++_generation;
         }
@@ -59,7 +66,6 @@ namespace agent_dock
             std::lock_guard lock{_gate};
             if (sequence <= watermark) return;
             watermark = sequence;
-            _native = false;
             ++_generation;
             if (_pending) --_pending;
         }
