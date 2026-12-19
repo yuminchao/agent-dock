@@ -1,4 +1,5 @@
 #pragma once
+#include "DockBotTurns.h"
 #include <AgentDockLog.h>
 #include "DockCapturedEvent.h"
 #include "DockAdapters/DockAdapterRegistry.h"
@@ -23,6 +24,7 @@ namespace agent_dock
         EventBindings _binding;
         AgentKind _kind;
         std::wstring _cwd;
+        BotTurns _botTurns;
         DockNativeTranscript _historyCursor, _memoryCursor;
         std::unique_ptr<HistoryPending> _historyPending;
         std::unique_ptr<MemoryPending> _memoryPending;
@@ -293,6 +295,35 @@ namespace agent_dock
             Json::Value memory;
             try{memory=MemoryStep(path,pid);}catch(...){if(_status)_status("MemoryUnavailable");}
             Json::Value result;
+            if (_binding.workspaceId == "bot:default")
+            {
+                try
+                {
+                    if (!_historyReady || !Active()) throw std::runtime_error{"Bot source unavailable"};
+                    if (_historyCursor.HasUnread())
+                    {
+                        if (_status) _status("BotBusy");
+                        for (const auto& record : _historyCursor.Read(path))
+                        {
+                            if (!record.valid || !Active()) throw std::runtime_error{"Bot source invalid"};
+                            auto next = _botTurns;
+                            const auto turn = next.Accept(record.value, record.begin, _binding.clientId, _binding.nativeSessionId);
+                            if (!turn.isNull())
+                            {
+                                const auto receipt = Exchange("bot.record", turn);
+                                const auto& through = receipt.response["result"]["through"];
+                                if (!receipt.ok() || !through.isUInt64() || through.asUInt64() == 0)
+                                    throw std::runtime_error{"Bot history unavailable"};
+                            }
+                            _historyCursor.Commit(record);
+                            _botTurns = std::move(next);
+                        }
+                    }
+                    if (_status && _botTurns.Idle() && !_historyCursor.HasUnread()) _status("BotStored");
+                }
+                catch (...) { if (_status) _status("BotHistoryUnavailable"); }
+                return memory;
+            }
             try{result=HistoryStep(path,pid);}catch(...){result["capture_error"]="TranscriptUnavailable";if(_status)_status("TranscriptUnavailable");}
             result["memory"]=std::move(memory);return result;
         }

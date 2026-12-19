@@ -12,6 +12,7 @@ namespace winrt::TerminalApp::implementation
         std::optional<agent_dock::NativeTerminal> terminal;
         std::shared_ptr<const agent_dock::TerminalContext> context;
         std::shared_ptr<agent_dock::DockCliRuntime> runtime;
+        std::atomic_bool bound{}, stored{};
         agent_dock::ConsumedPlan plan;
 
         // 释放当前实例对应的管道及一次性启动计划。
@@ -81,6 +82,14 @@ namespace winrt::TerminalApp::implementation
             std::filesystem::create_directories(resources);
             const auto launch = DockAgentLaunch::AllocateForScript(resources / token, directory / (agent + L".cursor"), operation, instance);
             TerminalCaptureCallbacks callbacks;
+            callbacks.status = [owner = std::weak_ptr{bot}](const std::string& status) {
+                if (const auto active = owner.lock())
+                {
+                    if (status == "BotStored") active->stored = true;
+                    else if (status == "BotBusy" || status == "BotHistoryUnavailable" || status == "TranscriptUnavailable")
+                        active->stored = false;
+                }
+            };
             callbacks.nativeBound = [owner = std::weak_ptr{bot}, directory, agent, queue, notify](const std::string& id) {
                 const auto active = owner.lock();
                 if (!active || id.empty()) return;
@@ -93,6 +102,7 @@ namespace winrt::TerminalApp::implementation
                         if (it->second.nativeId != native) throw std::runtime_error{"Bot identity mismatch"};
                         return added;
                     });
+                    active->bound = true;
                 }
                 catch (...)
                 {

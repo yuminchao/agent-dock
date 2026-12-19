@@ -7,6 +7,7 @@
 #include <winrt/base.h>
 
 #include "../../src/cascadia/TerminalApp/DockSettings.h"
+#include "../../src/cascadia/TerminalApp/DockBotTurns.h"
 #include "../../src/cascadia/TerminalApp/DockBotState.h"
 #include "../../src/cascadia/TerminalApp/DockActiveSessions.h"
 #include "../../src/cascadia/TerminalApp/DockRemoteSyncCredentials.h"
@@ -477,6 +478,28 @@ int main(int argc, char** argv)
         Require(!CanTransfer(true,true,true,false),"retain old CLI");
         Require(!CanTransfer(false,true,true,true),"still busy");
         Require(CanTransfer(true,true,true,true),"commit switch");
+        agent_dock::BotTurns turns;
+        Json::Value row;
+        row["type"] = "event_msg";
+        row["payload"]["type"] = "user_message";
+        row["payload"]["message"] = "question";
+        Require(turns.Accept(row, 1, "codex", "native").isNull() && !turns.Idle(), "await final reply");
+        row["payload"]["type"] = "task_complete";
+        row["payload"]["last_agent_message"] = "answer";
+        Require(turns.Accept(row, 2, "codex", "native")["messages"].size() == 2, "completed codex turn");
+        row.clear();
+        row["type"] = "user";
+        row["uuid"] = "prompt";
+        row["sessionId"] = "native";
+        row["message"]["content"] = "hello";
+        Require(turns.Accept(row, 3, "claude-code", "native").isNull(), "claude prompt");
+        row["type"] = "assistant";
+        row["message"]["stop_reason"] = "tool_use";
+        Require(turns.Accept(row, 4, "claude-code", "native").isNull() && !turns.Idle(), "exclude tools");
+        row["uuid"] = "reply";
+        row["message"]["stop_reason"] = "end_turn";
+        row["message"]["content"] = "world";
+        Require(turns.Accept(row, 5, "claude-code", "native")["messages"][1]["text"] == "world" && turns.Idle(), "claude final");
         TestDefaultBot(fixtureDir);
         TestSettingsRoundTripAndNoToken(fixtureDir);
         TestLegacySettingsBackwardCompatible(fixtureDir);
