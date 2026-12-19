@@ -1,6 +1,8 @@
 #pragma once
 #include "DockHistoryHost.h"
 #include <optional>
+#include <map>
+#include <tuple>
 class DockMemoryHostTests;
 namespace agent_dock
 {
@@ -13,8 +15,9 @@ namespace agent_dock
         struct Session { std::atomic<bool> active{true}; };
         std::shared_ptr<Session> _session;
         std::string _wire;
-        Json::Value _pendingNotice;
-        std::string _receipt;
+        struct PendingNotice { Json::Value request; ULONGLONG expires; };
+        std::map<std::string, PendingNotice> _pending;
+        std::map<std::tuple<std::string, std::string, std::string>, ULONGLONG> _delivered;
         std::string _workspace;
         MemoryActor _actor;
         std::atomic<bool> _active{true};

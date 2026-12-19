@@ -347,7 +347,7 @@ impl Notices {
         if snapshot {
             self.pending.retain(|_, batch| batch.key != key);
         }
-        let result = json!({"mode":mode,"batch_id":id,"from":from,"upper":upper,
+        let result = json!({"mode":mode,"rules_version":crate::contract::VERSION,"batch_id":id,"from":from,"upper":upper,
             "changes":changes,"remaining":remaining,"notice":notice,"opening":opening});
         self.pending.insert(
             id,
@@ -441,7 +441,7 @@ impl Notices {
 }
 
 fn empty(from: &Value, upper: &Value) -> Value {
-    json!({"mode":"none","batch_id":null,"from":from,"upper":upper,
+    json!({"mode":"none","rules_version":crate::contract::VERSION,"batch_id":null,"from":from,"upper":upper,
         "changes":[],"remaining":0,"notice":"","opening":null})
 }
 

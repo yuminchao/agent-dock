@@ -110,6 +110,7 @@ fn host_acknowledges_only_the_prepared_upper_and_persists_it() {
     );
     let resumed = prepare(&mut host, &channel, "5");
     assert_eq!(resumed["mode"], "none");
+    assert!(resumed["rules_version"].is_string());
     assert_eq!(resumed["from"]["project"], 3);
 }
 
@@ -135,6 +136,7 @@ fn cleanup_changes_epoch_and_delta_is_bounded_across_scopes() {
         write(&mut host, &channel, "project", &format!("z{n}.md"));
     }
     let delta = prepare(&mut host, &channel, "delta");
+    assert!(delta["rules_version"].is_string());
     assert_eq!(delta["changes"].as_array().unwrap().len(), 5);
     assert_eq!(delta["remaining"], 2);
     assert_eq!(delta["changes"][0]["scope"], "personal");

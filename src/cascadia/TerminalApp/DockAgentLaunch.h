@@ -331,7 +331,8 @@ namespace agent_dock
                     if (!prompt.empty())
                     {
                         const auto ok = opening.isObject();
-                        const auto version = ok && opening["contract"]["version"].isString() ? opening["contract"]["version"].asString() : "unchanged";
+                        if (result.response["duplicate"] == true) return Json::Value{};
+                        const auto version = result.response["rules_version"].isString() ? result.response["rules_version"].asString() : "unknown";
                         diagnostics::Log(ok ? diagnostics::Level::Debug : diagnostics::Level::Warn, "memory-adapter",
                             ok ? "prompt_prepared" : "prompt_unavailable",
                             winrt::to_hstring("mode=pending version=" + version + " count=" + std::to_string(result.response["change_count"].asUInt()) +

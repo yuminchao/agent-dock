@@ -95,6 +95,17 @@ namespace agent_dock
             request["params"] = Json::Value{Json::objectValue};
             return Dispatch(channel, {}, request, 1500);
         }
+        const auto now = GetTickCount64();
+        std::erase_if(channel->_pending, [now](const auto& item) { return item.second.expires <= now; });
+        std::erase_if(channel->_delivered, [now](const auto& item) { return item.second <= now; });
+        const auto key = std::make_tuple(agent, native, turn);
+        if (channel->_delivered.contains(key))
+        {
+            HistoryHostResult duplicate{};
+            duplicate.response["duplicate"] = true;
+            return duplicate;
+        }
+        if (channel->_delivered.size() >= 512 || channel->_pending.size() >= 256) return MemoryFailure(HistoryHostError::Busy);
         GUID token{};
         if (FAILED(CoCreateGuid(&token))) return MemoryFailure(HistoryHostError::Unavailable);
         request["method"] = "memory.notice.prepare";
@@ -115,21 +126,19 @@ namespace agent_dock
         {
             const auto& data = result.response["result"];
             auto opening = data["opening"];
-            if (data["mode"] == "none" || data["mode"] == "delta" || data["mode"] == "snapshot")
+            opening["reminder"] = "答复前检查是否有长期约定、纠正或已验证经验。按当前记忆要求处理，有依据才更新。";
+            if (data["mode"] == "delta") opening["notice"] = data["notice"];
+            if (data["batch_id"].isString())
             {
-                opening["reminder"] = "答复前检查是否有长期约定、纠正或已验证经验。按当前记忆要求处理，有依据才更新。";
-                if (data["mode"] == "delta") opening["notice"] = data["notice"];
-                if (data["batch_id"].isString())
-                {
-                    if (channel->_pendingNotice["batch_id"] != data["batch_id"])
-                        channel->_receipt = winrt::to_string(winrt::to_hstring(winrt::guid{token}));
-                    opening["receipt"] = channel->_receipt;
-                    request["method"] = "memory.notice.ack";
-                    request["batch_id"] = data["batch_id"];
-                    request["upper"] = data["upper"];
-                    channel->_pendingNotice = std::move(request);
-                }
+                const auto receipt = winrt::to_string(winrt::to_hstring(winrt::guid{token}));
+                opening["receipt"] = receipt;
+                request["method"] = "memory.notice.ack";
+                request["batch_id"] = data["batch_id"];
+                request["upper"] = data["upper"];
+                channel->_pending.emplace(receipt, MemoryChannel::PendingNotice{std::move(request), now + 120000});
             }
+            channel->_delivered.emplace(key, now + 120000);
+            result.response["rules_version"] = data["rules_version"];
             result.response["change_count"] = data["changes"].size() + data["remaining"].asUInt();
             result.response["result"] = std::move(opening);
         }
@@ -140,13 +149,14 @@ namespace agent_dock
     bool DockMemoryHost::Receipt(const std::shared_ptr<MemoryChannel>& channel, const std::string& receipt)
     {
         std::unique_lock lock{_requests, std::try_to_lock};
-        if (!lock.owns_lock() || !Valid(channel) || receipt.empty() || channel->_receipt != receipt) return false;
-        const auto result = _transport.ExchangeValidated(channel->_pendingNotice, 1500, [](const Json::Value& value) {
+        if (!lock.owns_lock() || !Valid(channel) || receipt.empty()) return false;
+        const auto pending = channel->_pending.find(receipt);
+        if (pending == channel->_pending.end() || pending->second.expires <= GetTickCount64()) return false;
+        const auto result = _transport.ExchangeValidated(pending->second.request, 1500, [](const Json::Value& value) {
             return ManagementError(value) || (value.size() == 1 && value["result"]["acknowledged"] == true);
         });
         if (!result.ok() || result.response["result"]["acknowledged"] != true) return false;
-        channel->_pendingNotice = Json::Value{};
-        channel->_receipt.clear();
+        channel->_pending.erase(pending);
         return true;
     }
     MemoryCaptureResult DockMemoryHost::Capture(const std::shared_ptr<MemoryChannel>& channel)
