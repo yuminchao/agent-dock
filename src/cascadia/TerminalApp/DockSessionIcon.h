@@ -144,20 +144,71 @@ namespace agent_dock
         return icon;
     }
 
+    // 创建用于样式 1 的 16x24 紧凑前导 Loading 指示器（内置 12x12 蓝色旋转圆环，不可见或折叠时自动停转）。
+    // Args: host 为共享动画宿主；active 控制初始可见与动画状态。Returns: 前导 Loading 容器。Raises: XAML/WinRT 错误。
+    inline winrt::Windows::UI::Xaml::Controls::Grid CreateDockSessionLoadingBadge(std::shared_ptr<DockIconHost> host = {}, bool active = false)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        const auto badge = Markup::XamlReader::Load(LR"(
+            <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                  Width="16" Height="24" Margin="0,0,2,0" IsHitTestVisible="False"
+                  AutomationProperties.AutomationId="DockSessionBusyLoading"
+                  AutomationProperties.Name="工作中">
+                <Grid.Resources>
+                    <ResourceDictionary>
+                        <ResourceDictionary.ThemeDictionaries>
+                            <ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="BusyBrush" Color="#238AE6" /></ResourceDictionary>
+                            <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="BusyBrush" Color="#238AE6" /></ResourceDictionary>
+                            <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="BusyBrush" Color="{ThemeResource SystemColorWindowTextColor}" /></ResourceDictionary>
+                        </ResourceDictionary.ThemeDictionaries>
+                    </ResourceDictionary>
+                </Grid.Resources>
+                <Grid Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                    <Grid.RenderTransform><RotateTransform /></Grid.RenderTransform>
+                    <Ellipse Width="12" Height="12" StrokeThickness="2" StrokeDashArray="3,2" Stroke="{ThemeResource BusyBrush}" />
+                </Grid>
+            </Grid>)").as<Controls::Grid>();
+        badge.Visibility(active ? Visibility::Visible : Visibility::Collapsed);
+        auto animation = std::make_shared<DockIconAnimation>();
+        animation->icon = winrt::make_weak(badge);
+        animation->host = std::move(host);
+        if (animation->host)
+        {
+            std::erase_if(animation->host->animations, [](const auto& entry) { return entry.expired(); });
+            animation->host->animations.push_back(animation);
+        }
+        badge.Loaded([animation](auto&&, auto&&) { animation->Load(); });
+        badge.Unloaded([animation](auto&&, auto&&) { animation->Stop(); });
+        badge.LayoutUpdated([animation](auto&&, auto&&) { animation->Refresh(); });
+        badge.EffectiveViewportChanged([animation](auto&&, auto&&) { animation->Refresh(); });
+        return badge;
+    }
+
     // 替换生产导航标题的整个前导区域，并为活跃会话在右侧挂载悬停可见的快速关闭按钮。
-    // Args: header: 实际标题；session: 只读状态；host: 共享动画宿主；onClose: 可选关闭回调；leadingIcon: 可选自定义前导图标（非空时跳过状态图标与动画）。
+    // Args: header: 实际标题；session: 只读状态；host: 共享动画宿主；onClose: 可选关闭回调；leadingIcon: 可选自定义前导图标；busy: 是否显示样式 1 前导 Loading 指示器。
     // Returns: 无。Raises: WinRT 错误。
-    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header, const SessionView& session, std::shared_ptr<DockIconHost> host = {}, std::function<void()> onClose = {}, winrt::Windows::UI::Xaml::FrameworkElement leadingIcon = nullptr)
+    inline void SetDockSessionHeader(const winrt::Windows::UI::Xaml::Controls::UserControl& header, const SessionView& session, std::shared_ptr<DockIconHost> host = {}, std::function<void()> onClose = {}, winrt::Windows::UI::Xaml::FrameworkElement leadingIcon = nullptr, bool busy = false)
     {
         using namespace winrt::Windows::UI::Xaml;
         const auto grid = header.Content().as<Controls::Grid>();
         const auto left = grid.Children().GetAt(0).as<Controls::StackPanel>();
         left.Children().Clear();
-        const auto icon = leadingIcon ? leadingIcon : CreateDockSessionIcon(session, {}, std::move(host)).as<FrameworkElement>();
-        left.Children().Append(icon);
+        if (leadingIcon)
+        {
+            left.Children().Append(CreateDockSessionLoadingBadge(std::move(host), busy));
+            left.Children().Append(leadingIcon);
+        }
+        else
+        {
+            left.Children().Append(CreateDockSessionIcon(session, {}, std::move(host)).as<FrameworkElement>());
+        }
+        const auto icon = leadingIcon ? leadingIcon : left.Children().GetAt(0).as<FrameworkElement>();
         header.BorderThickness({ 2, 0, 0, 0 });
         const std::wstring iconLabel{ Automation::AutomationProperties::GetName(icon) };
-        Automation::AutomationProperties::SetName(header, iconLabel.empty() ? session.name : (session.name + L"，" + iconLabel));
+        std::wstring headerLabel = iconLabel.empty() ? session.name : (session.name + L"，" + iconLabel);
+        if (busy) headerLabel += L"，工作中";
+        Automation::AutomationProperties::SetName(header, headerLabel);
         Controls::ToolTipService::SetToolTip(header, Controls::ToolTipService::GetToolTip(icon));
         const bool showClose = onClose &&
             (session.status.phase == InstancePhase::Running ||

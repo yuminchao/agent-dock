@@ -52,7 +52,7 @@ namespace agent_dock
         for (const auto& workspace : snapshot.workspaces)
             for (const auto& agent : workspace.agents)
                 for (const auto& session : agent.sessions)
-                    if (session.status.phase == InstancePhase::Running && !BotOwns(session.owner))
+                    if ((session.status.phase == InstancePhase::Running || session.status.phase == InstancePhase::Opening) && !BotOwns(session.owner))
                         active.push_back({ &session, &agent, &workspace });
         std::ranges::stable_sort(active, [](const ActiveRow& left, const ActiveRow& right) {
             if (left.workspace->name != right.workspace->name)
@@ -205,12 +205,67 @@ namespace agent_dock
         return valid;
     }
 
-    // 守护线程防误覆盖保护器：启动后尚未观测到任何运行中会话时不覆盖已有快照，且仅在内容变化时触发写入。
+    // 守护线程防误覆盖保护器：启动后尚未观测到任何运行中会话时不覆盖已有快照；
+    // 在启动批量恢复尚未收敛前对未就绪会话取并集保护，避免部分会话先就绪导致其余待恢复会话丢失。
     struct ActiveSessionSnapshotGuard
     {
+        static constexpr uint64_t RestoreGraceMs = 30000;
         bool hasObservedRunning{};
         bool hasWritten{};
         std::wstring lastDigest;
+        std::vector<SavedActiveSession> pendingRestore;
+        uint64_t restoreDeadlineMs{};
+
+        // 登记本次启动待恢复的活跃会话批次及保护截止时间。
+        // Args: expected 为待恢复会话列表；nowMs 为当前单调毫秒时间戳。Returns: 无。
+        void BeginRestore(std::vector<SavedActiveSession> expected, uint64_t nowMs)
+        {
+            pendingRestore = std::move(expected);
+            restoreDeadlineMs = pendingRestore.empty() ? 0 : (nowMs + RestoreGraceMs);
+        }
+
+        // 将当前观测到的运行/启动中会话与尚未收敛的启动待恢复会话合并。
+        // Args: current 为当前快照收集结果；snapshot 为完整工作台快照；nowMs 为单调毫秒时间戳。
+        // Returns: 合并后的待持久化活跃会话列表。
+        std::vector<SavedActiveSession> MergePendingRestore(const std::vector<SavedActiveSession>& current,
+                                                            const WorkbenchSnapshot& snapshot,
+                                                            uint64_t nowMs)
+        {
+            if (pendingRestore.empty()) return current;
+            if (restoreDeadlineMs != 0 && nowMs >= restoreDeadlineMs)
+            {
+                pendingRestore.clear();
+                restoreDeadlineMs = 0;
+                return current;
+            }
+            std::vector<SavedActiveSession> merged = current;
+            std::vector<SavedActiveSession> stillPending;
+            for (const auto& expected : pendingRestore)
+            {
+                const bool inCurrent = std::ranges::any_of(current, [&](const auto& item) {
+                    return item.appSessionId == expected.appSessionId;
+                });
+                if (inCurrent) continue;
+                bool terminal{};
+                for (const auto& workspace : snapshot.workspaces)
+                    if (workspace.id == expected.workspaceId)
+                        for (const auto& agent : workspace.agents)
+                            if (agent.agentId == expected.agentId)
+                                for (const auto& session : agent.sessions)
+                                    if (session.key.appSessionId == expected.appSessionId)
+                                        terminal = (session.status.phase == InstancePhase::Exited ||
+                                                    session.status.phase == InstancePhase::Failed ||
+                                                    session.status.phase == InstancePhase::Closing);
+                if (!terminal)
+                {
+                    stillPending.push_back(expected);
+                    merged.push_back(expected);
+                }
+            }
+            pendingRestore = std::move(stillPending);
+            if (pendingRestore.empty()) restoreDeadlineMs = 0;
+            return merged;
+        }
 
         bool ShouldPersist(const std::vector<SavedActiveSession>& current)
         {

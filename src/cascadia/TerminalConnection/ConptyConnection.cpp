@@ -279,6 +279,7 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
 
             _maintenanceOwnedProcessTree = unbox_prop_or<bool>(settings, L"maintenanceOwnedProcessTree", false);
             _suppressDefaultColorReplies = unbox_prop_or<bool>(settings, L"suppressDefaultColorReplies", false);
+            _suppressSyncOutputModeReplies = unbox_prop_or<bool>(settings, L"suppressSyncOutputModeReplies", false);
             _flags = 0;
 
             // If we're using an existing buffer, we want the new connection

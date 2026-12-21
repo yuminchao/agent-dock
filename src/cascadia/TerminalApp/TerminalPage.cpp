@@ -1674,12 +1674,16 @@ namespace winrt::TerminalApp::implementation
             valueSet.Insert(L"sessionId", Windows::Foundation::PropertyValue::CreateGuid(id));
         }
 
-        if (_dockHostOpening && _dockHostOpening->purpose == agent_dock::TerminalPurpose::AgentSession && _dockWorkbench)
+        if (_dockHostOpening && _dockHostOpening->purpose == agent_dock::TerminalPurpose::AgentSession)
         {
-            const auto context = _dockWorkbench->Contexts()->Find(_dockHostOpening->instance);
-            if (context && context->client.kind == agent_dock::AgentKind::Codex)
+            valueSet.Insert(L"suppressSyncOutputModeReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
+            if (_dockWorkbench)
             {
-                valueSet.Insert(L"suppressDefaultColorReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
+                const auto context = _dockWorkbench->Contexts()->Find(_dockHostOpening->instance);
+                if (context && context->client.kind == agent_dock::AgentKind::Codex)
+                {
+                    valueSet.Insert(L"suppressDefaultColorReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
+                }
             }
         }
         connection.Initialize(valueSet);

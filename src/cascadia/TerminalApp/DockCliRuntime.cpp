@@ -58,7 +58,7 @@ namespace agent_dock
     {
         std::wstring root;
         CliProcessAdapter adapter;
-        CliScheduler worker, results;
+        CliScheduler worker, catalogWorker, results;
         std::mutex mutex;
         std::map<std::wstring, Json::Value> plans;
         std::set<std::wstring> releasingPlans, consumedPlans;
@@ -212,7 +212,7 @@ namespace agent_dock
     void DockCliRuntime::ListSessions(CatalogRequest request, CancelToken cancel, std::function<void(CatalogPage)> callback) const
     {
         auto state = _state;
-        state->worker([state, request = std::move(request), cancel, callback = std::move(callback)]() mutable {
+        state->catalogWorker([state, request = std::move(request), cancel, callback = std::move(callback)]() mutable {
             CatalogPage reply;
             reply.workspaceId = request.workspaceId;
             reply.agentId = request.agentId;
@@ -537,17 +537,18 @@ namespace agent_dock
         auto state = _state;
         state->worker([state, id] { state->ReleasePlan(id); });
     }
-    DockCliRuntime::DockCliRuntime(std::wstring root, CliProcessAdapter adapter, CliScheduler worker, CliScheduler results) : _state(std::make_shared<State>())
+    DockCliRuntime::DockCliRuntime(std::wstring root, CliProcessAdapter adapter, CliScheduler worker, CliScheduler results, CliScheduler catalogWorker) : _state(std::make_shared<State>())
     {
         if (!adapter || !worker || !results)
             throw std::invalid_argument("scheduler/adapter");
         _state->root = std::move(root);
         _state->adapter = std::move(adapter);
         _state->worker = std::move(worker);
+        _state->catalogWorker = catalogWorker ? std::move(catalogWorker) : _state->worker;
         _state->results = std::move(results);
     }
-    DockCliRuntime::DockCliRuntime(std::wstring root, CliScheduler worker, CliScheduler results) :
-        DockCliRuntime(std::move(root), RunCliProcess, std::move(worker), std::move(results)) {}
+    DockCliRuntime::DockCliRuntime(std::wstring root, CliScheduler worker, CliScheduler results, CliScheduler catalogWorker) :
+        DockCliRuntime(std::move(root), RunCliProcess, std::move(worker), std::move(results), std::move(catalogWorker)) {}
     void DockCliRuntime::Probe(ClientRequest request, CancelToken cancel, std::function<void(ProbeReply)> callback) const
     {
         auto state = _state;

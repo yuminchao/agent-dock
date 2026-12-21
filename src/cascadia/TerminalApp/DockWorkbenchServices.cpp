@@ -72,6 +72,7 @@ namespace agent_dock
     {
         std::shared_ptr<Worker> worker;
         std::shared_ptr<Worker> cliWorker;
+        std::shared_ptr<Worker> cliCatalogWorker;
         CliScheduler post;
         std::shared_ptr<DockCliRuntime> runtime;
         std::shared_ptr<DockTerminalContextRegistry> contexts;
@@ -146,10 +147,11 @@ namespace agent_dock
         diagnostics::Log(diagnostics::Level::Debug, "workbench", "services-create");
         auto service=std::make_shared<DockWorkbenchServices>();auto s=std::make_shared<State>();service->_state=s;
         auto execute=worker;
-        if(!worker){s->worker=std::make_shared<Worker>();worker=s->worker->Scheduler();s->cliWorker=std::make_shared<Worker>();execute=s->cliWorker->Scheduler();}
+        CliScheduler catalogExecute=worker;
+        if(!worker){s->worker=std::make_shared<Worker>();worker=s->worker->Scheduler();s->cliWorker=std::make_shared<Worker>();execute=s->cliWorker->Scheduler();s->cliCatalogWorker=std::make_shared<Worker>();catalogExecute=s->cliCatalogWorker->Scheduler();}
         s->post=worker;s->runtimeRoot=roots.runtime;s->privateRoot=roots.privateRoot;
-        // 外部 CLI 只在专用串行线程执行；结果和全部 Controller/Host 意图仍回控制队列。
-        s->runtime=std::make_shared<DockCliRuntime>(roots.runtime,execute,worker);
+        // 外部 CLI 分离前台交互/启动（cliWorker）与后台目录扫描（cliCatalogWorker）两条串行通道，防止 list-sessions 阻塞会话打开与恢复。
+        s->runtime=std::make_shared<DockCliRuntime>(roots.runtime,execute,worker,catalogExecute);
         s->contexts=std::make_shared<DockTerminalContextRegistry>();
         s->router=std::make_shared<DockPageTerminalBackend>(s->contexts);
         s->host=std::make_shared<DockTerminalHost>(s->runtime,s->router->AsBackend(),worker);
@@ -271,7 +273,8 @@ namespace agent_dock
                                         try
                                         {
                                             const auto snapshot = state->controller->ReadSnapshot(window);
-                                            const auto running = CollectRunningSessions(snapshot);
+                                            const auto running = state->activeSessionsGuard.MergePendingRestore(
+                                                CollectRunningSessions(snapshot), snapshot, GetTickCount64());
                                             if (state->activeSessionsGuard.ShouldPersist(running))
                                             {
                                                 SaveActiveSessions(ActiveSessionsPath(), running);
@@ -501,6 +504,12 @@ namespace agent_dock
     void DockWorkbenchServices::SetCurrentWindow(uint64_t window)
     {
         _state->post([s = _state, window] { s->currentWindow = window; });
+    }
+    void DockWorkbenchServices::BeginStartupRestore(std::vector<SavedActiveSession> sessions)
+    {
+        _state->post([s = _state, sessions = std::move(sessions)]() mutable {
+            s->activeSessionsGuard.BeginRestore(std::move(sessions), GetTickCount64());
+        });
     }
     std::shared_ptr<WorkbenchSubscription> DockWorkbenchServices::Subscribe(uint64_t window,CliScheduler deliver,std::function<void(WorkbenchSnapshot)> callback)
     {

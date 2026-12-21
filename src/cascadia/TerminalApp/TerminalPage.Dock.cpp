@@ -468,7 +468,7 @@ namespace winrt::TerminalApp::implementation
                (!pending.target.appSessionId.empty() && pending.target.appSessionId == operation.target.appSessionId);
     }
 
-    void TerminalPage::_DockLaunchSession(agent_dock::SessionCommand command)
+    void TerminalPage::_DockLaunchSession(agent_dock::SessionCommand command, std::wstring openingTitle)
     {
         if (!_dockWorkbench) return;
         using Windows::UI::Xaml::Visibility;
@@ -479,7 +479,10 @@ namespace winrt::TerminalApp::implementation
         command.context.foregroundRequested = true;
         _dockPendingSession = command;
         _dockSessionOpeningFailed = false;
-        DockSessionOpeningTitle().Text(command.action == agent_dock::SessionAction::Create ? L"正在启动会话…" : L"正在恢复会话…");
+        const std::wstring title = !openingTitle.empty()
+            ? std::move(openingTitle)
+            : (command.action == agent_dock::SessionAction::Create ? L"正在启动会话…" : L"正在恢复会话…");
+        DockSessionOpeningTitle().Text(winrt::hstring{ title });
         DockSessionOpeningDetail().Text(L"");
         DockSessionRetry().Visibility(Visibility::Collapsed);
         DockSessionProgress().Visibility(Visibility::Visible);
@@ -521,28 +524,96 @@ namespace winrt::TerminalApp::implementation
         });
     }
 
-    void TerminalPage::_DockActivate(agent_dock::SessionKey key)
+    void TerminalPage::_DockRestartSession(agent_dock::SessionKey key, bool hasNativeId)
+    {
+        if (!_dockWorkbench) return;
+        using Windows::UI::Xaml::Visibility;
+        GUID operation{};
+        check_hresult(CoCreateGuid(&operation));
+        agent_dock::SessionCommand closeCommand{ agent_dock::SessionAction::Close, { std::wstring{ to_hstring(operation) }, key, WindowProperties().WindowId(), true } };
+        _dockPendingSession = closeCommand;
+        _dockSessionOpeningFailed = false;
+        DockSessionOpeningTitle().Text(L"正在重启会话…");
+        DockSessionOpeningDetail().Text(L"");
+        DockSessionRetry().Visibility(Visibility::Collapsed);
+        DockSessionProgress().Visibility(Visibility::Visible);
+        DockSessionProgress().IsActive(true);
+        DockSessionOpening().Visibility(Visibility::Visible);
+        TabContent().IsHitTestVisible(false);
+        DockSessionBack().Focus(Windows::UI::Xaml::FocusState::Programmatic);
+        _RefreshDock();
+
+        const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+        _dockWorkbench->Submit(std::move(closeCommand), [weak = get_weak(), queue, key = std::move(key), hasNativeId](auto result) {
+            if (const auto dispatcher = queue.get()) dispatcher.TryEnqueue([weak, key, hasNativeId, result = std::move(result)] {
+                const auto self = weak.get();
+                if (!self || !self->_dockPendingSession ||
+                    self->_dockPendingSession->context.operationId != result.context.operationId) return;
+                if (!result.ok)
+                {
+                    self->_dockSessionOpeningFailed = true;
+                    const std::wstring_view code = result.error ? std::wstring_view{ result.error->code } : std::wstring_view{};
+                    const auto detail = code == L"closing" ? L"会话正在关闭，请稍后重试。" :
+                                        code == L"close_cancelled" ? L"会话关闭已取消。" :
+                                        L"无法关闭当前会话，请稍后重试。";
+                    self->DockSessionOpeningTitle().Text(L"会话重启失败");
+                    self->DockSessionOpeningDetail().Text(detail);
+                    self->DockSessionProgress().IsActive(false);
+                    self->DockSessionProgress().Visibility(Visibility::Collapsed);
+                    self->DockSessionRetry().Visibility(Visibility::Visible);
+                    return;
+                }
+                if (hasNativeId)
+                {
+                    self->_DockLaunchSession({ agent_dock::SessionAction::Activate, { {}, key, 0 } }, L"正在重启会话…");
+                }
+                else
+                {
+                    self->_DockLaunchSession({ agent_dock::SessionAction::Create, { {}, { key.workspaceId, key.agentId, {} }, 0 } }, L"正在重启会话…");
+                }
+            });
+        });
+    }
+
+    void TerminalPage::_DockActivate(agent_dock::SessionKey key, bool selectWorkspace, bool foreground)
     {
         if (!_dockWorkbench) return;
         _dockProjectExpansion[key.workspaceId] = true;
-        if (key.workspaceId != _dockActiveWorkspace)
-            _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), key.workspaceId);
-        _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), key.workspaceId, key.agentId);
+        if (selectWorkspace)
+        {
+            if (key.workspaceId != _dockActiveWorkspace)
+                _dockWorkbench->SelectWorkspaceView(WindowProperties().WindowId(), key.workspaceId);
+            _dockWorkbench->SelectAgentView(WindowProperties().WindowId(), key.workspaceId, key.agentId);
+        }
         for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
             for (const auto& agent : workspace.agents)
                 for (const auto& session : agent.sessions)
                 {
                     if (session.key.appSessionId == key.appSessionId && session.status.phase == agent_dock::InstancePhase::Running)
                     {
-                        _DockDismissSessionOpening();
-                        for (const auto& [node, recent] : _dockRecentSessionNodes)
-                            if (recent.appSessionId == key.appSessionId) { _dockSidebarPresenter.Select(node); break; }
+                        if (foreground)
+                        {
+                            _DockDismissSessionOpening();
+                            for (const auto& [node, recent] : _dockRecentSessionNodes)
+                                if (recent.appSessionId == key.appSessionId) { _dockSidebarPresenter.Select(node); break; }
+                        }
                         GUID id{};
                         check_hresult(CoCreateGuid(&id));
                         _dockWorkbench->Activate(std::move(key), WindowProperties().WindowId(), std::wstring{to_hstring(id)});
                         return;
                     }
                 }
+        if (!foreground)
+        {
+            GUID operation{};
+            check_hresult(CoCreateGuid(&operation));
+            agent_dock::SessionCommand command{
+                agent_dock::SessionAction::Activate,
+                { std::wstring{ to_hstring(operation) }, std::move(key), WindowProperties().WindowId(), false }
+            };
+            _dockWorkbench->Submit(std::move(command));
+            return;
+        }
         _DockLaunchSession({agent_dock::SessionAction::Activate, {{}, std::move(key), 0}});
     }
     // 连接独立助手入口与设置菜单。配置失败时允许从设置重试。
@@ -736,6 +807,18 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get(); self && self->_dockPendingSession && self->_dockSessionOpeningFailed)
             {
                 auto retry = *self->_dockPendingSession;
+                if (retry.action == agent_dock::SessionAction::Close)
+                {
+                    bool hasNativeId{};
+                    for (const auto& workspace : self->_dockWorkbenchSnapshot.workspaces)
+                        if (workspace.id == retry.context.target.workspaceId)
+                            for (const auto& agent : workspace.agents)
+                                for (const auto& session : agent.sessions)
+                                    if (session.key.appSessionId == retry.context.target.appSessionId)
+                                        hasNativeId = !session.nativeId.empty();
+                    self->_DockRestartSession(retry.context.target, hasNativeId);
+                    return;
+                }
                 if (!retry.context.target.appSessionId.empty()) retry.action = agent_dock::SessionAction::Activate;
                 self->_DockLaunchSession(std::move(retry));
             }
@@ -1618,6 +1701,15 @@ namespace winrt::TerminalApp::implementation
                         if (active)
                         {
                             if (menu.Items().Size()) menu.Items().Append(MenuFlyoutSeparator{});
+                            MenuFlyoutItem restart;
+                            restart.Text(L"重启会话");
+                            restart.Icon(SymbolIcon{ Symbol::Refresh });
+                            Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(restart, L"DockSessionRestartMenuItem");
+                            const bool hasNativeId = !session.nativeId.empty();
+                            restart.Click([weak = get_weak(), key = session.key, hasNativeId](auto&&, auto&&) {
+                                if (const auto self = weak.get()) self->_DockRestartSession(key, hasNativeId);
+                            });
+                            menu.Items().Append(restart);
                             menu.Items().Append(action);
                         }
                     }
@@ -2330,9 +2422,186 @@ namespace winrt::TerminalApp::implementation
 
             _dockRemoteSync->Configure(effective);
             _DockSyncRemoteSessions();
+        _DockSyncSessionActivity();
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
             const auto syncStatus = _dockRemoteSync->CurrentStatus();
             sidebar->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION();
+        }
+    }
+
+    bool TerminalPage::_DockIsSessionBusy(const agent_dock::SessionView& session) const noexcept
+    {
+        if (session.status.phase == agent_dock::InstancePhase::Opening) return true;
+        if (session.status.phase != agent_dock::InstancePhase::Running) return false;
+        if (session.status.work == agent_dock::WorkPhase::Busy) return true;
+        if (session.status.work == agent_dock::WorkPhase::Idle) return false;
+        if (const auto it = _dockActivitySubscriptions.find(session.key.appSessionId); it != _dockActivitySubscriptions.end() && it->second)
+        {
+            return it->second->lastBusy.load(std::memory_order_relaxed);
+        }
+        return false;
+    }
+
+    void TerminalPage::_DockApplySessionBusyBadge(const std::wstring& sessionId, bool busy)
+    {
+        if (const auto it = _dockSessionLoadingBadges.find(sessionId); it != _dockSessionLoadingBadges.end())
+        {
+            if (const auto badge = it->second.get())
+            {
+                const auto next = busy ? Windows::UI::Xaml::Visibility::Visible : Windows::UI::Xaml::Visibility::Collapsed;
+                if (badge.Visibility() != next) badge.Visibility(next);
+            }
+        }
+    }
+
+    void TerminalPage::_DockEnsureActivityTimer()
+    {
+        bool anyNeedsTimer{};
+        for (const auto& [id, sub] : _dockActivitySubscriptions)
+        {
+            if (sub && sub->tracker && sub->tracker->NeedsIdleTimer())
+            {
+                anyNeedsTimer = true;
+                break;
+            }
+        }
+        if (!anyNeedsTimer)
+        {
+            if (_dockActivityTimer && _dockActivityTimer.IsEnabled()) _dockActivityTimer.Stop();
+            return;
+        }
+        if (!_dockActivityTimer)
+        {
+            _dockActivityTimer = Windows::UI::Xaml::DispatcherTimer{};
+            _dockActivityTimer.Interval(std::chrono::milliseconds{ 500 });
+            _dockActivityTimer.Tick([weak = get_weak()](auto&&, auto&&) {
+                const auto self = weak.get();
+                if (!self) return;
+                const uint64_t nowMs = GetTickCount64();
+                bool anyStillNeeds{};
+                for (const auto& [id, sub] : self->_dockActivitySubscriptions)
+                {
+                    if (!sub || !sub->tracker) continue;
+                    const bool nextBusy = sub->tracker->OnTick(nowMs);
+                    if (sub->lastBusy.exchange(nextBusy, std::memory_order_relaxed) != nextBusy)
+                    {
+                        self->_DockApplySessionBusyBadge(id, nextBusy);
+                    }
+                    anyStillNeeds = anyStillNeeds || sub->tracker->NeedsIdleTimer();
+                }
+                if (!anyStillNeeds && self->_dockActivityTimer && self->_dockActivityTimer.IsEnabled())
+                {
+                    self->_dockActivityTimer.Stop();
+                }
+            });
+        }
+        if (!_dockActivityTimer.IsEnabled()) _dockActivityTimer.Start();
+    }
+
+    void TerminalPage::_DockSyncSessionActivity() noexcept
+    {
+        try
+        {
+            std::set<std::wstring> activeIds;
+            const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+            for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
+                for (const auto& agent : workspace.agents)
+                    for (const auto& session : agent.sessions)
+                    {
+                        if (session.status.phase != agent_dock::InstancePhase::Running || agent_dock::BotOwns(session.owner)) continue;
+                        const auto& sessionId = session.key.appSessionId;
+                        const auto control = _DockFindRunningControl(sessionId);
+                        if (!control) continue;
+                        const uint64_t contentId = control.ContentId();
+                        activeIds.insert(sessionId);
+
+                        std::optional<bool> structured;
+                        if (session.status.work == agent_dock::WorkPhase::Busy) structured = true;
+                        else if (session.status.work == agent_dock::WorkPhase::Idle) structured = false;
+
+                        auto it = _dockActivitySubscriptions.find(sessionId);
+                        if (it != _dockActivitySubscriptions.end() && it->second && it->second->contentId == contentId)
+                        {
+                            const bool nextBusy = it->second->tracker->SetStructuredBusy(structured);
+                            if (it->second->lastBusy.exchange(nextBusy, std::memory_order_relaxed) != nextBusy)
+                            {
+                                _DockApplySessionBusyBadge(sessionId, nextBusy);
+                            }
+                            continue;
+                        }
+                        if (it != _dockActivitySubscriptions.end() && it->second)
+                        {
+                            it->second->outputRevoker.revoke();
+                            it->second->progressRevoker.revoke();
+                        }
+
+                        auto sub = std::make_shared<DockSessionActivitySubscription>();
+                        sub->contentId = contentId;
+                        sub->tracker = std::make_shared<agent_dock::SessionActivityTracker>();
+                        sub->tracker->SetStructuredBusy(structured);
+                        const auto initialState = control.TaskbarState();
+                        sub->tracker->SetProgressBusy(initialState == 1 || initialState == 3);
+                        sub->lastBusy.store(sub->tracker->IsBusy(), std::memory_order_relaxed);
+
+                        const auto notify = [weak = get_weak(), queue, sessionId, sub](bool nextBusy) {
+                            const bool changed = sub->lastBusy.exchange(nextBusy, std::memory_order_relaxed) != nextBusy;
+                            if (!changed && !sub->tracker->NeedsIdleTimer()) return;
+                            if (const auto dispatcher = queue.get())
+                            {
+                                dispatcher.TryEnqueue([weak, sessionId, nextBusy, changed] {
+                                    if (const auto self = weak.get())
+                                    {
+                                        if (changed) self->_DockApplySessionBusyBadge(sessionId, nextBusy);
+                                        self->_DockEnsureActivityTimer();
+                                    }
+                                });
+                            }
+                        };
+
+                        sub->outputRevoker = control.TerminalOutput(
+                            winrt::auto_revoke,
+                            [sub, notify](auto&&, winrt::hstring const& chunk) {
+                                if (chunk.empty()) return;
+                                const bool nextBusy = sub->tracker->OnOutput(chunk, GetTickCount64());
+                                notify(nextBusy);
+                            });
+
+                        sub->progressRevoker = control.SetTaskbarProgress(
+                            winrt::auto_revoke,
+                            [sub, notify, weakControl = make_weak(control)](auto&&, auto&&) {
+                                if (const auto live = weakControl.get())
+                                {
+                                    const auto state = live.TaskbarState();
+                                    const bool nextBusy = sub->tracker->SetProgressBusy(state == 1 || state == 3);
+                                    notify(nextBusy);
+                                }
+                            });
+
+                        _dockActivitySubscriptions[sessionId] = sub;
+                        _DockApplySessionBusyBadge(sessionId, sub->lastBusy.load(std::memory_order_relaxed));
+                    }
+
+            for (auto it = _dockActivitySubscriptions.begin(); it != _dockActivitySubscriptions.end();)
+            {
+                if (!activeIds.contains(it->first))
+                {
+                    if (it->second)
+                    {
+                        it->second->outputRevoker.revoke();
+                        it->second->progressRevoker.revoke();
+                    }
+                    it = _dockActivitySubscriptions.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            _DockEnsureActivityTimer();
         }
         catch (...)
         {
@@ -2996,9 +3265,15 @@ namespace winrt::TerminalApp::implementation
         if (sidebar && sidebar->StartupBehavior() == L"restoreActiveSessions" && !validActive.empty() &&
             !startupRestoreAttempted.exchange(true))
         {
-            for (const auto& session : validActive)
+            if (_dockWorkbench)
             {
-                _DockActivate({ session.workspaceId, session.agentId, session.appSessionId });
+                _dockWorkbench->BeginStartupRestore(validActive);
+            }
+            for (size_t i = 0; i < validActive.size(); ++i)
+            {
+                const auto& session = validActive[i];
+                const bool isLast = (i + 1 == validActive.size());
+                _DockActivate({ session.workspaceId, session.agentId, session.appSessionId }, isLast, isLast);
             }
         }
     }
@@ -3190,12 +3465,16 @@ namespace winrt::TerminalApp::implementation
             const auto label = _DockTabLabel(hstring{ session.name }, nullptr, L"", false).as<UserControl>();
             const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(row.kind);
             if (session.pinOrder) agent_dock::AppendDockPin(icon, false);
-            agent_dock::SetDockSessionHeader(label, session, {}, [weak = get_weak(), key = session.key] {
+            const bool busy = _DockIsSessionBusy(session);
+            agent_dock::SetDockSessionHeader(label, session, _dockSidebarPresenter.IconHost, [weak = get_weak(), key = session.key] {
                 if (const auto page = weak.get())
                     page->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
-            }, icon);
+            }, icon, busy);
+            if (const auto grid = label.Content().try_as<Grid>())
+                if (const auto left = grid.Children().Size() ? grid.Children().GetAt(0).try_as<StackPanel>() : nullptr; left && left.Children().Size())
+                    _dockSessionLoadingBadges[session.key.appSessionId] = make_weak(left.Children().GetAt(0).as<FrameworkElement>());
             const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
-                                     (session.pinOrder ? L"，已置顶" : L"");
+                                     (session.pinOrder ? L"，已置顶" : L"") + (busy ? L"（工作中）" : L"");
             Automation::AutomationProperties::SetName(label, hstring{ description });
             ToolTipService::SetToolTip(label, box_value(hstring{ description + L"\n" + workspace.path }));
             label.ContextRequested([weak = get_weak(), key = session.key](auto&& sender, auto&& args) {
@@ -3214,7 +3493,7 @@ namespace winrt::TerminalApp::implementation
         if (list.hidden)
         {
             Node more;
-            const auto button = agent_dock::CreateDockExpandSessionsButton(all);
+            const auto button = agent_dock::CreateDockExpandSessionsButton(all, list.hidden);
             button.Click([weak = get_weak(), id, all](auto&&, auto&&) {
                 if (const auto page = weak.get())
                 {
@@ -3266,6 +3545,7 @@ namespace winrt::TerminalApp::implementation
             return;
         }
         _dockSidebarPresenter.Begin();
+        _dockSessionLoadingBadges.clear();
         std::vector<agent_dock::DockSidebarPresenter::Node> roots;
         _dockActiveWorkspace = _dockWorkbenchSnapshot.selectedWorkspaceId;
         _DockClearTitleSubscriptions();
@@ -3333,6 +3613,7 @@ namespace winrt::TerminalApp::implementation
         for (auto& entry : _dockNativeNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);
         if (_tabView) _DockPaintSelectedTab(_GetFocusedTab());
         _DockSyncRemoteSessions();
+        _DockSyncSessionActivity();
 
     }
 

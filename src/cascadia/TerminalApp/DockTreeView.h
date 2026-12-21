@@ -283,7 +283,7 @@ namespace agent_dock
         {
         case AgentKind::Codex: return DockAgentIconSpec{ DockAgentCodexPath, L"#10A37F" };
         case AgentKind::Dsh: return DockAgentIconSpec{ DockAgentDeepSeekPath, L"#4D6BFE" };
-        case AgentKind::Antigravity: return DockAgentIconSpec{ DockAgentAntigravityPath, L"#3186FF", true };
+        case AgentKind::Antigravity: return DockAgentIconSpec{ DockAgentAntigravityPath, L"#3186FF", false };
         case AgentKind::ClaudeCode: return DockAgentIconSpec{ DockAgentClaudePath, L"#D97757" };
         case AgentKind::OpenCode: return DockAgentIconSpec{ DockAgentOpenCodePath, L"#6E7681" };
         case AgentKind::Pi: return DockAgentIconSpec{ DockAgentPiPath, L"#3E4D70" };
@@ -514,36 +514,48 @@ namespace agent_dock
         });
     }
 
-    // 创建占满列表宽度的展开或收起按钮。
-    // Args: expanded: 会话是否已展开。Returns: 使用对应方向图标的按钮。Raises: XAML 解析错误。
-    inline winrt::Windows::UI::Xaml::Controls::Button CreateDockExpandSessionsButton(bool expanded)
+    // 创建透明无底色、左对齐弱化小字的展开或收起按钮，避免整行灰底色块喧宾夺主。
+    // Args: expanded: 会话是否已展开；hiddenCount: 收起状态下隐藏的会话数量。Returns: 弱化样式按钮。Raises: XAML 解析错误。
+    inline winrt::Windows::UI::Xaml::Controls::Button CreateDockExpandSessionsButton(bool expanded, size_t hiddenCount = 0)
     {
         using namespace winrt::Windows::UI::Xaml;
         using namespace winrt::Windows::UI::Xaml::Controls;
         const auto button = Markup::XamlReader::Load(LR"(
             <Button xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                    Height="24" Padding="0" BorderThickness="0" Background="{ThemeResource SystemControlHighlightListLowBrush}"
-                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Center" VerticalContentAlignment="Center"
+                    Height="24" Padding="6,0,6,0" BorderThickness="0" CornerRadius="4"
+                    Background="Transparent"
+                    HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" VerticalContentAlignment="Center"
                     AutomationProperties.AutomationId="DockExpandSessions">
-                <Viewbox Width="16" Height="16" IsHitTestVisible="False">
-                    <Canvas Width="1024" Height="1024">
-                        <Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform>
-                        <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M512 461.54l-360.6-360.66000001a45.66 45.66 0 0 0-64.5-0.95999999 45.66 45.66 0 0 0 0.90000001 64.5L478.93999999 555.74a46.8 46.8 0 0 0 16.32000001 10.44c1.98 0.84 4.2 0.84000001 6.3 1.38 3.42 0.72 6.84 1.86 10.44 1.86000001s6.96-1.08 10.44-1.86000001c2.04-0.54 4.32-0.54 6.3-1.38a46.2 46.2 0 0 0 16.32000001-10.44l391.19999999-391.26a45.6 45.6 0 0 0 0.96-64.5 45.6 45.6 0 0 0-64.44 0.96L512 461.54z" />
-                        <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M512 829.09999999l-360.6-360.65999999a45.66 45.66 0 0 0-64.5-0.96 45.6 45.6 0 0 0 0.84 64.56L478.88 923.24a46.8 46.8 0 0 0 16.32000001 10.44c1.98 0.84 4.2 0.84000001 6.35999999 1.32 3.42 0.78 6.84 1.92 10.44 1.92s6.96-1.14 10.38-1.92c2.1-0.54 4.32-0.54 6.36-1.32a46.2 46.2 0 0 0 16.32-10.44l391.13999999-391.2a45.6 45.6 0 0 0 1.02000001-64.56 45.66 45.66 0 0 0-64.50000001 0.9L512 829.09999999z" />
-                    </Canvas>
-                </Viewbox>
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Opacity="0.78" IsHitTestVisible="False">
+                    <FontIcon FontFamily="Segoe MDL2 Assets" FontSize="10" VerticalAlignment="Center"
+                              Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
+                    <TextBlock FontSize="11.5" VerticalAlignment="Center"
+                               Foreground="{ThemeResource SystemControlForegroundBaseMediumBrush}" />
+                </StackPanel>
             </Button>)").as<Button>();
-        const winrt::hstring label{ expanded ? L"收起会话" : L"展开全部会话" };
+        const auto panel = button.Content().as<StackPanel>();
+        const auto arrow = panel.Children().GetAt(0).as<FontIcon>();
+        const auto text = panel.Children().GetAt(1).as<TextBlock>();
+        arrow.Glyph(expanded ? L"\uE70E" : L"\uE70D");
+        const std::wstring displayText = expanded
+            ? L"收起"
+            : (hiddenCount > 0 ? (L"展开更多 (" + std::to_wstring(hiddenCount) + L")") : L"展开全部");
+        text.Text(winrt::hstring{ displayText });
+        const winrt::hstring label{ expanded
+            ? L"收起会话"
+            : (hiddenCount > 0 ? (L"展开更多（还有 " + std::to_wstring(hiddenCount) + L" 条）") : L"展开全部会话") };
         Automation::AutomationProperties::SetName(button, label);
         ToolTipService::SetToolTip(button, winrt::box_value(label));
-        if (expanded)
-        {
-            const auto icon = button.Content().as<Viewbox>();
-            Media::RotateTransform rotation;
-            rotation.Angle(180);
-            icon.RenderTransformOrigin({ 0.5f, 0.5f });
-            icon.RenderTransform(rotation);
-        }
+        const auto setHighlight = [weakPanel = winrt::make_weak(panel)](bool active) {
+            if (const auto live = weakPanel.get())
+            {
+                live.Opacity(active ? 1.0 : 0.78);
+            }
+        };
+        button.PointerEntered([setHighlight](auto&&, auto&&) { setHighlight(true); });
+        button.PointerExited([setHighlight](auto&&, auto&&) { setHighlight(false); });
+        button.GotFocus([setHighlight](auto&&, auto&&) { setHighlight(true); });
+        button.LostFocus([setHighlight](auto&&, auto&&) { setHighlight(false); });
         return button;
     }
 

@@ -155,14 +155,14 @@ namespace agent_dock
     {
     public:
         // 创建独立后台运行时；结果只交给指定调度队列。
-        // Args: runtimeRoot 为发行根目录；adapter 为可注入进程适配器；worker/results 为执行和回调调度器。
+        // Args: runtimeRoot 为发行根目录；adapter 为可注入进程适配器；worker/results 为执行和回调调度器；catalogWorker 为可选的低优目录扫描调度器。
         // Returns: 不启动进程的运行时对象。
         // Raises: 无效调度器或内存分配失败。
-        DockCliRuntime(std::wstring runtimeRoot, CliProcessAdapter adapter, CliScheduler worker, CliScheduler results);
+        DockCliRuntime(std::wstring runtimeRoot, CliProcessAdapter adapter, CliScheduler worker, CliScheduler results, CliScheduler catalogWorker = {});
         // 使用生产进程适配器创建运行时；worker 必须异步调度到后台队列。
-        // Args: runtimeRoot 为发行根目录；worker/results 为后台和结果调度器。
+        // Args: runtimeRoot 为发行根目录；worker/results 为后台和结果调度器；catalogWorker 为可选的低优目录扫描调度器。
         // Returns: 不启动进程的运行时对象。
-        DockCliRuntime(std::wstring runtimeRoot, CliScheduler worker, CliScheduler results);
+        DockCliRuntime(std::wstring runtimeRoot, CliScheduler worker, CliScheduler results, CliScheduler catalogWorker = {});
         // 只读检测客户端，不安装或登录。
         // Args: request 为客户端；cancel 为取消标志；callback 为至多一次完成回调。
         // Returns: 立即返回，结果在指定队列交付。

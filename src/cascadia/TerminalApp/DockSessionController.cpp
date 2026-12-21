@@ -1020,7 +1020,7 @@ namespace agent_dock
                 auto row=e.row;
                 if(event.kind!=CliEventKind::NativeBound && (!row.status.nativeBound || event.nativeId!=row.nativeId)) return;
                 if(event.kind==CliEventKind::TitleChanged && (event.title==event.nativeId || event.title.find_first_not_of(L" \t\r\n")==std::wstring::npos)) return;
-                if((event.kind==CliEventKind::WorkStarted || event.kind==CliEventKind::WorkFinished) && c.kind!=AgentKind::OpenCode) return;
+                // 允许所有可信适配器上报结构化 WorkStarted / WorkFinished 状态。
                 if(!ApplyCliEvent(row,event)) return;
                 if(event.kind==CliEventKind::NativeBound)
                 {
@@ -1079,7 +1079,8 @@ namespace agent_dock
                 }
                 else
                 {
-                    Finish(event.operationId, event.kind == HostEventKind::FocusAcknowledged, event.error ? event.error->code : L"host_operation_failed");
+                    const bool ok = event.kind == HostEventKind::FocusAcknowledged;
+                    Finish(event.operationId, ok, ok ? std::wstring{} : (event.error ? event.error->code : L"host_operation_failed"));
                     return;
                 }
             }

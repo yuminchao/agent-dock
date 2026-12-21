@@ -3,6 +3,7 @@
 #include "DockPageTerminalBackend.h"
 #include "DockAgentBootstrap.h"
 #include "DockRemoteSync.h"
+#include "DockActiveSessions.h"
 
 namespace agent_dock
 {
@@ -66,6 +67,8 @@ namespace agent_dock
         void SelectWorkspaceView(uint64_t window, std::wstring workspace);
         void SelectAgentView(uint64_t window, std::wstring workspace, std::wstring agent);
         void SetCurrentWindow(uint64_t window);
+        // 登记本次启动待恢复的活跃会话批次，防止恢复中途快照截断丢失尚未就绪的会话。
+        void BeginStartupRestore(std::vector<SavedActiveSession> sessions);
         // 订阅加载状态及窗口快照，失败也经 deliver 交付；失败不创建空模型或保存文件。
         // Args: deliver 必须有序安全调度；callback 不得持有 Page 强引用。Returns: 取消句柄。
         std::shared_ptr<WorkbenchSubscription> Subscribe(uint64_t window, CliScheduler deliver, std::function<void(WorkbenchSnapshot)> callback);

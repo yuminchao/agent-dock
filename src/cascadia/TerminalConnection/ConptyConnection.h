@@ -43,6 +43,8 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         WORD ShowWindow() const noexcept;
         // 查询是否抑制默认颜色回包。Args: 无。Returns: 当前连接的兼容设置。Raises: 无。
         bool SuppressDefaultColorReplies() const noexcept { return _suppressDefaultColorReplies; }
+        // 查询是否抑制同步输出模式 DECRPM 2026 回包。Args: 无。Returns: 当前连接的兼容设置。Raises: 无。
+        bool SuppressSyncOutputModeReplies() const noexcept { return _suppressSyncOutputModeReplies; }
 
         static void StartInboundListener();
 
@@ -96,6 +98,7 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
         wil::unique_process_information _piClient;
         bool _maintenanceOwnedProcessTree{};
         bool _suppressDefaultColorReplies{};
+        bool _suppressSyncOutputModeReplies{};
         wil::unique_handle _maintenanceJob;
         wil::unique_any<HPCON, decltype(closePseudoConsoleAsync), closePseudoConsoleAsync> _hPC;
 

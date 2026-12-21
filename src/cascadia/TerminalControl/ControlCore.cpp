@@ -104,16 +104,26 @@ namespace winrt::Microsoft::Terminal::Control::implementation
         Connection(connection);
 
         _terminal->SetWriteInputCallback([this](std::wstring_view wstr) {
-            // Codex CLI 在 ConPTY 启动时可能将默认颜色回包当作编辑器输入。
+            // Agent CLI 在 ConPTY 启动期可能将终端查询回包（OSC 10/11、DECRPM 2026）当作编辑器输入。
             const auto defaultColorReply = [&](std::wstring_view prefix, std::wstring_view suffix) {
                 if (!wstr.starts_with(prefix) || !wstr.ends_with(suffix)) return false;
                 const auto resource = wstr.substr(prefix.size());
                 return resource.starts_with(L"10;rgb:") || resource.starts_with(L"11;rgb:");
             };
+            const auto syncOutputModeReply = [&](std::wstring_view prefix) {
+                if (!wstr.starts_with(prefix) || !wstr.ends_with(L"$y")) return false;
+                const auto body = wstr.substr(prefix.size(), wstr.size() - prefix.size() - 2);
+                return body.size() == 1 && body[0] >= L'0' && body[0] <= L'4';
+            };
             if (defaultColorReply(L"\x1b]", L"\x1b\\") || defaultColorReply(L"\x9d", L"\x9c"))
             {
                 const auto connection = _connection ? _connection.try_as<TerminalConnection::ConptyConnection>() : nullptr;
                 if (connection && connection.SuppressDefaultColorReplies()) return;
+            }
+            if (syncOutputModeReply(L"\x1b[?2026;") || syncOutputModeReply(L"\x9b?2026;"))
+            {
+                const auto connection = _connection ? _connection.try_as<TerminalConnection::ConptyConnection>() : nullptr;
+                if (connection && connection.SuppressSyncOutputModeReplies()) return;
             }
             _pendingResponses.append(wstr);
         });

@@ -15,6 +15,7 @@
 #include "DockPageTerminalBackend.h"
 #include "DockPageTerminalOwnership.h"
 #include "DockLayoutRestore.h"
+#include "DockSessionActivity.h"
 #include "AppKeyBindings.h"
 #include "AppCommandlineArgs.h"
 #include "RenameWindowRequestedArgs.g.h"
@@ -316,7 +317,8 @@ namespace winrt::TerminalApp::implementation
         void _DockPaintSelectedTab(const winrt::TerminalApp::Tab& tab);
         void _DockSyncSelectedTab(const winrt::TerminalApp::Tab& tab, bool followWorkspace, bool forceWorkspace = false) noexcept;
         // 跟踪本窗口右侧当前展示的启动请求。Args: command 为请求。Raises: 提交或 XAML 错误。
-        void _DockLaunchSession(agent_dock::SessionCommand command);
+        void _DockLaunchSession(agent_dock::SessionCommand command, std::wstring openingTitle = {});
+        void _DockRestartSession(agent_dock::SessionKey key, bool hasNativeId);
         // 关闭本窗口加载视图并恢复终端输入。Returns: 无。Raises: XAML 错误。
         void _DockDismissSessionOpening();
         // 判断启动结果是否仍对应本窗口正在等待的会话。Args: operation 为宿主启动请求。Returns: 是否可交接焦点。
@@ -368,7 +370,7 @@ namespace winrt::TerminalApp::implementation
         // 提交固定意图，结果异步返回 UI。Args: command 为命令。Returns: 无。
         void _DockSubmit(agent_dock::SessionCommand command);
         // 三种导航共用的固定身份入口。Args: key 为会话身份。Returns: 无。
-        void _DockActivate(agent_dock::SessionKey key);
+        void _DockActivate(agent_dock::SessionKey key, bool selectWorkspace = true, bool foreground = true);
         // 记录状态。Args: contentId: 内容；closed: 关闭状态。Returns: 无。Raises: 不抛出。
         void _DockContentState(uint64_t contentId, bool closed) noexcept;
         // 在确认后记录关闭树。Args: pane: 关闭树。Returns: 无。Raises: 不抛出。
@@ -616,6 +618,24 @@ namespace winrt::TerminalApp::implementation
         std::function<void()> _dockHideRemote;
         uint64_t _dockRemoteSyncRegisteredWindow{};
         std::map<std::wstring, DockRemoteOutputSubscription> _dockRemoteOutputRevokers;
+        struct DockSessionActivitySubscription
+        {
+            uint64_t contentId{};
+            winrt::Microsoft::Terminal::Control::TermControl::TerminalOutput_revoker outputRevoker;
+            winrt::Microsoft::Terminal::Control::TermControl::SetTaskbarProgress_revoker progressRevoker;
+            std::shared_ptr<agent_dock::SessionActivityTracker> tracker;
+            std::atomic<bool> lastBusy{ false };
+            DockSessionActivitySubscription() = default;
+            DockSessionActivitySubscription(const DockSessionActivitySubscription&) = delete;
+            DockSessionActivitySubscription& operator=(const DockSessionActivitySubscription&) = delete;
+        };
+        std::map<std::wstring, std::shared_ptr<DockSessionActivitySubscription>> _dockActivitySubscriptions;
+        std::map<std::wstring, winrt::weak_ref<Windows::UI::Xaml::FrameworkElement>> _dockSessionLoadingBadges;
+        Windows::UI::Xaml::DispatcherTimer _dockActivityTimer{ nullptr };
+        void _DockSyncSessionActivity() noexcept;
+        void _DockApplySessionBusyBadge(const std::wstring& sessionId, bool busy);
+        void _DockEnsureActivityTimer();
+        bool _DockIsSessionBusy(const agent_dock::SessionView& session) const noexcept;
         Windows::Foundation::Collections::IMapView<hstring, hstring> _dockSshLaunchEnvironment{ nullptr };
         agent_dock::WorkbenchSnapshot _dockWorkbenchSnapshot;
         // 同步注册已赋予窗口身份的端点，模型异步加载。Returns: 无。Raises: 路径或注册错误。
