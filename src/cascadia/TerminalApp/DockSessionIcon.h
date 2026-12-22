@@ -144,17 +144,16 @@ namespace agent_dock
         return icon;
     }
 
-    // 创建用于样式 1 的 16x24 紧凑前导 Loading 指示器（内置 12x12 蓝色旋转圆环，不可见或折叠时自动停转）。
-    // Args: host 为共享动画宿主；active 控制初始可见与动画状态。Returns: 前导 Loading 容器。Raises: XAML/WinRT 错误。
+    // 创建用于样式 1 的 16x24 固定前导 Loading 槽位（外层常驻占位不挤动后续图标，内层 12x12 旋转环按需显隐并自动启停动画）。
+    // Args: host 为共享动画宿主；active 控制内层旋转环初始可见与动画状态。Returns: 固定宽度的前导 Loading 槽位容器。Raises: XAML/WinRT 错误。
     inline winrt::Windows::UI::Xaml::Controls::Grid CreateDockSessionLoadingBadge(std::shared_ptr<DockIconHost> host = {}, bool active = false)
     {
         using namespace winrt::Windows::UI::Xaml;
-        const auto badge = Markup::XamlReader::Load(LR"(
+        const auto slot = Markup::XamlReader::Load(LR"(
             <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                   Width="16" Height="24" Margin="0,0,2,0" IsHitTestVisible="False"
-                  AutomationProperties.AutomationId="DockSessionBusyLoading"
-                  AutomationProperties.Name="工作中">
+                  AutomationProperties.AutomationId="DockSessionBusyLoading">
                 <Grid.Resources>
                     <ResourceDictionary>
                         <ResourceDictionary.ThemeDictionaries>
@@ -164,25 +163,30 @@ namespace agent_dock
                         </ResourceDictionary.ThemeDictionaries>
                     </ResourceDictionary>
                 </Grid.Resources>
-                <Grid Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                    <Grid.RenderTransform><RotateTransform /></Grid.RenderTransform>
-                    <Ellipse Width="12" Height="12" StrokeThickness="2" StrokeDashArray="3,2" Stroke="{ThemeResource BusyBrush}" />
+                <Grid Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center"
+                      AutomationProperties.AutomationId="DockSessionBusySpinner"
+                      AutomationProperties.Name="工作中">
+                    <Grid Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                        <Grid.RenderTransform><RotateTransform /></Grid.RenderTransform>
+                        <Ellipse Width="12" Height="12" StrokeThickness="2" StrokeDashArray="3,2" Stroke="{ThemeResource BusyBrush}" />
+                    </Grid>
                 </Grid>
             </Grid>)").as<Controls::Grid>();
-        badge.Visibility(active ? Visibility::Visible : Visibility::Collapsed);
+        const auto spinner = slot.Children().GetAt(0).as<Controls::Grid>();
+        spinner.Visibility(active ? Visibility::Visible : Visibility::Collapsed);
         auto animation = std::make_shared<DockIconAnimation>();
-        animation->icon = winrt::make_weak(badge);
+        animation->icon = winrt::make_weak(spinner);
         animation->host = std::move(host);
         if (animation->host)
         {
             std::erase_if(animation->host->animations, [](const auto& entry) { return entry.expired(); });
             animation->host->animations.push_back(animation);
         }
-        badge.Loaded([animation](auto&&, auto&&) { animation->Load(); });
-        badge.Unloaded([animation](auto&&, auto&&) { animation->Stop(); });
-        badge.LayoutUpdated([animation](auto&&, auto&&) { animation->Refresh(); });
-        badge.EffectiveViewportChanged([animation](auto&&, auto&&) { animation->Refresh(); });
-        return badge;
+        spinner.Loaded([animation](auto&&, auto&&) { animation->Load(); });
+        spinner.Unloaded([animation](auto&&, auto&&) { animation->Stop(); });
+        spinner.LayoutUpdated([animation](auto&&, auto&&) { animation->Refresh(); });
+        spinner.EffectiveViewportChanged([animation](auto&&, auto&&) { animation->Refresh(); });
+        return slot;
     }
 
     // 替换生产导航标题的整个前导区域，并为活跃会话在右侧挂载悬停可见的快速关闭按钮。

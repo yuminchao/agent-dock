@@ -283,7 +283,7 @@ namespace agent_dock
         {
         case AgentKind::Codex: return DockAgentIconSpec{ DockAgentCodexPath, L"#10A37F" };
         case AgentKind::Dsh: return DockAgentIconSpec{ DockAgentDeepSeekPath, L"#4D6BFE" };
-        case AgentKind::Antigravity: return DockAgentIconSpec{ DockAgentAntigravityPath, L"#3186FF", false };
+        case AgentKind::Antigravity: return DockAgentIconSpec{ DockAgentAntigravityPath, L"#3186FF", true };
         case AgentKind::ClaudeCode: return DockAgentIconSpec{ DockAgentClaudePath, L"#D97757" };
         case AgentKind::OpenCode: return DockAgentIconSpec{ DockAgentOpenCodePath, L"#6E7681" };
         case AgentKind::Pi: return DockAgentIconSpec{ DockAgentPiPath, L"#3E4D70" };
@@ -315,7 +315,7 @@ namespace agent_dock
         const auto appendBrandBrush = [&](std::wstring& out) {
             if (spec->multicolorGradient)
             {
-                out += LR"(<LinearGradientBrush x:Key="AgentBrandBrush" StartPoint="0.15,0.05" EndPoint="0.85,0.95"><GradientStop Color="#FBBC04" Offset="0.00"/><GradientStop Color="#FC413D" Offset="0.30"/><GradientStop Color="#00B95C" Offset="0.62"/><GradientStop Color="#3186FF" Offset="1.00"/></LinearGradientBrush>)";
+                out += LR"(<LinearGradientBrush x:Key="AgentBrandBrush" StartPoint="0.35,0.0" EndPoint="0.55,1.0"><GradientStop Color="#FBBC04" Offset="0.00"/><GradientStop Color="#FC413D" Offset="0.22"/><GradientStop Color="#3186FF" Offset="0.48"/><GradientStop Color="#3186FF" Offset="1.00"/></LinearGradientBrush><LinearGradientBrush x:Key="AgentBrandAccentBrush" StartPoint="0.05,0.32" EndPoint="0.58,0.62"><GradientStop Color="#D900B95C" Offset="0.00"/><GradientStop Color="#6600B95C" Offset="0.45"/><GradientStop Color="#0000B95C" Offset="1.00"/></LinearGradientBrush>)";
             }
             else
             {
@@ -330,9 +330,21 @@ namespace agent_dock
         appendBrandBrush(xaml);
         xaml += LR"(</ResourceDictionary><ResourceDictionary x:Key="Light">)";
         appendBrandBrush(xaml);
-        xaml += LR"(</ResourceDictionary><ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="AgentBrandBrush" Color="{ThemeResource SystemColorWindowTextColor}" /></ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Viewbox.Resources><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource AgentBrandBrush}" Data=")";
+        xaml += LR"(</ResourceDictionary><ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="AgentBrandBrush" Color="{ThemeResource SystemColorWindowTextColor}" />)";
+        if (spec->multicolorGradient)
+        {
+            xaml += LR"(<SolidColorBrush x:Key="AgentBrandAccentBrush" Color="Transparent" />)";
+        }
+        xaml += LR"(</ResourceDictionary></ResourceDictionary.ThemeDictionaries></ResourceDictionary></Viewbox.Resources><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource AgentBrandBrush}" Data=")";
         xaml += spec->pathData;
-        xaml += LR"("/></Canvas></Viewbox>)";
+        xaml += LR"("/>)";
+        if (spec->multicolorGradient)
+        {
+            xaml += LR"(<Path Fill="{ThemeResource AgentBrandAccentBrush}" Data=")";
+            xaml += spec->pathData;
+            xaml += LR"("/>)";
+        }
+        xaml += LR"(</Canvas></Viewbox>)";
         return Markup::XamlReader::Load(xaml).as<Controls::Viewbox>();
     }
 

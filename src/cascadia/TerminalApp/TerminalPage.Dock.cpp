@@ -3472,7 +3472,8 @@ namespace winrt::TerminalApp::implementation
             }, icon, busy);
             if (const auto grid = label.Content().try_as<Grid>())
                 if (const auto left = grid.Children().Size() ? grid.Children().GetAt(0).try_as<StackPanel>() : nullptr; left && left.Children().Size())
-                    _dockSessionLoadingBadges[session.key.appSessionId] = make_weak(left.Children().GetAt(0).as<FrameworkElement>());
+                    if (const auto slot = left.Children().GetAt(0).try_as<Grid>(); slot && slot.Children().Size())
+                        _dockSessionLoadingBadges[session.key.appSessionId] = make_weak(slot.Children().GetAt(0).as<FrameworkElement>());
             const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
                                      (session.pinOrder ? L"，已置顶" : L"") + (busy ? L"（工作中）" : L"");
             Automation::AutomationProperties::SetName(label, hstring{ description });
