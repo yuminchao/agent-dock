@@ -152,7 +152,7 @@ namespace agent_dock
         const auto slot = Markup::XamlReader::Load(LR"(
             <Grid xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                   xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                  Width="16" Height="24" Margin="0,0,2,0" IsHitTestVisible="False"
+                  Width="16" Height="24" IsHitTestVisible="False"
                   AutomationProperties.AutomationId="DockSessionBusyLoading">
                 <Grid.Resources>
                     <ResourceDictionary>

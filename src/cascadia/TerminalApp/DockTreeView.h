@@ -28,6 +28,17 @@ namespace agent_dock
         const auto row = content.try_as<Controls::Grid>();
         return row && Automation::AutomationProperties::GetAutomationId(row) == L"DockFolderHeader";
     }
+    // 识别带有固定前导 Loading 槽位（16 DIP）的会话行，用于复用原本由隐藏展开箭头占用的 16 DIP 缩进，避免叠加缩进。
+    // Args: content 为树节点内容。Returns: 是否包含前导 Loading 槽位。Raises: WinRT 错误。
+    inline bool HasDockLeadingLoadingSlot(const winrt::Windows::Foundation::IInspectable& content)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        const auto header = content.try_as<Controls::UserControl>();
+        const auto grid = header ? header.Content().try_as<Controls::Grid>() : nullptr;
+        const auto left = grid && grid.Children().Size() ? grid.Children().GetAt(0).try_as<Controls::StackPanel>() : nullptr;
+        const auto first = left && left.Children().Size() ? left.Children().GetAt(0).try_as<DependencyObject>() : nullptr;
+        return first && Automation::AutomationProperties::GetAutomationId(first) == L"DockSessionBusyLoading";
+    }
     // 将原生层级缩进压缩为每层 12 DIP，保留模板的选择和焦点布局。
     // Args: value 为原生缩进。Returns: 紧凑缩进。Raises: WinRT 类型错误。
     struct DockIndentConverter : winrt::implements<DockIndentConverter,winrt::Windows::UI::Xaml::Data::IValueConverter>
@@ -114,15 +125,16 @@ namespace agent_dock
                                 {
                                     if(!node)return;
                                     const bool folderHeader=IsDockFolderHeader(node.Content());
+                                    const bool leadingLoading=!folderHeader && HasDockLeadingLoadingSlot(node.Content());
                                     const bool expandable=node.HasChildren() || node.HasUnrealizedChildren();
-                                    const int32_t kind=(folderHeader?1:node.Depth()>0?2:3)+(expandable?4:0);
+                                    const int32_t kind=(folderHeader?1:node.Depth()>0?2:3)+(expandable?4:0)+(leadingLoading?8:0);
                                     if(grid.Tag() && winrt::unbox_value<int32_t>(grid.Tag())==kind)return;
                                     Data::Binding binding;binding.ConverterParameter(winrt::box_value(!folderHeader && node.Depth()>0));binding.Source(item.TreeViewItemTemplateSettings());binding.Path(PropertyPath{L"Indentation"});binding.Converter(winrt::make<DockIndentConverter>());
                                     grid.SetBinding(Controls::Grid::PaddingProperty(),binding);grid.Tag(winrt::box_value(kind));
                                     if(const auto chevron=root.FindName(L"ExpandCollapseChevron").try_as<Controls::Grid>())
                                     {
                                         chevron.Padding({2,0,2,0});
-                                        if(folderHeader){chevron.Width(0);chevron.Padding({0,0,0,0});chevron.Opacity(0);}
+                                        if(folderHeader || leadingLoading){chevron.Width(0);chevron.Padding({0,0,0,0});chevron.Opacity(0);}
                                         else {chevron.ClearValue(FrameworkElement::WidthProperty());chevron.Opacity(expandable?1:0);}
                                     }
                                 }
