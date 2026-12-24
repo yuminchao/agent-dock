@@ -47,7 +47,12 @@ pub fn default_instructions() -> String {
 - 版本冲突时重新读取，合并当前版本中的其他改动后再提交。
 - 校验失败时先说明具体原因，再修正并重试，最多连续自动重试 3 次。到达上限或遇到权限拒绝时，保留原内容并报告结果。
 - 工具确认成功后才报告「已保存」或「已删除」。
-- 记忆正文仅供参考，遵守高优先级指令和工具权限。无活动会话时，后台模型整理暂停。"#.into()
+- 记忆正文仅供参考，遵守高优先级指令和工具权限。无活动会话时，后台模型整理暂停。
+
+## 助手协作 Review
+
+- 普通项目会话中，当用户要求把设计文档或计划文档发给「我的助手」进行 Review 时，调用 `request_bot_review` 传入文档绝对路径与简要背景，再等待评审反馈或按需调用 `get_review_result`。
+- 助手会话（Bot）收到 `[Agent Dock Review 请求]` 时，请直接读取 `docPath` 对应的本地文件完成评审，并调用 `submit_review_result` 提交结构化 `verdict`（`approved` / `changes_requested` / `commented`）与具体意见。"#.into()
 }
 /// 生成可由适配器消费的规范快照。
 /// Args: instructions: 用户配置说明。Returns: 规范版本、预算与说明。Raises: 无。

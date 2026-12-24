@@ -436,7 +436,14 @@ namespace winrt::TerminalApp::implementation
                     TraceLoggingKeyword(MICROSOFT_KEYWORD_MEASURES),
                     TelemetryPrivacyDataTag(PDT_ProductAndServiceUsage));
 
-                page->_OpenNewTerminalViaDropdown(NewTerminalArgs());
+                if (page->_dockWorkbench)
+                {
+                    page->_DockOpenEphemeralTerminal();
+                }
+                else
+                {
+                    page->_OpenNewTerminalViaDropdown(NewTerminalArgs());
+                }
             }
         });
         _newTabButton.Drop({ get_weak(), &TerminalPage::_NewTerminalByDrop });
@@ -646,9 +653,16 @@ namespace winrt::TerminalApp::implementation
                 directory = winrt::hstring{ path.parent_path().native() };
             }
 
-            NewTerminalArgs args;
-            args.StartingDirectory(directory);
-            _OpenNewTerminalViaDropdown(args);
+            if (_dockWorkbench)
+            {
+                _DockOpenEphemeralTerminal(std::wstring{ directory });
+            }
+            else
+            {
+                NewTerminalArgs args;
+                args.StartingDirectory(directory);
+                _OpenNewTerminalViaDropdown(args);
+            }
         }
     }
     CATCH_LOG()
@@ -1045,14 +1059,41 @@ namespace winrt::TerminalApp::implementation
         auto newTabFlyout = WUX::Controls::MenuFlyout{};
         newTabFlyout.Placement(WUX::Controls::Primitives::FlyoutPlacementMode::BottomEdgeAlignedLeft);
 
-        // Create profile entries from the NewTabMenu configuration using a
-        // recursive helper function. This returns a std::vector of FlyoutItemBases,
-        // that we then add to our Flyout.
-        auto entries = _currentWindowSettings().NewTabMenu();
-        auto items = _CreateNewTabFlyoutItems(entries);
-        for (const auto& item : items)
+        if (_dockWorkbench)
         {
-            newTabFlyout.Items().Append(item);
+            auto terminalItem = WUX::Controls::MenuFlyoutItem{};
+            terminalItem.Text(L"新建终端");
+            terminalItem.Icon(agent_dock::CreateDockTerminalMenuIcon());
+            terminalItem.Click([weakThis{ get_weak() }](auto&&, auto&&) {
+                if (auto page{ weakThis.get() })
+                {
+                    page->_DockOpenEphemeralTerminal();
+                }
+            });
+            newTabFlyout.Items().Append(terminalItem);
+
+            auto sshItem = WUX::Controls::MenuFlyoutItem{};
+            sshItem.Text(L"新建 SSH…");
+            sshItem.Icon(agent_dock::CreateDockSshMenuIcon());
+            sshItem.Click([weakThis{ get_weak() }](auto&&, auto&&) {
+                if (auto page{ weakThis.get() })
+                {
+                    page->_DockChooseSsh(true);
+                }
+            });
+            newTabFlyout.Items().Append(sshItem);
+        }
+        else
+        {
+            // Create profile entries from the NewTabMenu configuration using a
+            // recursive helper function. This returns a std::vector of FlyoutItemBases,
+            // that we then add to our Flyout.
+            auto entries = _currentWindowSettings().NewTabMenu();
+            auto items = _CreateNewTabFlyoutItems(entries);
+            for (const auto& item : items)
+            {
+                newTabFlyout.Items().Append(item);
+            }
         }
 
         // add menu separator
@@ -2375,11 +2416,28 @@ namespace winrt::TerminalApp::implementation
 
         std::vector<ActionAndArgs> actions;
 
+        const auto focusedIdx = _GetFocusedTabIndex();
+        uint32_t persistedCount = 0;
+        std::optional<uint32_t> persistedFocusedIdx;
+        uint32_t rawIdx = 0;
         for (auto tab : _tabs)
         {
+            const auto currentIdx = rawIdx++;
+            if (_DockIsEphemeralTab(tab))
+            {
+                continue;
+            }
             auto t = winrt::get_self<implementation::Tab>(tab);
             auto tabActions = t->BuildStartupActions(BuildStartupKind::Persist);
-            actions.insert(actions.end(), std::make_move_iterator(tabActions.begin()), std::make_move_iterator(tabActions.end()));
+            if (!tabActions.empty())
+            {
+                if (focusedIdx && *focusedIdx == currentIdx)
+                {
+                    persistedFocusedIdx = persistedCount;
+                }
+                ++persistedCount;
+                actions.insert(actions.end(), std::make_move_iterator(tabActions.begin()), std::make_move_iterator(tabActions.end()));
+            }
         }
 
         // Avoid persisting a window with zero tabs, because `BuildStartupActions` happened to return an empty vector.
@@ -2389,12 +2447,11 @@ namespace winrt::TerminalApp::implementation
         }
 
         // if the focused tab was not the last tab, restore that
-        auto idx = _GetFocusedTabIndex();
-        if (idx && idx != tabCount - 1)
+        if (persistedFocusedIdx && *persistedFocusedIdx != persistedCount - 1)
         {
             ActionAndArgs action;
             action.Action(ShortcutAction::SwitchToTab);
-            SwitchToTabArgs switchToTabArgs{ idx.value() };
+            SwitchToTabArgs switchToTabArgs{ persistedFocusedIdx.value() };
             action.Args(switchToTabArgs);
 
             actions.emplace_back(std::move(action));

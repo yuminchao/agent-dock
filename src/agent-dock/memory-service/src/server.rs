@@ -68,6 +68,18 @@ struct Params {
     slug: Option<String>,
     action: Option<String>,
     expected_version: Option<u64>,
+    doc_path: Option<String>,
+    doc_type: Option<String>,
+    summary: Option<String>,
+    focus: Option<String>,
+    request_id: Option<String>,
+    status: Option<String>,
+    limit: Option<u64>,
+    verdict: Option<String>,
+    comments: Option<String>,
+    workspace_path: Option<String>,
+    source_session_id: Option<String>,
+    source_agent: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -255,6 +267,11 @@ impl Connection<'_> {
             | "memory.contract"
             | "memory.instructions.get"
             | "memory.instructions.set"
+            | "memory.instructions.reset"
+            | "review.create"
+            | "review.list"
+            | "review.get"
+            | "review.submit_result"
             | "memory.write"
             | "memory.delete"
             | "memory.restore"
@@ -353,6 +370,7 @@ impl Connection<'_> {
         }
         if request.method == "memory.instructions.get"
             || request.method == "memory.instructions.set"
+            || request.method == "memory.instructions.reset"
         {
             if self.context.actor != Actor::User {
                 return Err(MemoryError::Forbidden);
@@ -362,6 +380,10 @@ impl Connection<'_> {
                 .settings_path
                 .parent()
                 .ok_or(MemoryError::Unavailable)?;
+            if request.method == "memory.instructions.reset" {
+                let (content, backup_path) = crate::instructions::reset(root)?;
+                return Ok(json!({"content": content, "backup_path": backup_path}));
+            }
             if request.method == "memory.instructions.set" {
                 crate::instructions::save(
                     root,
@@ -369,6 +391,42 @@ impl Connection<'_> {
                 )?;
             }
             return Ok(json!({"content":crate::instructions::load(root)?}));
+        }
+        if matches!(
+            request.method.as_str(),
+            "review.create" | "review.list" | "review.get" | "review.submit_result"
+        ) {
+            let root = self
+                .service
+                .settings_path
+                .parent()
+                .ok_or(MemoryError::Unavailable)?;
+            return match request.method.as_str() {
+                "review.create" => crate::review::create(
+                    root,
+                    &self.context.workspace_id,
+                    p.workspace_path.as_deref(),
+                    p.source_session_id.as_deref(),
+                    p.source_agent.as_deref(),
+                    p.doc_path.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.title.as_deref(),
+                    p.doc_type.as_deref(),
+                    p.summary.as_deref(),
+                    p.focus.as_deref(),
+                ),
+                "review.list" => crate::review::list(root, p.status.as_deref(), p.limit),
+                "review.get" => crate::review::get(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                ),
+                "review.submit_result" => crate::review::submit_result(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.verdict.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.comments.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                ),
+                _ => Err(MemoryError::InvalidDocument),
+            };
         }
         if request.method == "memory.contract" {
             return Ok(crate::contract::contract(crate::instructions::load(

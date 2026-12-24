@@ -26,3 +26,4 @@ mod migration;
 
 pub mod contract;
 mod notice;
+pub mod review;

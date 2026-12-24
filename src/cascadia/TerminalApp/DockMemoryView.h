@@ -272,7 +272,7 @@ namespace agent_dock::memory_ui
         ContentDialog dialog;
         TextBox instructionsPreview;
         TextBlock instructionsState;
-        Button instructionsRefresh, instructionsOpen;
+        Button instructionsRefresh, instructionsOpen, instructionsReset;
         ComboBox scope, versions;
         ToggleSwitch enabled;
         ListView notes;
@@ -309,6 +309,7 @@ namespace agent_dock::memory_ui
             busy = value;
             instructionsRefresh.IsEnabled(!value);
             instructionsOpen.IsEnabled(!value);
+            instructionsReset.IsEnabled(!value);
 
             for (auto b : {refresh,load,history,exportFile,lesson,adr}) b.IsEnabled(!value);
             scope.IsEnabled(!value); notes.IsEnabled(!value); name.IsEnabled(!value); editor.IsEnabled(!value);
@@ -409,7 +410,7 @@ namespace agent_dock::memory_ui
         }
         // 读取配置的只读预览，按需在记事本中打开同一文件。
         // Args: self 为当前视图；openFile 表示打开真实配置。Returns: 异步完成。Raises: 错误显示到状态。
-        static safe_void_coroutine RunInstructions(std::shared_ptr<View> self, bool openFile = false)
+        static safe_void_coroutine RunInstructions(std::shared_ptr<View> self, bool openFile = false, bool resetDefault = false)
         {
             if (self->closed || self->busy) co_return;
             const auto dispatcher = self->dialog.Dispatcher();
@@ -422,14 +423,17 @@ namespace agent_dock::memory_ui
             {
                 if (openFile) config = DockServiceHosts::Shared().InstructionsPath();
                 response = Exchange(self->workspace, self->channel, self->channelEpoch, self->closed,
-                                    "memory.instructions.get", Json::Value{Json::objectValue});
+                                    resetDefault ? "memory.instructions.reset" : "memory.instructions.get",
+                                    Json::Value{Json::objectValue});
             }
             catch (...) { response = {HistoryHostError::Unavailable, {}, L"记忆配置不可用"}; }
             co_await resume_foreground(dispatcher);
             if (self->closed || generation != self->generation) co_return;
             const bool success = response.ok() && response.response["result"]["content"].isString();
             self->instructionsPreview.Text(success ? to_hstring(response.response["result"]["content"].asString()) : hstring{});
-            self->instructionsState.Text(success ? L"修改配置文件后可刷新预览。" : L"无法读取有效的记忆配置。");
+            self->instructionsState.Text(success
+                ? (resetDefault ? L"已更新到最新默认记忆说明（旧文件已自动备份）。" : L"修改配置文件后可刷新预览。")
+                : (resetDefault ? L"更新默认记忆说明失败，请重试。" : L"无法读取有效的记忆配置。"));
             if (openFile)
             {
                 try
@@ -507,8 +511,10 @@ namespace agent_dock::memory_ui
             instructionsActions.Spacing(8);
             self->instructionsOpen = ButtonFor(L"用记事本打开配置");
             self->instructionsRefresh = ButtonFor(L"刷新预览");
+            self->instructionsReset = ButtonFor(L"更新到最新默认说明");
             instructionsActions.Children().Append(self->instructionsOpen);
             instructionsActions.Children().Append(self->instructionsRefresh);
+            instructionsActions.Children().Append(self->instructionsReset);
             panel.Children().Append(instructionsActions);
             self->instructionsState = Text(L"");
             panel.Children().Append(self->instructionsState);
@@ -533,6 +539,7 @@ namespace agent_dock::memory_ui
             const std::weak_ptr<View> weak=self;
             self->instructionsRefresh.Click([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s); });
             self->instructionsOpen.Click([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s, true); });
+            self->instructionsReset.Click([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s, false, true); });
             self->dialog.Opened([weak](auto&&, auto&&) { if (auto s = weak.lock()) RunInstructions(s); });
             self->acknowledge.Click([weak](auto&&,auto&&) { if(auto s=weak.lock(); s && !s->busy && s->recovery.CanAcknowledge(s->Scope(),s->channelEpoch)) { Json::Value p; p["scope"]=s->Scope(); Run(s,"memory.status",p); } });
             self->refresh.Click([weak](auto&&,auto&&) { if(auto s=weak.lock()) { Json::Value p; p["scope"]=s->Scope(); Run(s,"memory.inventory",p); } });

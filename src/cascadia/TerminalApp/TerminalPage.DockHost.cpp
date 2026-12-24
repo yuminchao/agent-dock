@@ -51,6 +51,18 @@ namespace winrt::TerminalApp::implementation
         }
     };
 
+    // 若助手已就绪且空闲，则向助手终端投递输入；否则返回 false 留待下次轮询。
+    // Args: text 为待发送文本。Returns: 是否成功投递。
+    bool TerminalPage::_DockSendInputToBotIfIdle(const hstring& text)
+    {
+        if (!_dockBot || !_dockBot->bound || !_dockBot->control || _dockBot->control.ReadOnly() || !_dockBot->activity.Idle())
+        {
+            return false;
+        }
+        _dockBot->control.SendInput(text);
+        return true;
+    }
+
     // 在后台准备独立启动计划，仅在原生来源完成身份校验后写入绑定。
     // Args: executable 为 CLI 路径，notify 在窗口线程提示异常。
     safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,

@@ -76,6 +76,10 @@ namespace agent_dock
             else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
             else if (method == "memory.write") keys = {"scope", "name", "expected", "content"};
             else if (method == "memory.delete") keys = {"scope", "name", "expected"};
+            else if (method == "review.create") keys = {"doc_path", "title", "doc_type", "summary", "focus"};
+            else if (method == "review.list") keys = {"status", "limit"};
+            else if (method == "review.get") keys = {"request_id"};
+            else if (method == "review.submit_result") keys = {"request_id", "verdict", "comments"};
             else return false;
             for (const auto& key : request["params"].getMemberNames()) if (!keys.contains(key)) return false;
             return true;

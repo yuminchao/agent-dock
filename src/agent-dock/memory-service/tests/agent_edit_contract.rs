@@ -248,3 +248,45 @@ fn instructions_are_user_only_and_disabled_blocks_agent_tools() {
         assert_eq!(call(&s, method, params)["error"]["code"], "Disabled");
     }
 }
+
+#[test]
+fn crlf_manual_and_deleted_memory_md_can_be_updated_by_agent() {
+    let d = tempfile::tempdir().unwrap();
+    let s = Service::new(d.path().into()).unwrap();
+    let mem_dir = d.path().join("workspaces/a/memory");
+    std::fs::create_dir_all(&mem_dir).unwrap();
+    let mem_path = mem_dir.join("MEMORY.md");
+    std::fs::write(&mem_path, "# Project\r\n- manual line\r\n").unwrap();
+
+    let read1 = call(&s, "memory.read", json!({"scope":"project","name":"MEMORY.md"}));
+    let v1 = read1["result"]["version"].as_u64().unwrap();
+    let append = call(
+        &s,
+        "memory.edit",
+        json!({"scope":"project","name":"MEMORY.md","action":"write","expected_version":v1,"content":"# Project\n- manual line\n- agent line\n"}),
+    );
+    assert!(append.get("error").is_none(), "CRLF manual file must allow LF append: {append}");
+
+    // 用户删除后（exists: false, version > 0），Agent 用相同标题重建应成功，而被遗忘的旧事实仍被拒绝。
+    let user = s.bind(Context { workspace_id: "a".into(), actor: Actor::User });
+    let v2 = append["result"]["version"].as_u64().unwrap();
+    let del = user.dispatch(&json!({"id":1,"method":"memory.delete","params":{"scope":"project","name":"MEMORY.md","expected":v2}}).to_string());
+    assert!(del.get("error").is_none(), "user delete must succeed: {del}");
+    let read_deleted = call(&s, "memory.read", json!({"scope":"project","name":"MEMORY.md"}));
+    assert_eq!(read_deleted["result"]["exists"], false);
+    let v3 = read_deleted["result"]["version"].as_u64().unwrap();
+
+    let blocked = call(
+        &s,
+        "memory.edit",
+        json!({"scope":"project","name":"MEMORY.md","action":"write","expected_version":v3,"content":"# Project\n- agent line\n"}),
+    );
+    assert_eq!(blocked["error"]["code"], "Forbidden");
+
+    let rebuilt = call(
+        &s,
+        "memory.edit",
+        json!({"scope":"project","name":"MEMORY.md","action":"write","expected_version":v3,"content":"# Project\n- brand new index\n"}),
+    );
+    assert!(rebuilt.get("error").is_none(), "rebuilding deleted MEMORY.md with heading must succeed: {rebuilt}");
+}

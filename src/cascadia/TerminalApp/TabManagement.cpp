@@ -266,12 +266,14 @@ namespace winrt::TerminalApp::implementation
     // - Handle changes in tab layout.
     void TerminalPage::_UpdateTabView()
     {
-        // 左侧导航接管会话入口，保留原生集合和行为；模型加载失败仍显示侧栏错误状态。
+        // 左侧导航与顶部菜单栏并存，共享原生标签集合；专注或全屏隐藏时同步折叠。
         if (_dockWorkbench)
         {
-            DockNavigation().Visibility(!_isInFocusMode && (!_isFullscreen || _showTabsFullscreen) ? Visibility::Visible : Visibility::Collapsed);
-            if (_tabView) _tabView.Visibility(Visibility::Collapsed);
-            if (_tabRow) _tabRow.Height(0);
+            const auto isVisible = !_isInFocusMode && (!_isFullscreen || _showTabsFullscreen);
+            DockNavigation().Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
+            if (_tabView) _tabView.Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
+            if (_tabRow) _tabRow.Height(isVisible ? NAN : 0);
+            DockStatusBar().Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
             return;
         }
         // The tab row should only be visible if:

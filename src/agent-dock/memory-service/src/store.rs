@@ -16,6 +16,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 type Result<T> = std::result::Result<T, MemoryError>;
+
+/// 判断单行文本是否为需要受遗忘表保护的真实事实行（跳过空行、分隔线与纯 Markdown 标题行）。
+/// Args: line 为候选文本行。Returns: 是否纳入遗忘保护。
+pub(crate) fn is_forgetting_fact(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed == "---" {
+        return false;
+    }
+    let hashes = trimmed.bytes().take_while(|b| *b == b'#').count();
+    if (1..=6).contains(&hashes) {
+        let rest = &trimmed[hashes..];
+        if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\t') {
+            return false;
+        }
+    }
+    true
+}
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Document {
     pub content: String,
@@ -560,10 +577,14 @@ impl Store {
             return Err(MemoryError::Conflict);
         }
         let history = files::versions(&self.conn, bot.as_deref(), name, usize::MAX).map_err(err)?;
-        let protected = history
-            .iter()
-            .find(|v| v.author.is_users())
-            .and_then(|v| v.content.as_deref());
+        let protected = if before.exists {
+            history
+                .iter()
+                .find(|v| v.author.is_users())
+                .and_then(|v| v.content.as_deref())
+        } else {
+            None
+        };
         // 仅允许格式损坏人工文件的保正文修复，不开放事实删除或权限提升。
         let format_repair = ctx.actor == Actor::Agent
             && protected.is_some_and(|old| {
@@ -595,7 +616,7 @@ impl Store {
                 .unwrap_or_default()
                 .lines()
                 .chain(std::iter::once(content.unwrap_or_default()))
-                .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
+                .filter(|fact| is_forgetting_fact(fact))
             {
                 let blocked:bool=self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))",params![bot.as_deref().unwrap_or(""),fingerprint(fact),source.unwrap_or("")],|r|r.get(0)).map_err(err)?;
                 if blocked {
@@ -731,13 +752,13 @@ pub(crate) fn record(conn: &Connection, j: &Journal, observed: i64) -> Result<()
                 for fact in old
                     .lines()
                     .chain(std::iter::once(old.as_str()))
-                    .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
+                    .filter(|fact| is_forgetting_fact(fact))
                 {
                     tx.execute("INSERT INTO dock_forgetting(bot,name,fingerprint,source,isvalid,ctime,mtime) VALUES(?1,?2,?3,?4,1,?5,?5) ON CONFLICT(bot,name,fingerprint,source) DO UPDATE SET isvalid=1,mtime=excluded.mtime",params![j.bot.as_deref().unwrap_or(""),j.name,fingerprint(fact),s,t]).map_err(err)?;
                 }
             }
         }
-    } else if j.author == "user" {
+    } else if j.author == "user" || j.author == "computer" {
         for fact in j
             .content
             .as_deref()
@@ -1415,7 +1436,7 @@ impl Store {
         for fact in content
             .lines()
             .chain(std::iter::once(content))
-            .filter(|fact| !fact.trim().is_empty() && fact.trim() != "---")
+            .filter(|fact| is_forgetting_fact(fact))
         {
             let blocked: bool = self.conn.query_row("SELECT EXISTS(SELECT 1 FROM dock_forgetting WHERE bot=?1 AND isvalid=1 AND (fingerprint=?2 OR (source<>'' AND source=?3)))", params![bot.as_deref().unwrap_or(""),fingerprint(fact),source], |r| r.get(0)).map_err(err)?;
             if blocked {

@@ -15,6 +15,8 @@
 #include "DockSearch.h"
 #include "DockSsh.h"
 #include "DockActiveSessions.h"
+#include "DockGitBranch.h"
+#include "DockReviewBridge.h"
 #include "DockRemoteSyncCredentials.h"
 #include "DockRemoteView.h"
 #include "DockCliRuntime.h"
@@ -1226,6 +1228,8 @@ namespace winrt::TerminalApp::implementation
             });
             _DockInitializeSsh();
             _DockInitializeRemoteSync();
+            _DockInitializeStatusBar();
+            _CreateNewTabFlyout();
             sidebar->NewTerminalButton().Click([weak = get_weak()](auto&&, auto&&) {
                 if (const auto self = weak.get()) self->_DockNewTerminal();
             });
@@ -1698,6 +1702,15 @@ namespace winrt::TerminalApp::implementation
                             });
                             menu.Items().Append(rename);
                         }
+                        {
+                            MenuFlyoutItem sendReview;
+                            sendReview.Text(L"发给助手 Review…");
+                            sendReview.Icon(SymbolIcon{ Symbol::Send });
+                            sendReview.Click([weak = get_weak(), workspaceId, sessionId](auto&&, auto&&) {
+                                if (const auto self = weak.get()) self->_DockRequestBotReviewDialog(workspaceId, sessionId);
+                            });
+                            menu.Items().Append(sendReview);
+                        }
                         if (active)
                         {
                             if (menu.Items().Size()) menu.Items().Append(MenuFlyoutSeparator{});
@@ -2047,6 +2060,391 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法打开终端，请检查原项目及终端配置");
+        }
+    }
+
+    // 记录由顶部菜单「+」创建的临时标签页，防止退出或重启时被窗口布局持久化恢复。
+    // Args: tab 为新建的临时标签页。Returns: 无。
+    void TerminalPage::_DockMarkEphemeralTab(const winrt::TerminalApp::Tab& tab)
+    {
+        if (!tab) return;
+        std::erase_if(_dockEphemeralTabs, [](const auto& ref) { return !ref.get(); });
+        for (const auto& ref : _dockEphemeralTabs)
+        {
+            if (ref.get() == tab) return;
+        }
+        _dockEphemeralTabs.push_back(make_weak(tab));
+    }
+
+    // 判断标签页是否为临时终端/SSH 标签页。
+    // Args: tab 为待检查标签页。Returns: 是否临时标签。
+    bool TerminalPage::_DockIsEphemeralTab(const winrt::TerminalApp::Tab& tab) const
+    {
+        if (!tab) return false;
+        for (const auto& ref : _dockEphemeralTabs)
+        {
+            if (ref.get() == tab) return true;
+        }
+        return false;
+    }
+
+    // 通过顶部「+」新建临时本地终端（不关联项目会话、不永久保存）。
+    // Args: startingDirectory 为可选初始目录。Returns: 无。
+    void TerminalPage::_DockOpenEphemeralTerminal(std::wstring startingDirectory)
+    {
+        try
+        {
+            Microsoft::Terminal::Settings::Model::NewTerminalArgs args;
+            if (!startingDirectory.empty())
+            {
+                if (startingDirectory.compare(0, 8, LR"(\\?\UNC\)") == 0)
+                    startingDirectory = LR"(\\)" + startingDirectory.substr(8);
+                else if (startingDirectory.compare(0, 4, LR"(\\?\)") == 0)
+                    startingDirectory.erase(0, 4);
+                args.StartingDirectory(hstring{ startingDirectory });
+            }
+            winrt::TerminalApp::Tab created{ nullptr };
+            const auto openResult = _OpenNewTab(args, &created);
+            THROW_IF_FAILED(openResult);
+            if (created)
+            {
+                _DockMarkEphemeralTab(created);
+                _RefreshDock();
+            }
+        }
+        catch (...)
+        {
+            get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"无法打开临时终端，请检查默认终端配置");
+        }
+    }
+
+    // 初始化右侧底部 24px 极简状态栏（Git 分支展示、点击复制与 3 秒轻量轮询刷新）。
+    void TerminalPage::_DockInitializeStatusBar()
+    {
+        using namespace Windows::UI::Xaml;
+        DockStatusBar().Visibility(!_isInFocusMode && (!_isFullscreen || _showTabsFullscreen) ? Visibility::Visible : Visibility::Collapsed);
+        DockGitBranchButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto page = weak.get(); page && !page->_dockCurrentGitBranch.empty())
+            {
+                try
+                {
+                    Windows::ApplicationModel::DataTransfer::DataPackage pkg;
+                    pkg.SetText(hstring{ page->_dockCurrentGitBranch });
+                    Windows::ApplicationModel::DataTransfer::Clipboard::SetContent(pkg);
+                    Windows::ApplicationModel::DataTransfer::Clipboard::Flush();
+                    page->_dockGitBranchCopiedUntil = GetTickCount64() + 1500;
+                    page->DockGitBranchText().Text(L"已复制: " + hstring{ page->_dockCurrentGitBranch });
+                }
+                catch (...) {}
+            }
+        });
+        if (!_dockGitBranchTimer)
+        {
+            _dockGitBranchTimer = Windows::UI::Xaml::DispatcherTimer{};
+            _dockGitBranchTimer.Interval(std::chrono::seconds{ 3 });
+            _dockGitBranchTimer.Tick([weak = get_weak()](auto&&, auto&&) {
+                if (const auto page = weak.get())
+                {
+                    page->_DockRefreshGitBranch();
+                    page->_DockPollReviewQueue();
+                }
+            });
+            _dockGitBranchTimer.Start();
+        }
+        _DockRefreshGitBranch();
+    }
+
+    // 刷新底部状态栏的当前 Git 分支（优先终端实时 CWD，回退当前会话所属项目目录；SSH 隐藏）。
+    void TerminalPage::_DockRefreshGitBranch() noexcept
+    {
+        using namespace Windows::UI::Xaml;
+        try
+        {
+            if (!_dockWorkbench) return;
+            const auto homeVisible = DockHome().Visibility() == Visibility::Visible;
+            if (homeVisible)
+            {
+                _dockCurrentGitBranch.clear();
+                DockGitBranchButton().Visibility(Visibility::Collapsed);
+                DockStatusProjectText().Text(L"");
+                return;
+            }
+            std::wstring targetDir;
+            std::wstring projectName;
+            bool isSsh = false;
+            if (const auto tab = _GetFocusedTab())
+            {
+                if (const auto impl = _GetTabImpl(tab); impl && impl->GetActivePane())
+                {
+                    if (const auto control = impl->GetActivePane()->GetTerminalControl())
+                    {
+                        isSsh = agent_dock::ssh::IsSshCommandline(control.Settings().Commandline());
+                        if (!isSsh)
+                        {
+                            targetDir = std::wstring{ control.WorkingDirectory() };
+                            if (const auto hostIt = _dockHostInstances.find(control.ContentId()); hostIt != _dockHostInstances.end())
+                            {
+                                for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                                {
+                                    for (const auto& agent : ws.agents)
+                                    {
+                                        for (const auto& s : agent.sessions)
+                                        {
+                                            if (s.key.appSessionId == hostIt->second.id)
+                                            {
+                                                projectName = ws.name;
+                                                if (targetDir.empty()) targetDir = ws.path;
+                                                break;
+                                            }
+                                        }
+                                        if (!projectName.empty()) break;
+                                    }
+                                    if (!projectName.empty()) break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!isSsh && targetDir.empty() && !_dockActiveWorkspace.empty())
+            {
+                for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                {
+                    if (ws.id == _dockActiveWorkspace)
+                    {
+                        targetDir = ws.path;
+                        if (projectName.empty()) projectName = ws.name;
+                        break;
+                    }
+                }
+            }
+            DockStatusProjectText().Text(hstring{ projectName });
+            if (isSsh || targetDir.empty())
+            {
+                _dockCurrentGitBranch.clear();
+                DockGitBranchButton().Visibility(Visibility::Collapsed);
+                return;
+            }
+            if (const auto info = agent_dock::ResolveGitBranch(std::move(targetDir)))
+            {
+                _dockCurrentGitBranch = info->branch;
+                if (GetTickCount64() >= _dockGitBranchCopiedUntil)
+                {
+                    DockGitBranchText().Text(hstring{ info->branch });
+                }
+                const auto tip = info->branch + L"\n" + info->repoRoot + L"\n点击复制分支名";
+                Controls::ToolTipService::SetToolTip(DockGitBranchButton(), box_value(hstring{ tip }));
+                Automation::AutomationProperties::SetName(DockGitBranchButton(), hstring{ L"当前代码分支 " + info->branch });
+                DockGitBranchButton().Visibility(Visibility::Visible);
+            }
+            else
+            {
+                _dockCurrentGitBranch.clear();
+                DockGitBranchButton().Visibility(Visibility::Collapsed);
+            }
+        }
+        catch (...) {}
+    }
+
+    // 轮询本地 ~/.agent-dock/review-queue 队列：按 FIFO 向空闲助手投递 pending 任务，并将 reviewed 结果自动回推原会话。
+    void TerminalPage::_DockPollReviewQueue() noexcept
+    {
+        try
+        {
+            if (!_dockWorkbench) return;
+            const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
+            const auto items = agent_dock::LoadReviewQueue(queueDir);
+            if (items.empty()) return;
+
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+
+            // 1. 投递 pending 任务给助手（串行 FIFO）。
+            if (const auto next = agent_dock::SelectNextPendingReview(items))
+            {
+                if (_dockBot)
+                {
+                    auto updated = *next;
+                    updated.status = "dispatched";
+                    updated.updatedAtMs = agent_dock::review_detail::NowMs();
+                    const auto prompt = agent_dock::FormatBotReviewPrompt(updated) + L"\r";
+                    if (_DockSendInputToBotIfIdle(hstring{ prompt }))
+                    {
+                        agent_dock::SaveReviewQueueItem(queueDir, updated);
+                        _dockReviewWakePendingId.clear();
+                        sidebar->StatusText().Text(L"已将 Review 请求投递给助手：" + hstring{ agent_dock::review_detail::Utf8ToWide(updated.title) });
+                    }
+                }
+                else if (_dockReviewWakePendingId != next->requestId)
+                {
+                    _dockReviewWakePendingId = next->requestId;
+                    const auto state = agent_dock::LoadBotState();
+                    const auto& paths = _dockWorkbenchSnapshot.botExecutables;
+                    if (!state.agent.empty() && paths.contains(state.agent))
+                    {
+                        sidebar->StatusText().Text(L"收到 Review 请求，正在唤醒助手…");
+                        _DockOpenBot(paths.at(state.agent), [weak = get_weak()](std::wstring message) {
+                            if (const auto self = weak.get())
+                                get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(hstring{ message });
+                        }, {}, state.agent);
+                    }
+                    else
+                    {
+                        sidebar->StatusText().Text(L"收到 Review 请求，请先在 Bots 中配置助手");
+                    }
+                }
+            }
+
+            // 2. 将助手已完成评审的 reviewed 任务自动回推原会话。
+            for (const auto& item : agent_dock::SelectReviewedItems(items))
+            {
+                const auto targetSessionId = agent_dock::review_detail::Utf8ToWide(item.sourceSessionId);
+                const auto targetWorkspaceId = agent_dock::review_detail::Utf8ToWide(item.workspaceId);
+                Microsoft::Terminal::Control::TermControl targetControl{ nullptr };
+                std::wstring resolvedSessionId;
+                for (const auto& tab : _tabs)
+                {
+                    const auto impl = _GetTabImpl(tab);
+                    if (!impl || !impl->GetRootPane()) continue;
+                    impl->GetRootPane()->WalkTree([&](const auto& pane) {
+                        if (targetControl) return;
+                        const auto ctrl = pane->GetTerminalControl();
+                        if (!ctrl) return;
+                        const auto hostIt = _dockHostInstances.find(ctrl.ContentId());
+                        if (hostIt == _dockHostInstances.end()) return;
+                        const auto& sessionId = hostIt->second.id;
+                        if (!targetSessionId.empty())
+                        {
+                            if (sessionId == targetSessionId)
+                            {
+                                targetControl = ctrl;
+                                resolvedSessionId = sessionId;
+                            }
+                        }
+                        else if (!targetWorkspaceId.empty())
+                        {
+                            for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                            {
+                                if (ws.id != targetWorkspaceId) continue;
+                                for (const auto& agent : ws.agents)
+                                    for (const auto& s : agent.sessions)
+                                        if (s.key.appSessionId == sessionId)
+                                        {
+                                            targetControl = ctrl;
+                                            resolvedSessionId = sessionId;
+                                        }
+                            }
+                        }
+                    });
+                    if (targetControl) break;
+                }
+                const bool sourceBusy = [&] {
+                    if (const auto it = _dockActivitySubscriptions.find(resolvedSessionId); it != _dockActivitySubscriptions.end() && it->second)
+                        return it->second->lastBusy.load(std::memory_order_relaxed);
+                    return false;
+                }();
+                if (targetControl && !resolvedSessionId.empty() && !sourceBusy)
+                {
+                    auto updated = item;
+                    updated.status = "delivered";
+                    updated.deliveredAtMs = agent_dock::review_detail::NowMs();
+                    updated.updatedAtMs = updated.deliveredAtMs;
+                    if (agent_dock::SaveReviewQueueItem(queueDir, updated))
+                    {
+                        targetControl.SendInput(hstring{ agent_dock::FormatSourceReviewFeedback(updated) + L"\r" });
+                        sidebar->StatusText().Text(L"助手已完成 Review，评审意见已回传给原会话");
+                    }
+                }
+            }
+        }
+        catch (...) {}
+    }
+
+    // 右键菜单兜底入口：弹窗选择/确认待评审文档路径并写入 review-queue，复用统一 MCP 投递与回传链路。
+    safe_void_coroutine TerminalPage::_DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId)
+    {
+        const auto lifetime = get_strong();
+        using namespace Windows::UI::Xaml::Controls;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            std::wstring workspacePath;
+            for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+            {
+                if (ws.id == workspaceId) { workspacePath = ws.path; break; }
+            }
+            // 自动查找项目 docs 目录下最近修改的 .md 文件作为默认路径。
+            std::wstring defaultDocPath;
+            if (!workspacePath.empty())
+            {
+                std::error_code ec;
+                std::filesystem::file_time_type latestTime{};
+                const auto docsDir = std::filesystem::path(workspacePath) / L"docs";
+                if (std::filesystem::is_directory(docsDir, ec))
+                {
+                    for (const auto& entry : std::filesystem::recursive_directory_iterator(docsDir, ec))
+                    {
+                        if (ec || !entry.is_regular_file(ec)) continue;
+                        if (entry.path().extension() != L".md") continue;
+                        const auto t = entry.last_write_time(ec);
+                        if (!ec && (defaultDocPath.empty() || t > latestTime))
+                        {
+                            latestTime = t;
+                            defaultDocPath = entry.path().wstring();
+                        }
+                    }
+                }
+            }
+
+            StackPanel body;
+            body.Spacing(8);
+            TextBox pathBox;
+            pathBox.Header(box_value(L"待 Review 文档绝对路径"));
+            pathBox.Text(hstring{ defaultDocPath });
+            TextBox focusBox;
+            focusBox.Header(box_value(L"关注点（可选）"));
+            focusBox.PlaceholderText(L"例如：检查并发边界、架构合理性或遗漏场景");
+            body.Children().Append(pathBox);
+            body.Children().Append(focusBox);
+
+            ContentDialog dialog;
+            dialog.Title(box_value(L"发给助手 Review"));
+            dialog.Content(body);
+            dialog.PrimaryButtonText(L"发送");
+            dialog.CloseButtonText(L"取消");
+            if (co_await presenter.ShowDialog(dialog) != ContentDialogResult::Primary) co_return;
+
+            const auto docPath = std::wstring{ pathBox.Text() };
+            std::error_code ec;
+            if (docPath.empty() || !std::filesystem::is_regular_file(docPath, ec))
+            {
+                sidebar->StatusText().Text(L"文档路径无效或文件不存在");
+                co_return;
+            }
+            const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
+            agent_dock::ReviewQueueItem item;
+            const auto now = agent_dock::review_detail::NowMs();
+            item.requestId = "rev_" + std::to_string(now) + "_ui";
+            item.title = agent_dock::review_detail::WideToUtf8(std::filesystem::path(docPath).filename().wstring());
+            item.docType = "design";
+            item.docPath = agent_dock::review_detail::WideToUtf8(docPath);
+            item.workspaceId = agent_dock::review_detail::WideToUtf8(workspaceId);
+            item.workspacePath = agent_dock::review_detail::WideToUtf8(workspacePath);
+            item.sourceSessionId = agent_dock::review_detail::WideToUtf8(sessionId);
+            item.focus = agent_dock::review_detail::WideToUtf8(std::wstring{ focusBox.Text() });
+            item.status = "pending";
+            item.createdAtMs = now;
+            item.updatedAtMs = now;
+            if (agent_dock::SaveReviewQueueItem(queueDir, item))
+            {
+                sidebar->StatusText().Text(L"已加入助手 Review 队列，等待投递");
+                _DockPollReviewQueue();
+            }
+        }
+        catch (...)
+        {
+            sidebar->StatusText().Text(L"创建 Review 请求失败");
         }
     }
     // 将设置表单与保存的连接绑定，并在菜单展开时读取最新配置。
@@ -2917,8 +3315,8 @@ namespace winrt::TerminalApp::implementation
         _DockApplyRemoteSyncSettings(sidebar->Settings());
     }
 
-    // 显示已保存的连接名称。Returns: 选中后打开终端。
-    safe_void_coroutine TerminalPage::_DockChooseSsh()
+    // 显示已保存的连接名称。Args: ephemeral 为 true 时创建的 SSH 标签标记为临时，不参与窗口持久化。Returns: 选中后打开终端。
+    safe_void_coroutine TerminalPage::_DockChooseSsh(bool ephemeral)
     {
         const auto lifetime = get_strong();
         using namespace Windows::UI::Xaml::Controls;
@@ -2970,7 +3368,7 @@ namespace winrt::TerminalApp::implementation
             {
                 const auto selected = choices.SelectedItem().as<ComboBoxItem>();
                 agent_dock::diagnostics::Log(Level::Info, "ssh", "choose-selected");
-                _DockOpenSsh(unbox_value<hstring>(selected.Tag()));
+                _DockOpenSsh(unbox_value<hstring>(selected.Tag()), ephemeral);
             }
             else agent_dock::diagnostics::Log(Level::Info, "ssh", saved.empty() ? "choose-skipped" : "choose-cancelled");
         }
@@ -2978,8 +3376,8 @@ namespace winrt::TerminalApp::implementation
     }
 
     // 重新读取所选连接并启动系统 OpenSSH。
-    // Args: name: 已保存的连接名称。Raises: 在侧栏显示启动错误。
-    void TerminalPage::_DockOpenSsh(const hstring& name)
+    // Args: name: 已保存的连接名称；ephemeral: 是否标记为临时会话。Raises: 在侧栏显示启动错误。
+    void TerminalPage::_DockOpenSsh(const hstring& name, bool ephemeral)
     {
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         try
@@ -3044,13 +3442,18 @@ namespace winrt::TerminalApp::implementation
                 (saved->fromSystemConfig ? L" auth=config" : saved->useKey ? L" auth=key" : L" auth=password") +
                 (savedPassword ? L" askpass=true" : L" askpass=false");
             agent_dock::diagnostics::Log(Level::Info, "ssh", "open-launching", details);
-            const auto result = _OpenNewTab(args);
+            winrt::TerminalApp::Tab created{ nullptr };
+            const auto result = _OpenNewTab(args, &created);
             if (FAILED(result) || result == S_FALSE)
             {
                 agent_dock::diagnostics::Log(Level::Warn, "ssh", "open-failed",
                     result == S_FALSE ? L"reason=open_tab_returned_false" : std::format(L"reason=open_tab_hresult hresult=0x{:08X}", static_cast<unsigned>(result)));
                 sidebar->StatusText().Text(L"无法打开 SSH 终端");
                 return;
+            }
+            if (ephemeral && created)
+            {
+                _DockMarkEphemeralTab(created);
             }
             agent_dock::diagnostics::Log(Level::Info, "ssh", "open-succeeded");
         }
@@ -3615,6 +4018,7 @@ namespace winrt::TerminalApp::implementation
         if (_tabView) _DockPaintSelectedTab(_GetFocusedTab());
         _DockSyncRemoteSessions();
         _DockSyncSessionActivity();
+        _DockRefreshGitBranch();
 
     }
 
@@ -3647,6 +4051,7 @@ namespace winrt::TerminalApp::implementation
 
     void TerminalPage::_DockPaintSelectedTab(const winrt::TerminalApp::Tab& tab)
     {
+        auto refreshBranch = wil::scope_exit([this] { _DockRefreshGitBranch(); });
         Microsoft::UI::Xaml::Controls::TreeViewNode selected{nullptr};
         if (_dockPendingSession)
         {

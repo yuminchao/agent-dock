@@ -405,6 +405,19 @@ namespace winrt::TerminalApp::implementation
         safe_void_coroutine _DockUpgradeAgent(std::wstring workspaceId, std::wstring clientId);
         // 按默认终端配置直接为当前项目打开原生终端。Returns: 无；错误显示在侧栏。
         void _DockNewTerminal(std::wstring workspaceId = {});
+        void _DockOpenEphemeralTerminal(std::wstring startingDirectory = {});
+        void _DockMarkEphemeralTab(const winrt::TerminalApp::Tab& tab);
+        bool _DockIsEphemeralTab(const winrt::TerminalApp::Tab& tab) const;
+        std::vector<winrt::weak_ref<winrt::TerminalApp::Tab>> _dockEphemeralTabs;
+        void _DockInitializeStatusBar();
+        void _DockRefreshGitBranch() noexcept;
+        void _DockPollReviewQueue() noexcept;
+        bool _DockSendInputToBotIfIdle(const hstring& text);
+        safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
+        Windows::UI::Xaml::DispatcherTimer _dockGitBranchTimer{ nullptr };
+        std::wstring _dockCurrentGitBranch;
+        uint64_t _dockGitBranchCopiedUntil{};
+        std::string _dockReviewWakePendingId;
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
         void _DockInitializeSsh();
         // 接入远程会话同步设置面板、窗口路由与会话输出监听。Raises: XAML 事件注册失败。
@@ -415,9 +428,9 @@ namespace winrt::TerminalApp::implementation
         void _DockSyncRemoteSessions() noexcept;
         void _DockTeardownRemoteSync() noexcept;
         // 从已保存的名称中选择连接。Returns: 异步完成。
-        safe_void_coroutine _DockChooseSsh();
+        safe_void_coroutine _DockChooseSsh(bool ephemeral = false);
         // 按保存的名称打开 SSH。Args: name: 连接名称。Raises: 错误在侧栏显示。
-        void _DockOpenSsh(const hstring& name);
+        void _DockOpenSsh(const hstring& name, bool ephemeral = false);
         // 为登记客户端验证路径并创建新会话。
         // Args: clientId: 客户端标识；resumeSessionId: 精确的既有会话或空；sourceWorkspaceId: 点击来源项目或空。
         // Returns: 异步完成；失败仅显示状态。

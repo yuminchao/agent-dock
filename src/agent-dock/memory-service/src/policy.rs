@@ -1,4 +1,36 @@
 use crate::{protocol::MemoryError, scope::Actor};
+
+fn normalize_newlines(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+/// 校验人工版本的每条非空事实行是否均保留在候选正文中（容忍换行归一化与新增条目，禁止静默删改人工行）。
+/// Args: protected 为人工版本正文；candidate 为候选正文。Returns: 是否保留全部人工非空行。
+fn preserves_manual_lines(protected: &str, candidate: &str) -> bool {
+    let p_norm = normalize_newlines(protected);
+    let c_norm = normalize_newlines(candidate);
+    if c_norm.starts_with(&p_norm) {
+        return true;
+    }
+    let mut remaining: Vec<&str> = c_norm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != "---")
+        .collect();
+    for line in p_norm
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && *line != "---")
+    {
+        if let Some(pos) = remaining.iter().position(|candidate_line| *candidate_line == line) {
+            remaining.remove(pos);
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
 /// 检查受保护正文、隐藏控制符和确定性密钥特征。
 /// Args: actor: 可信身份；protected: 手动版本；content: 候选正文。
 /// Returns: 通过检查的空值。
@@ -8,9 +40,17 @@ pub(crate) fn check(
     protected: Option<&str>,
     content: Option<&str>,
 ) -> Result<(), MemoryError> {
-    if actor != Actor::User && protected.is_some_and(|p| !content.is_some_and(|c| c.starts_with(p)))
+    if actor != Actor::User
+        && let Some(p) = protected
     {
-        return Err(MemoryError::Forbidden);
+        let ok = match content {
+            Some(c) if actor == Actor::Agent => preserves_manual_lines(p, c),
+            Some(c) => normalize_newlines(c).starts_with(&normalize_newlines(p)),
+            None => false,
+        };
+        if !ok {
+            return Err(MemoryError::Forbidden);
+        }
     }
     if let Some(c) = content {
         if c.chars().any(|c| {

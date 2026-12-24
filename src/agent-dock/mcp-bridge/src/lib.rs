@@ -163,11 +163,55 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
         Some("memory_read") => ("memory.read", vec!["scope", "name"]),
         Some("memory_write") => ("memory.write", vec!["scope", "name", "expected", "content"]),
         Some("memory_delete") => ("memory.delete", vec!["scope", "name", "expected"]),
+        Some("request_bot_review") => ("review.create", vec!["doc_path"]),
+        Some("list_review_requests") => ("review.list", vec![]),
+        Some("get_review_result") => ("review.get", vec!["request_id"]),
+        Some("submit_review_result") => ("review.submit_result", vec!["request_id", "verdict", "comments"]),
         _ => return Err(-32602),
     };
     let empty = json!({});
     let a = p.get("arguments").unwrap_or(&empty);
     let o = a.as_object().ok_or(-32602)?;
+    if method == "review.create" {
+        let allowed = ["doc_path", "title", "doc_type", "summary", "focus"];
+        if !o.contains_key("doc_path")
+            || o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || !a["doc_path"].is_string()
+            || o.get("title").is_some_and(|v| !v.is_string())
+            || o.get("doc_type").is_some_and(|v| !matches!(v.as_str(), Some("design" | "plan" | "other")))
+            || o.get("summary").is_some_and(|v| !v.is_string())
+            || o.get("focus").is_some_and(|v| !v.is_string())
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "review.list" {
+        let allowed = ["status", "limit"];
+        if o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || o.get("status").is_some_and(|v| !v.is_string())
+            || o.get("limit").is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=100).contains(&n)))
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "review.get" {
+        if o.len() != 1 || !a["request_id"].is_string() {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "review.submit_result" {
+        if o.len() != 3
+            || !a["request_id"].is_string()
+            || !matches!(a["verdict"].as_str(), Some("approved" | "changes_requested" | "commented"))
+            || !a["comments"].is_string()
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
     if o.len() != keys.len() || o.keys().any(|k| !keys.contains(&k.as_str())) {
         return Err(-32602);
     }
@@ -247,6 +291,63 @@ fn session_tools(handoff: bool) -> Value {
         "name":"edit_memory",
         "description":"Maintain memory using the current specification version from memory_contract. Read content and version first; write replaces one complete file, delete removes one file. Failed validation does not save changes: repair and retry at most 3 consecutive times. On a version conflict, reread before retrying. Report saved only after success. Move details into a topic file successfully before shortening MEMORY.md. The host binds project and actor; never supply identity fields.",
         "inputSchema":{"type":"object","oneOf":variants}
+    }));
+    if !handoff {
+        items.push(json!({
+            "name":"request_bot_review",
+            "description":"Send a local design or plan document to the user's personal Bot assistant for review via Agent Dock.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "doc_path":{"type":"string","description":"Absolute local path to the document to review"},
+                    "title":{"type":"string","description":"Optional short title for the review request"},
+                    "doc_type":{"type":"string","enum":["design","plan","other"],"description":"Document type"},
+                    "summary":{"type":"string","description":"Optional short summary of the document"},
+                    "focus":{"type":"string","description":"Optional specific review focus or questions"}
+                },
+                "required":["doc_path"],
+                "additionalProperties":false
+            }
+        }));
+    } else {
+        items.push(json!({
+            "name":"submit_review_result",
+            "description":"Submit structured review verdict and Markdown comments for an Agent Dock review request so the host can deliver feedback back to the source session.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "request_id":{"type":"string","description":"Review request ID"},
+                    "verdict":{"type":"string","enum":["approved","changes_requested","commented"]},
+                    "comments":{"type":"string","description":"Structured Markdown review comments"}
+                },
+                "required":["request_id","verdict","comments"],
+                "additionalProperties":false
+            }
+        }));
+    }
+    items.push(json!({
+        "name":"list_review_requests",
+        "description":"List recent Agent Dock review requests exchanged between project sessions and the Bot assistant.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "status":{"type":"string","enum":["pending","dispatched","reviewed","delivered","cancelled"]},
+                "limit":{"type":"integer","minimum":1,"maximum":100}
+            },
+            "additionalProperties":false
+        }
+    }));
+    items.push(json!({
+        "name":"get_review_result",
+        "description":"Get full details, verdict, and comments of a specific Agent Dock review request.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "request_id":{"type":"string"}
+            },
+            "required":["request_id"],
+            "additionalProperties":false
+        }
     }));
     json!({"tools":items})
 }
@@ -343,7 +444,11 @@ impl Bridge {
                     Ok(x) => x,
                     Err(e) => return Some(error(id, e)),
                 };
-                if backend.bot_history_only() != (m == "bot.history_read") || (m == "bot.receipt" && !backend.bot_handoff()) {
+                if backend.bot_history_only() != (m == "bot.history_read")
+                    || (m == "bot.receipt" && !backend.bot_handoff())
+                    || (m == "review.create" && backend.bot_handoff())
+                    || (m == "review.submit_result" && !backend.bot_handoff())
+                {
                     return Some(error(id, -32602));
                 }
                 match backend.call(m, a) {
