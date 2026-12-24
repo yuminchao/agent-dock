@@ -1229,7 +1229,6 @@ namespace winrt::TerminalApp::implementation
             _DockInitializeSsh();
             _DockInitializeRemoteSync();
             _DockInitializeStatusBar();
-            _CreateNewTabFlyout();
             sidebar->NewTerminalButton().Click([weak = get_weak()](auto&&, auto&&) {
                 if (const auto self = weak.get()) self->_DockNewTerminal();
             });
