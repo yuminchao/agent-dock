@@ -645,6 +645,19 @@ namespace winrt::TerminalApp::implementation
         search.Loaded([syncSearchWidth](auto&&, auto&&) { syncSearchWidth(); });
         search.SizeChanged([syncSearchWidth](auto&&, auto&&) { syncSearchWidth(); });
         agent_dock::InitializeDockTreeContent(AgentTree());
+        const auto statusText = StatusText();
+        const auto syncStatusVisibility = [weak = winrt::make_weak(statusText)] {
+            if (const auto live = weak.get())
+            {
+                live.Visibility(live.Text().empty() ? Windows::UI::Xaml::Visibility::Collapsed : Windows::UI::Xaml::Visibility::Visible);
+            }
+        };
+        syncStatusVisibility();
+        statusText.RegisterPropertyChangedCallback(
+            Windows::UI::Xaml::Controls::TextBlock::TextProperty(),
+            [syncStatusVisibility](const Windows::UI::Xaml::DependencyObject&, const Windows::UI::Xaml::DependencyProperty&) {
+                syncStatusVisibility();
+            });
         try
         {
             std::ifstream input{ SidebarWidthPath().parent_path() / L"sidebar-projects.json" };

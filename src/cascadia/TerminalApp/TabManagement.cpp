@@ -273,7 +273,6 @@ namespace winrt::TerminalApp::implementation
             DockNavigation().Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
             if (_tabView) _tabView.Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
             if (_tabRow) _tabRow.Height(isVisible ? NAN : 0);
-            DockStatusBar().Visibility(isVisible ? Visibility::Visible : Visibility::Collapsed);
             return;
         }
         // The tab row should only be visible if:

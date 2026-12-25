@@ -1741,26 +1741,51 @@ namespace winrt::TerminalApp::implementation
             menu.Items().Append(pin);
         }
         for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
-            if (ws.id == workspaceId && !ws.agents.empty())
+            if (ws.id == workspaceId)
             {
-                MenuFlyoutSubItem manage;
-                manage.Text(L"管理 Agent");
-                for (const auto& agent : ws.agents)
+                if (!ws.agents.empty())
                 {
-                    MenuFlyoutSubItem sub;
-                    sub.Text(hstring{ agent.name });
-                    sub.Icon(agent_dock::CreateDockAgentMenuIcon(agent.kind));
-                    const auto agentMenu = _DockAgentMenu(workspaceId, agent.agentId);
-                    const auto actions = agentMenu.Items();
-                    while (actions.Size())
+                    MenuFlyoutSubItem manage;
+                    manage.Text(L"管理 Agent");
+                    for (const auto& agent : ws.agents)
                     {
-                        const auto item = actions.GetAt(0);
-                        actions.RemoveAt(0);
-                        sub.Items().Append(item);
+                        MenuFlyoutSubItem sub;
+                        sub.Text(hstring{ agent.name });
+                        sub.Icon(agent_dock::CreateDockAgentMenuIcon(agent.kind));
+                        const auto agentMenu = _DockAgentMenu(workspaceId, agent.agentId);
+                        const auto actions = agentMenu.Items();
+                        while (actions.Size())
+                        {
+                            const auto item = actions.GetAt(0);
+                            actions.RemoveAt(0);
+                            sub.Items().Append(item);
+                        }
+                        manage.Items().Append(sub);
                     }
-                    manage.Items().Append(sub);
+                    menu.Items().Append(manage);
                 }
-                menu.Items().Append(manage);
+                if (!ws.path.empty())
+                {
+                    MenuFlyoutItem copyPath;
+                    copyPath.Text(L"复制项目路径");
+                    copyPath.Icon(SymbolIcon{ Symbol::Copy });
+                    Automation::AutomationProperties::SetAutomationId(copyPath, L"DockCopyWorkspacePathMenuItem");
+                    copyPath.Click([weak = get_weak(), path = ws.path](auto&&, auto&&) {
+                        try
+                        {
+                            Windows::ApplicationModel::DataTransfer::DataPackage pkg;
+                            pkg.SetText(hstring{ path });
+                            Windows::ApplicationModel::DataTransfer::Clipboard::SetContent(pkg);
+                            Windows::ApplicationModel::DataTransfer::Clipboard::Flush();
+                            if (const auto self = weak.get())
+                            {
+                                get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(L"已复制项目路径");
+                            }
+                        }
+                        catch (...) {}
+                    });
+                    menu.Items().Append(copyPath);
+                }
                 break;
             }
         for (const bool remove : {false, true}) {
@@ -2117,12 +2142,12 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // 初始化右侧底部 24px 极简状态栏（Git 分支展示、点击复制与 3 秒轻量轮询刷新）。
+    // 初始化侧栏搜索框上方的 Git 分支展示（点击复制与 3 秒轻量轮询刷新）。
     void TerminalPage::_DockInitializeStatusBar()
     {
         using namespace Windows::UI::Xaml;
-        DockStatusBar().Visibility(!_isInFocusMode && (!_isFullscreen || _showTabsFullscreen) ? Visibility::Visible : Visibility::Collapsed);
-        DockGitBranchButton().Click([weak = get_weak()](auto&&, auto&&) {
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        sidebar->DockGitBranchButton().Click([weak = get_weak()](auto&&, auto&&) {
             if (const auto page = weak.get(); page && !page->_dockCurrentGitBranch.empty())
             {
                 try
@@ -2132,7 +2157,8 @@ namespace winrt::TerminalApp::implementation
                     Windows::ApplicationModel::DataTransfer::Clipboard::SetContent(pkg);
                     Windows::ApplicationModel::DataTransfer::Clipboard::Flush();
                     page->_dockGitBranchCopiedUntil = GetTickCount64() + 1500;
-                    page->DockGitBranchText().Text(L"已复制: " + hstring{ page->_dockCurrentGitBranch });
+                    const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                    nav->DockGitBranchText().Text(L"已复制: " + hstring{ page->_dockCurrentGitBranch });
                 }
                 catch (...) {}
             }
@@ -2153,52 +2179,52 @@ namespace winrt::TerminalApp::implementation
         _DockRefreshGitBranch();
     }
 
-    // 刷新底部状态栏的当前 Git 分支（优先终端实时 CWD，回退当前会话所属项目目录；SSH 隐藏）。
+    // 刷新侧栏搜索框上方的当前 Git 分支（优先终端实时 CWD，回退当前会话所属项目或当前活跃项目目录；SSH 隐藏）。
     void TerminalPage::_DockRefreshGitBranch() noexcept
     {
         using namespace Windows::UI::Xaml;
         try
         {
             if (!_dockWorkbench) return;
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const auto branchButton = sidebar->DockGitBranchButton();
+            const auto branchText = sidebar->DockGitBranchText();
             const auto homeVisible = DockHome().Visibility() == Visibility::Visible;
-            if (homeVisible)
-            {
-                _dockCurrentGitBranch.clear();
-                DockGitBranchButton().Visibility(Visibility::Collapsed);
-                DockStatusProjectText().Text(L"");
-                return;
-            }
             std::wstring targetDir;
-            std::wstring projectName;
             bool isSsh = false;
-            if (const auto tab = _GetFocusedTab())
+            if (!homeVisible)
             {
-                if (const auto impl = _GetTabImpl(tab); impl && impl->GetActivePane())
+                if (const auto tab = _GetFocusedTab())
                 {
-                    if (const auto control = impl->GetActivePane()->GetTerminalControl())
+                    if (const auto impl = _GetTabImpl(tab); impl && impl->GetActivePane())
                     {
-                        isSsh = agent_dock::ssh::IsSshCommandline(control.Settings().Commandline());
-                        if (!isSsh)
+                        if (const auto control = impl->GetActivePane()->GetTerminalControl())
                         {
-                            targetDir = std::wstring{ control.WorkingDirectory() };
-                            if (const auto hostIt = _dockHostInstances.find(control.ContentId()); hostIt != _dockHostInstances.end())
+                            isSsh = agent_dock::ssh::IsSshCommandline(control.Settings().Commandline());
+                            if (!isSsh)
                             {
-                                for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                                targetDir = std::wstring{ control.WorkingDirectory() };
+                                if (targetDir.empty())
                                 {
-                                    for (const auto& agent : ws.agents)
+                                    if (const auto hostIt = _dockHostInstances.find(control.ContentId()); hostIt != _dockHostInstances.end())
                                     {
-                                        for (const auto& s : agent.sessions)
+                                        for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
                                         {
-                                            if (s.key.appSessionId == hostIt->second.id)
+                                            for (const auto& agent : ws.agents)
                                             {
-                                                projectName = ws.name;
-                                                if (targetDir.empty()) targetDir = ws.path;
-                                                break;
+                                                for (const auto& s : agent.sessions)
+                                                {
+                                                    if (s.key.appSessionId == hostIt->second.id)
+                                                    {
+                                                        targetDir = ws.path;
+                                                        break;
+                                                    }
+                                                }
+                                                if (!targetDir.empty()) break;
                                             }
+                                            if (!targetDir.empty()) break;
                                         }
-                                        if (!projectName.empty()) break;
                                     }
-                                    if (!projectName.empty()) break;
                                 }
                             }
                         }
@@ -2212,16 +2238,14 @@ namespace winrt::TerminalApp::implementation
                     if (ws.id == _dockActiveWorkspace)
                     {
                         targetDir = ws.path;
-                        if (projectName.empty()) projectName = ws.name;
                         break;
                     }
                 }
             }
-            DockStatusProjectText().Text(hstring{ projectName });
             if (isSsh || targetDir.empty())
             {
                 _dockCurrentGitBranch.clear();
-                DockGitBranchButton().Visibility(Visibility::Collapsed);
+                branchButton.Visibility(Visibility::Collapsed);
                 return;
             }
             if (const auto info = agent_dock::ResolveGitBranch(std::move(targetDir)))
@@ -2229,17 +2253,17 @@ namespace winrt::TerminalApp::implementation
                 _dockCurrentGitBranch = info->branch;
                 if (GetTickCount64() >= _dockGitBranchCopiedUntil)
                 {
-                    DockGitBranchText().Text(hstring{ info->branch });
+                    branchText.Text(hstring{ info->branch });
                 }
                 const auto tip = info->branch + L"\n" + info->repoRoot + L"\n点击复制分支名";
-                Controls::ToolTipService::SetToolTip(DockGitBranchButton(), box_value(hstring{ tip }));
-                Automation::AutomationProperties::SetName(DockGitBranchButton(), hstring{ L"当前代码分支 " + info->branch });
-                DockGitBranchButton().Visibility(Visibility::Visible);
+                Controls::ToolTipService::SetToolTip(branchButton, box_value(hstring{ tip }));
+                Automation::AutomationProperties::SetName(branchButton, hstring{ L"当前代码分支 " + info->branch });
+                branchButton.Visibility(Visibility::Visible);
             }
             else
             {
                 _dockCurrentGitBranch.clear();
-                DockGitBranchButton().Visibility(Visibility::Collapsed);
+                branchButton.Visibility(Visibility::Collapsed);
             }
         }
         catch (...) {}
@@ -3963,14 +3987,13 @@ namespace winrt::TerminalApp::implementation
             _dockActiveWorkspace = workspaces.front().id;
         }
         bool activeFound = false;
-        sidebar->StatusText().Text(L"请选择或添加项目");
+        sidebar->StatusText().Text(L"");
         for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
         {
             const bool active = workspace.id == _dockActiveWorkspace;
             if (active)
             {
                 activeFound = true;
-                sidebar->StatusText().Text(hstring{ workspace.path });
                 sidebar->ExtensionProject = workspace.path;
             }
             const auto saved = sidebar->ProjectExpansion.find(workspace.id);

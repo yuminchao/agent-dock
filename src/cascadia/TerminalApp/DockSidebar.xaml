@@ -145,7 +145,34 @@
                           AutomationProperties.Name="管理员终端" HorizontalAlignment="Left"
                           FontFamily="{ThemeResource SymbolThemeFontFamily}" FontSize="16"
                           Glyph="&#xEA18;" Visibility="Collapsed" />
-                <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="StatusText" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" MaxHeight="20" ToolTipService.ToolTip="{Binding Text, ElementName=StatusText}" AutomationProperties.Name="侧栏状态" />
+                <TextBlock x:Name="StatusText" AutomationProperties.AutomationId="StatusText" Visibility="Collapsed" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" MaxLines="1" MaxHeight="20" ToolTipService.ToolTip="{Binding Text, ElementName=StatusText}" AutomationProperties.Name="侧栏状态" />
+                <Button x:Name="DockGitBranchButton"
+                        Height="22"
+                        MinWidth="0"
+                        MinHeight="0"
+                        Padding="4,0"
+                        HorizontalAlignment="Left"
+                        HorizontalContentAlignment="Left"
+                        VerticalAlignment="Center"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        CornerRadius="4"
+                        Visibility="Collapsed"
+                        AutomationProperties.AutomationId="DockGitBranchButton">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <Viewbox Width="12" Height="12" VerticalAlignment="Center" IsHitTestVisible="False">
+                            <Canvas Width="16" Height="16">
+                                <Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}"
+                                      Data="M5 3.25a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm6.25 7.5a.75.75 0 1 0 0-1.5.75.75 0 0 0 0 1.5ZM5 12.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Zm-.75-7.25v5a2.25 2.25 0 1 0 1.5 0v-1.25c0-.69.56-1.25 1.25-1.25h2.25a2.75 2.75 0 0 0 2.75-2.75V5.5a2.25 2.25 0 1 0-1.5 0v.25c0 .69-.56 1.25-1.25 1.25H7a2.74 2.74 0 0 0-1.25.3V5.5a2.25 2.25 0 1 0-1.5 0Z" />
+                            </Canvas>
+                        </Viewbox>
+                        <TextBlock x:Name="DockGitBranchText"
+                                   FontSize="12"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   MaxWidth="216" />
+                    </StackPanel>
+                </Button>
                 <Border><Grid>
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="28" />
