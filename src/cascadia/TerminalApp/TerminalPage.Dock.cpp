@@ -1769,7 +1769,7 @@ namespace winrt::TerminalApp::implementation
                     MenuFlyoutItem copyPath;
                     copyPath.Text(L"复制项目路径");
                     copyPath.Icon(SymbolIcon{ Symbol::Copy });
-                    Automation::AutomationProperties::SetAutomationId(copyPath, L"DockCopyWorkspacePathMenuItem");
+                    Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(copyPath, L"DockCopyWorkspacePathMenuItem");
                     copyPath.Click([weak = get_weak(), path = ws.path](auto&&, auto&&) {
                         try
                         {
