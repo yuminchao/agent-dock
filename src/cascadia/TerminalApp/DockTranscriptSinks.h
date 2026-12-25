@@ -1,5 +1,6 @@
 #pragma once
 #include "DockBotTurns.h"
+#include "DockBotPumpBackoff.h"
 #include <AgentDockLog.h>
 #include "DockCapturedEvent.h"
 #include "DockAdapters/DockAdapterRegistry.h"
@@ -25,6 +26,7 @@ namespace agent_dock
         AgentKind _kind;
         std::wstring _cwd;
         BotTurns _botTurns;
+        BotPumpBackoff _botBackoff;
         DockNativeTranscript _historyCursor, _memoryCursor;
         std::unique_ptr<HistoryPending> _historyPending;
         std::unique_ptr<MemoryPending> _memoryPending;
@@ -305,12 +307,23 @@ namespace agent_dock
             Json::Value result;
             if (_binding.workspaceId == BotWorkspace)
             {
+                const auto nowMs = Now();
+                if (_botBackoff.ShouldSkip(nowMs))
+                {
+                    return memory;
+                }
+                const auto emitBotStatus = [&](std::string_view code) {
+                    if (_status && _botBackoff.ShouldEmitStatus(code))
+                    {
+                        _status(std::string{ code });
+                    }
+                };
                 try
                 {
                     if (!_historyReady || !Active()) throw std::runtime_error{"Bot source unavailable"};
                     if (_historyCursor.HasUnread())
                     {
-                        if (_status) _status("BotBusy");
+                        emitBotStatus("BotBusy");
                         for (const auto& record : _historyCursor.Read(path))
                         {
                             if (!record.valid || !Active()) throw std::runtime_error{"Bot source invalid"};
@@ -326,15 +339,21 @@ namespace agent_dock
                                 sequence = through.asUInt64();
                             }
                             _historyCursor.Commit(record, next.Idle());
-                            if (_botTurns.Idle() && !next.Idle() && _status) _status("BotStarted");
-                            if (next.Aborted() && _status) _status("BotAborted:" + std::to_string(record.end));
-                            if (sequence && _status) _status("BotCompleted:" + std::to_string(sequence));
+                            _botBackoff.RecordSuccess();
+                            if (_botTurns.Idle() && !next.Idle()) emitBotStatus("BotStarted");
+                            if (next.Aborted()) emitBotStatus("BotAborted:" + std::to_string(record.end));
+                            if (sequence) emitBotStatus("BotCompleted:" + std::to_string(sequence));
                             _botTurns = std::move(next);
                         }
                     }
-                    if (_status && _botTurns.Idle() && !_historyCursor.HasUnread()) _status("BotStored");
+                    _botBackoff.RecordSuccess();
+                    if (_botTurns.Idle() && !_historyCursor.HasUnread()) emitBotStatus("BotStored");
                 }
-                catch (...) { if (_status) _status("BotHistoryUnavailable"); }
+                catch (...)
+                {
+                    _botBackoff.RecordFailure(nowMs);
+                    emitBotStatus("BotHistoryUnavailable");
+                }
                 return memory;
             }
             try{result=HistoryStep(path,pid);}catch(...){result["capture_error"]="TranscriptUnavailable";if(_status)_status("TranscriptUnavailable");}

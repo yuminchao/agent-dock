@@ -218,10 +218,16 @@ namespace agent_dock
                     }
                     else
                     {
+                        const auto isBusyResponse = [](const HistoryHostResult& candidate) {
+                            return candidate.error == HistoryHostError::Busy ||
+                                (candidate.ok() && candidate.response.isObject() &&
+                                 candidate.response["error"].isObject() &&
+                                 candidate.response["error"]["code"] == "Busy");
+                        };
                         auto result = host->Call(channel, envelope["request"], static_cast<unsigned>(deadline - now));
-                        // 宿主锁忙时调用尚未发出，可在当前端点有效期间重试。
+                        // 宿主锁忙或记忆服务短暂锁忙时，在当前端点有效期间退避重试。
                         const auto retryUntil = (std::min)(deadline, now + 500);
-                        while (result.error == HistoryHostError::Busy && Active() && GetTickCount64() < retryUntil)
+                        while (isBusyResponse(result) && Active() && GetTickCount64() < retryUntil)
                         {
                             Sleep(10);
                             const auto next = GetTickCount64();

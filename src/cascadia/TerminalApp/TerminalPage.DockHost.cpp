@@ -240,7 +240,7 @@ namespace winrt::TerminalApp::implementation
                     else if (status == "BotStarted") active->activity.Started();
                     else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
                     else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
-                    else if (status == "BotBusy" || status == "BotHistoryUnavailable" || status == "TranscriptUnavailable")
+                    else if (status == "BotBusy")
                         active->activity.Busy();
                 }
             };
@@ -807,11 +807,19 @@ namespace winrt::TerminalApp::implementation
         });
         const auto previous = _dockHostOpening;
         const auto previousBackground = _dockOpeningInBackground;
+        const auto previousSuppressColor = _dockSuppressDefaultColorReplies;
+        const auto previousSuppressSync = _dockSuppressSyncOutputModeReplies;
+        const bool suppressAgentReplies = request.purpose == agent_dock::TerminalPurpose::AgentSession ||
+            (context && !context->client.id.empty());
         _dockHostOpening = request;
         _dockOpeningInBackground = request.operation.foregroundRequested && !_DockWantsSession(request.operation);
+        _dockSuppressDefaultColorReplies = suppressAgentReplies;
+        _dockSuppressSyncOutputModeReplies = suppressAgentReplies;
         const auto pending = wil::scope_exit([&] {
             _dockHostOpening = previous;
             _dockOpeningInBackground = previousBackground;
+            _dockSuppressDefaultColorReplies = previousSuppressColor;
+            _dockSuppressSyncOutputModeReplies = previousSuppressSync;
         });
         if (reusedPane) {
             // 原生 restart 连接替换保留同一控件、窗格和缓冲，不创建第二个标签。

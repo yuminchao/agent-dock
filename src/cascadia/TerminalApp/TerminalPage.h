@@ -659,6 +659,8 @@ namespace winrt::TerminalApp::implementation
         std::weak_ptr<agent_dock::DockPageTerminalBackend> _dockTerminalRouter;
         std::map<uint64_t, agent_dock::InstanceKey> _dockHostInstances;
         std::optional<agent_dock::TerminalOpenRequest> _dockHostOpening;
+        bool _dockSuppressDefaultColorReplies{};
+        bool _dockSuppressSyncOutputModeReplies{};
         std::map<uint64_t, agent_dock::TerminalPurpose> _dockHostPurposes;
         // 注册窗口 UI 回调。Args: router/host 为共享宿主。Returns: 无。Raises: 分配异常。
         void _DockRegisterHost(const std::shared_ptr<agent_dock::DockPageTerminalBackend>& router, std::weak_ptr<agent_dock::DockTerminalHost> host);

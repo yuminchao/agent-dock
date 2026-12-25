@@ -1719,17 +1719,14 @@ namespace winrt::TerminalApp::implementation
             valueSet.Insert(L"sessionId", Windows::Foundation::PropertyValue::CreateGuid(id));
         }
 
-        if (_dockHostOpening && _dockHostOpening->purpose == agent_dock::TerminalPurpose::AgentSession)
+        const bool isManagedAgent = _dockHostOpening && _dockHostOpening->purpose == agent_dock::TerminalPurpose::AgentSession;
+        if (isManagedAgent || _dockSuppressSyncOutputModeReplies)
         {
             valueSet.Insert(L"suppressSyncOutputModeReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
-            if (_dockWorkbench)
-            {
-                const auto context = _dockWorkbench->Contexts()->Find(_dockHostOpening->instance);
-                if (context && context->client.kind == agent_dock::AgentKind::Codex)
-                {
-                    valueSet.Insert(L"suppressDefaultColorReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
-                }
-            }
+        }
+        if (isManagedAgent || _dockSuppressDefaultColorReplies)
+        {
+            valueSet.Insert(L"suppressDefaultColorReplies", Windows::Foundation::PropertyValue::CreateBoolean(true));
         }
         connection.Initialize(valueSet);
 
@@ -1785,6 +1782,22 @@ namespace winrt::TerminalApp::implementation
                 controlSettings.DefaultSettings()->Commandline(conpty.Commandline());
             }
         }
+
+        bool inheritSuppressDefaultColorReplies{};
+        bool inheritSuppressSyncOutputModeReplies{};
+        if (const auto& conpty{ connection.try_as<TerminalConnection::ConptyConnection>() }; conpty)
+        {
+            inheritSuppressDefaultColorReplies = conpty.SuppressDefaultColorReplies();
+            inheritSuppressSyncOutputModeReplies = conpty.SuppressSyncOutputModeReplies();
+        }
+        const auto prevSuppressColor = _dockSuppressDefaultColorReplies;
+        const auto prevSuppressSync = _dockSuppressSyncOutputModeReplies;
+        _dockSuppressDefaultColorReplies = inheritSuppressDefaultColorReplies;
+        _dockSuppressSyncOutputModeReplies = inheritSuppressSyncOutputModeReplies;
+        const auto restoreSuppress = wil::scope_exit([&] {
+            _dockSuppressDefaultColorReplies = prevSuppressColor;
+            _dockSuppressSyncOutputModeReplies = prevSuppressSync;
+        });
 
         return _CreateConnectionFromSettings(profile, *controlSettings.DefaultSettings(), true);
     }

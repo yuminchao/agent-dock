@@ -88,6 +88,29 @@ enum WireScope {
     Project,
 }
 impl Service {
+    /// 有界等待获取服务状态锁，避免前台交互请求撞上后台扫描线程立即返回 Busy。
+    /// Args: timeout 为最大等待时长。Returns: 状态锁守卫。Raises: Busy 或 Unavailable。
+    fn lock_state_bounded(
+        &self,
+        timeout: std::time::Duration,
+    ) -> Result<std::sync::MutexGuard<'_, State>, MemoryError> {
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match self.state.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(TryLockError::WouldBlock) => {
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        return Err(MemoryError::Busy);
+                    }
+                    let remain = deadline.saturating_duration_since(now);
+                    std::thread::sleep(remain.min(std::time::Duration::from_millis(5)));
+                }
+                Err(_) => return Err(MemoryError::Unavailable),
+            }
+        }
+    }
+
     /// 在服务状态锁和当前启用代数下执行可信宿主通知操作。
     /// Args: operation 接收记忆存储、开关代数和配置根目录。
     /// Returns: 宿主调用结果。Raises: Busy、Forbidden 或存储错误。
@@ -95,10 +118,7 @@ impl Service {
         &self,
         operation: impl FnOnce(&mut Store, u64, &std::path::Path) -> Result<T, MemoryError>,
     ) -> Result<T, MemoryError> {
-        let mut state = self.state.try_lock().map_err(|e| match e {
-            TryLockError::WouldBlock => MemoryError::Busy,
-            _ => MemoryError::Unavailable,
-        })?;
+        let mut state = self.lock_state_bounded(std::time::Duration::from_millis(300))?;
         if !state.settings.enabled {
             return Err(MemoryError::Forbidden);
         }
@@ -182,7 +202,7 @@ impl Service {
     /// 捕获允许提炼的输入代数；关闭期间不能获取票据，也不缓存输入。
     /// Args: 无。Returns: 不透明票据。Raises: Disabled 或 Busy。
     pub fn capture(&self) -> Result<CaptureTicket, MemoryError> {
-        let mut state = self.state.try_lock().map_err(|_| MemoryError::Busy)?;
+        let mut state = self.lock_state_bounded(std::time::Duration::from_millis(300))?;
         if !state.settings.enabled {
             return Err(MemoryError::Disabled);
         }
@@ -205,6 +225,13 @@ impl Connection<'_> {
             Ok(request) => request,
             Err(()) => return error(Value::Null, "InvalidRequest", None),
         };
+        // Review 队列仅读写本地原子 JSON 文件，不访问 SQLite 状态锁，避免被后台扫描阻塞。
+        if matches!(
+            request.method.as_str(),
+            "review.create" | "review.list" | "review.get" | "review.submit_result"
+        ) {
+            return self.execute_review(&request);
+        }
         // 捕获先于提交锁；未来整理器通过 dispatch_captured 持有原输入代数。
         let ticket = if self.context.actor == Actor::User {
             None
@@ -240,10 +267,61 @@ impl Connection<'_> {
         }
     }
 
+    fn execute_review(&self, request: &Request) -> Value {
+        let operation_id = crate::diagnostics::operation_id();
+        let started = std::time::Instant::now();
+        let p = &request.params;
+        let result = (|| -> Result<Value, MemoryError> {
+            let root = self
+                .service
+                .settings_path
+                .parent()
+                .ok_or(MemoryError::Unavailable)?;
+            match request.method.as_str() {
+                "review.create" => crate::review::create(
+                    root,
+                    &self.context.workspace_id,
+                    p.workspace_path.as_deref(),
+                    p.source_session_id.as_deref(),
+                    p.source_agent.as_deref(),
+                    p.doc_path.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.title.as_deref(),
+                    p.doc_type.as_deref(),
+                    p.summary.as_deref(),
+                    p.focus.as_deref(),
+                ),
+                "review.list" => crate::review::list(root, p.status.as_deref(), p.limit),
+                "review.get" => crate::review::get(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                ),
+                "review.submit_result" => crate::review::submit_result(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.verdict.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.comments.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                ),
+                _ => Err(MemoryError::InvalidDocument),
+            }
+        })();
+        crate::diagnostics::event(
+            "memory_request",
+            json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
+            result.is_err(),
+        );
+        match result {
+            Ok(value) => json!({"id":request.id,"result":value}),
+            Err(e) => error(request.id.clone(), code(&e), None),
+        }
+    }
+
     fn execute(&self, request: Request, ticket: Option<&CaptureTicket>) -> Value {
-        let mut state = match self.service.state.try_lock() {
+        let mut state = match self
+            .service
+            .lock_state_bounded(std::time::Duration::from_millis(300))
+        {
             Ok(s) => s,
-            Err(TryLockError::WouldBlock) => return error(request.id, "Busy", None),
+            Err(MemoryError::Busy) => return error(request.id, "Busy", None),
             Err(_) => return error(request.id, "Unavailable", None),
         };
         if self.context.actor != Actor::User
@@ -1029,5 +1107,53 @@ mod switch_tests {
                 .len()
                 > 10000
         );
+    }
+
+    #[test]
+    fn review_create_bypasses_state_lock_and_foreground_waits_bounded() {
+        let root = tempfile::tempdir().unwrap();
+        let doc = root.path().join("design.md");
+        std::fs::write(&doc, "# design").unwrap();
+        let s = Arc::new(Service::new(root.path().into()).unwrap());
+
+        // 模拟后台 scan_memory 持有 state 锁 80ms：review.create 免锁直达，memory.opening 有界等待后成功。
+        let holder_service = s.clone();
+        let holder = std::thread::spawn(move || {
+            let _guard = holder_service.state.lock().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+        });
+        std::thread::sleep(std::time::Duration::from_millis(15));
+
+        let agent = s.bind(Context {
+            workspace_id: "ws-1".into(),
+            actor: Actor::Agent,
+        });
+        let review_req = json!({
+            "id": 10,
+            "method": "review.create",
+            "params": { "doc_path": doc.to_string_lossy() }
+        })
+        .to_string();
+        let started = std::time::Instant::now();
+        let review_resp = agent.dispatch(&review_req);
+        assert!(review_resp["result"]["requestId"].is_string());
+        assert!(started.elapsed() < std::time::Duration::from_millis(60));
+
+        let opening_resp = agent.dispatch(r#"{"id":11,"method":"memory.opening","params":{}}"#);
+        assert!(opening_resp.get("error").is_none());
+        holder.join().unwrap();
+    }
+
+    #[test]
+    fn foreground_returns_busy_when_lock_exceeds_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let s = Arc::new(Service::new(root.path().into()).unwrap());
+        let _guard = s.state.lock().unwrap();
+        let agent = s.bind(Context {
+            workspace_id: "ws-2".into(),
+            actor: Actor::Agent,
+        });
+        let resp = agent.dispatch(r#"{"id":12,"method":"memory.opening","params":{}}"#);
+        assert_eq!(resp["error"]["code"], "Busy");
     }
 }

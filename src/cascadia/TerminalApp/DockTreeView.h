@@ -17,6 +17,7 @@
 #include <winrt/Windows.UI.Xaml.Interop.h>
 #include <winrt/Windows.System.h>
 #include "DockLabels.h"
+#include "DockTreeScrollMetrics.h"
 
 namespace agent_dock
 {
@@ -94,10 +95,49 @@ namespace agent_dock
         tree.ItemTemplate(winrt::Windows::UI::Xaml::Markup::XamlReader::Load(
             LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><ContentControl Tag="DockTreeRowContent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsTabStop="False" /></DataTemplate>)")
             .as<winrt::Windows::UI::Xaml::DataTemplate>());
+        const auto scrollBound = std::make_shared<bool>(false);
+        const auto bindScrollPadding = [scrollBound](const winrt::Microsoft::UI::Xaml::Controls::TreeView& live) {
+            if (*scrollBound) return;
+            using namespace winrt::Windows::UI::Xaml;
+            std::function<Controls::ScrollViewer(const DependencyObject&)> findScroll = [&](const DependencyObject& el) -> Controls::ScrollViewer {
+                if (const auto sv = el.try_as<Controls::ScrollViewer>()) return sv;
+                for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(el); ++i)
+                    if (const auto found = findScroll(Media::VisualTreeHelper::GetChild(el, i))) return found;
+                return nullptr;
+            };
+            std::function<Controls::ScrollContentPresenter(const DependencyObject&)> findPresenter = [&](const DependencyObject& el) -> Controls::ScrollContentPresenter {
+                if (const auto p = el.try_as<Controls::ScrollContentPresenter>()) return p;
+                for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(el); ++i)
+                    if (const auto found = findPresenter(Media::VisualTreeHelper::GetChild(el, i))) return found;
+                return nullptr;
+            };
+            const auto sv = findScroll(live);
+            const auto presenter = sv ? findPresenter(sv) : nullptr;
+            if (!sv || !presenter) return;
+            *scrollBound = true;
+            const auto apply = [weakSv = winrt::make_weak(sv), weakPresenter = winrt::make_weak(presenter)] {
+                const auto curSv = weakSv.get();
+                const auto curPresenter = weakPresenter.get();
+                if (!curSv || !curPresenter) return;
+                const bool visible = curSv.ComputedVerticalScrollBarVisibility() == Visibility::Visible;
+                const double targetRight = ComputeDockTreeRightPadding(visible);
+                auto pad = curPresenter.Padding();
+                if (ShouldUpdateDockTreeRightPadding(pad.Right, targetRight))
+                {
+                    pad.Right = targetRight;
+                    curPresenter.Padding(pad);
+                }
+            };
+            apply();
+            sv.RegisterPropertyChangedCallback(
+                Controls::ScrollViewer::ComputedVerticalScrollBarVisibilityProperty(),
+                [apply](const DependencyObject&, const DependencyProperty&) { apply(); });
+        };
             // 行移动时先从旧容器卸下内容，再挂到当前容器，避免同一 XAML 对象同时有两个父项。
-            tree.LayoutUpdated([weak=winrt::make_weak(tree)](auto&&,auto&&) {
+            tree.LayoutUpdated([weak=winrt::make_weak(tree), bindScrollPadding](auto&&,auto&&) {
                 if(const auto live=weak.get())
                 {
+                    bindScrollPadding(live);
                     using namespace winrt::Windows::UI::Xaml;
                     using winrt::Windows::Foundation::IInspectable;
                     std::vector<std::pair<Controls::ContentControl, IInspectable>> changedRows;
