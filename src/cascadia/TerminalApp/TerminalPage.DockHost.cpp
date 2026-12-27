@@ -53,10 +53,31 @@ namespace winrt::TerminalApp::implementation
 
     // 若助手已就绪且空闲，则向助手终端投递输入；否则返回 false 留待下次轮询。
     // Args: text 为待发送文本。Returns: 是否成功投递。
-    bool TerminalPage::_DockSendInputToBotIfIdle(const hstring& text)
+    bool TerminalPage::_DockSendInputToBotIfIdle(const hstring& text, std::string* blockReason)
     {
-        if (!_dockBot || !_dockBot->bound || !_dockBot->control || _dockBot->control.ReadOnly() || !_dockBot->activity.Idle())
+        if (!_dockBot)
         {
+            if (blockReason) *blockReason = "bot_not_open";
+            return false;
+        }
+        if (!_dockBot->bound)
+        {
+            if (blockReason) *blockReason = "bot_not_bound";
+            return false;
+        }
+        if (!_dockBot->control)
+        {
+            if (blockReason) *blockReason = "bot_control_missing";
+            return false;
+        }
+        if (_dockBot->control.ReadOnly())
+        {
+            if (blockReason) *blockReason = "bot_readonly";
+            return false;
+        }
+        if (!_dockBot->activity.Idle())
+        {
+            if (blockReason) *blockReason = "bot_busy";
             return false;
         }
         _dockBot->control.SendInput(text);
@@ -266,9 +287,20 @@ namespace winrt::TerminalApp::implementation
                     std::lock_guard lock{active->gate};
                     active->native = id;
                     active->bound = true;
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-host", "bot-bound",
+                        L"agent=" + agent + L" native_id=" + native);
+                }
+                catch (const std::exception& e)
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-host", "bot-bind-failed",
+                        L"agent=" + agent + L" reason=" + winrt::to_hstring(e.what()).c_str());
+                    if (const auto dispatcher = queue.get())
+                        dispatcher.TryEnqueue([notify] { notify(L"无法确认助手会话绑定，请检查配置。"); });
                 }
                 catch (...)
                 {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-host", "bot-bind-failed",
+                        L"agent=" + agent + L" reason=unknown");
                     if (const auto dispatcher = queue.get())
                         dispatcher.TryEnqueue([notify] { notify(L"无法确认助手会话绑定，请检查配置。"); });
                 }

@@ -38,8 +38,9 @@ namespace agent_dock
         void Refresh()
         {
             auto view=icon.get();
-            const auto currentRoot=view ? view.XamlRoot() : winrt::Windows::UI::Xaml::XamlRoot{nullptr};
-            bool visible=view && view.IsLoaded() && currentRoot && currentRoot.IsHostVisible() && (!host || host->visible);
+            if(!view || view.Visibility()!=winrt::Windows::UI::Xaml::Visibility::Visible || !view.IsLoaded()) { Stop(); return; }
+            const auto currentRoot=view.XamlRoot();
+            bool visible=currentRoot && currentRoot.IsHostVisible() && (!host || host->visible);
             if(visible)
             {
                 auto element=view.as<winrt::Windows::UI::Xaml::DependencyObject>();
@@ -136,10 +137,13 @@ namespace agent_dock
         {
             auto animation=std::make_shared<DockIconAnimation>();animation->icon=winrt::make_weak(icon);animation->animationsEnabled=std::move(preference);animation->host=host;
             if(host) { std::erase_if(host->animations,[](const auto& entry){return entry.expired();}); host->animations.push_back(animation); }
-            icon.Loaded([animation](auto&&,auto&&){animation->Load();});
+            icon.Loaded([animation](auto&&,auto&&){animation->Refresh();});
             icon.Unloaded([animation](auto&&,auto&&){animation->Stop();});
-            icon.LayoutUpdated([animation](auto&&,auto&&){animation->Refresh();});
             icon.EffectiveViewportChanged([animation](auto&&,auto&&){animation->Refresh();});
+            icon.RegisterPropertyChangedCallback(UIElement::VisibilityProperty(),
+                [weak = std::weak_ptr<DockIconAnimation>{animation}](const DependencyObject&, const DependencyProperty&) {
+                    if (const auto live = weak.lock()) live->Refresh();
+                });
         }
         return icon;
     }
@@ -182,10 +186,13 @@ namespace agent_dock
             std::erase_if(animation->host->animations, [](const auto& entry) { return entry.expired(); });
             animation->host->animations.push_back(animation);
         }
-        spinner.Loaded([animation](auto&&, auto&&) { animation->Load(); });
+        spinner.Loaded([animation](auto&&, auto&&) { animation->Refresh(); });
         spinner.Unloaded([animation](auto&&, auto&&) { animation->Stop(); });
-        spinner.LayoutUpdated([animation](auto&&, auto&&) { animation->Refresh(); });
         spinner.EffectiveViewportChanged([animation](auto&&, auto&&) { animation->Refresh(); });
+        spinner.RegisterPropertyChangedCallback(UIElement::VisibilityProperty(),
+            [weak = std::weak_ptr<DockIconAnimation>{animation}](const DependencyObject&, const DependencyProperty&) {
+                if (const auto live = weak.lock()) live->Refresh();
+            });
         return slot;
     }
 

@@ -16,6 +16,7 @@
 #include "DockSsh.h"
 #include "DockActiveSessions.h"
 #include "DockGitBranch.h"
+#include "DockLogUpload.h"
 #include "DockReviewBridge.h"
 #include "DockRemoteSyncCredentials.h"
 #include "DockRemoteView.h"
@@ -2179,7 +2180,7 @@ namespace winrt::TerminalApp::implementation
         _DockRefreshGitBranch();
     }
 
-    // 刷新侧栏搜索框上方的当前 Git 分支（优先终端实时 CWD，回退当前会话所属项目或当前活跃项目目录；SSH 隐藏）。
+    // 刷新侧栏搜索框上方的当前 Git 分支（UI 线程仅采集路径，磁盘 .git/HEAD 读取移至后台线程）。
     void TerminalPage::_DockRefreshGitBranch() noexcept
     {
         using namespace Windows::UI::Xaml;
@@ -2188,7 +2189,6 @@ namespace winrt::TerminalApp::implementation
             if (!_dockWorkbench) return;
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
             const auto branchButton = sidebar->DockGitBranchButton();
-            const auto branchText = sidebar->DockGitBranchText();
             const auto homeVisible = DockHome().Visibility() == Visibility::Visible;
             std::wstring targetDir;
             bool isSsh = false;
@@ -2245,141 +2245,285 @@ namespace winrt::TerminalApp::implementation
             if (isSsh || targetDir.empty())
             {
                 _dockCurrentGitBranch.clear();
-                branchButton.Visibility(Visibility::Collapsed);
+                _dockCurrentGitRepoRoot.clear();
+                if (branchButton.Visibility() != Visibility::Collapsed)
+                {
+                    branchButton.Visibility(Visibility::Collapsed);
+                }
                 return;
             }
-            if (const auto info = agent_dock::ResolveGitBranch(std::move(targetDir)))
+            bool expected = false;
+            if (!_dockGitBranchScanInFlight.compare_exchange_strong(expected, true))
             {
-                _dockCurrentGitBranch = info->branch;
-                if (GetTickCount64() >= _dockGitBranchCopiedUntil)
+                return;
+            }
+            const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+            std::thread([weak = get_weak(), queue, dir = std::move(targetDir)]() mutable {
+                std::optional<agent_dock::GitBranchInfo> info;
+                try
                 {
-                    branchText.Text(hstring{ info->branch });
+                    info = agent_dock::ResolveGitBranch(std::move(dir));
                 }
-                const auto tip = info->branch + L"\n" + info->repoRoot + L"\n点击复制分支名";
-                Controls::ToolTipService::SetToolTip(branchButton, box_value(hstring{ tip }));
-                Automation::AutomationProperties::SetName(branchButton, hstring{ L"当前代码分支 " + info->branch });
-                branchButton.Visibility(Visibility::Visible);
-            }
-            else
-            {
-                _dockCurrentGitBranch.clear();
-                branchButton.Visibility(Visibility::Collapsed);
-            }
+                catch (...) {}
+                if (const auto dispatcher = queue.get())
+                {
+                    dispatcher.TryEnqueue([weak, info = std::move(info)] {
+                        const auto page = weak.get();
+                        if (!page) return;
+                        page->_dockGitBranchScanInFlight.store(false, std::memory_order_release);
+                        try
+                        {
+                            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                            const auto btn = nav->DockGitBranchButton();
+                            const auto txt = nav->DockGitBranchText();
+                            if (info)
+                            {
+                                const bool changed = page->_dockCurrentGitBranch != info->branch ||
+                                                     page->_dockCurrentGitRepoRoot != info->repoRoot ||
+                                                     btn.Visibility() != Visibility::Visible;
+                                page->_dockCurrentGitBranch = info->branch;
+                                page->_dockCurrentGitRepoRoot = info->repoRoot;
+                                if (GetTickCount64() >= page->_dockGitBranchCopiedUntil &&
+                                    (changed || txt.Text() != hstring{ info->branch }))
+                                {
+                                    txt.Text(hstring{ info->branch });
+                                }
+                                if (changed)
+                                {
+                                    const auto tip = info->branch + L"\n" + info->repoRoot + L"\n点击复制分支名";
+                                    Controls::ToolTipService::SetToolTip(btn, box_value(hstring{ tip }));
+                                    Automation::AutomationProperties::SetName(btn, hstring{ L"当前代码分支 " + info->branch });
+                                    btn.Visibility(Visibility::Visible);
+                                }
+                            }
+                            else
+                            {
+                                page->_dockCurrentGitBranch.clear();
+                                page->_dockCurrentGitRepoRoot.clear();
+                                if (btn.Visibility() != Visibility::Collapsed)
+                                {
+                                    btn.Visibility(Visibility::Collapsed);
+                                }
+                            }
+                        }
+                        catch (...) {}
+                    });
+                }
+                else if (const auto page = weak.get())
+                {
+                    page->_dockGitBranchScanInFlight.store(false, std::memory_order_release);
+                }
+            }).detach();
         }
-        catch (...) {}
+        catch (...)
+        {
+            _dockGitBranchScanInFlight.store(false, std::memory_order_release);
+        }
     }
 
-    // 轮询本地 ~/.agent-dock/review-queue 队列：按 FIFO 向空闲助手投递 pending 任务，并将 reviewed 结果自动回推原会话。
+    // 轮询本地 ~/.agent-dock/review-queue 队列：目录扫描在后台线程执行，仅存在待处理任务时切回 UI 线程投递或回推。
     void TerminalPage::_DockPollReviewQueue() noexcept
     {
         try
         {
             if (!_dockWorkbench) return;
+            bool expected = false;
+            if (!_dockReviewPollInFlight.compare_exchange_strong(expected, true))
+            {
+                return;
+            }
             const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
-            const auto items = agent_dock::LoadReviewQueue(queueDir);
-            if (items.empty()) return;
-
-            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
-
-            // 1. 投递 pending 任务给助手（串行 FIFO）。
-            if (const auto next = agent_dock::SelectNextPendingReview(items))
-            {
-                if (_dockBot)
+            const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+            std::thread([weak = get_weak(), queue, queueDir]() {
+                std::optional<agent_dock::ReviewQueueItem> nextPending;
+                std::vector<agent_dock::ReviewQueueItem> reviewedItems;
+                try
                 {
-                    auto updated = *next;
-                    updated.status = "dispatched";
-                    updated.updatedAtMs = agent_dock::review_detail::NowMs();
-                    const auto prompt = agent_dock::FormatBotReviewPrompt(updated) + L"\r";
-                    if (_DockSendInputToBotIfIdle(hstring{ prompt }))
+                    const auto items = agent_dock::LoadReviewQueue(queueDir);
+                    if (!items.empty())
                     {
-                        agent_dock::SaveReviewQueueItem(queueDir, updated);
-                        _dockReviewWakePendingId.clear();
-                        sidebar->StatusText().Text(L"已将 Review 请求投递给助手：" + hstring{ agent_dock::review_detail::Utf8ToWide(updated.title) });
+                        nextPending = agent_dock::SelectNextPendingReview(items);
+                        reviewedItems = agent_dock::SelectReviewedItems(items);
                     }
                 }
-                else if (_dockReviewWakePendingId != next->requestId)
-                {
-                    _dockReviewWakePendingId = next->requestId;
-                    const auto state = agent_dock::LoadBotState();
-                    const auto& paths = _dockWorkbenchSnapshot.botExecutables;
-                    if (!state.agent.empty() && paths.contains(state.agent))
-                    {
-                        sidebar->StatusText().Text(L"收到 Review 请求，正在唤醒助手…");
-                        _DockOpenBot(paths.at(state.agent), [weak = get_weak()](std::wstring message) {
-                            if (const auto self = weak.get())
-                                get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(hstring{ message });
-                        }, {}, state.agent);
-                    }
-                    else
-                    {
-                        sidebar->StatusText().Text(L"收到 Review 请求，请先在 Bots 中配置助手");
-                    }
-                }
-            }
+                catch (...) {}
 
-            // 2. 将助手已完成评审的 reviewed 任务自动回推原会话。
-            for (const auto& item : agent_dock::SelectReviewedItems(items))
-            {
-                const auto targetSessionId = agent_dock::review_detail::Utf8ToWide(item.sourceSessionId);
-                const auto targetWorkspaceId = agent_dock::review_detail::Utf8ToWide(item.workspaceId);
-                Microsoft::Terminal::Control::TermControl targetControl{ nullptr };
-                std::wstring resolvedSessionId;
-                for (const auto& tab : _tabs)
+                if (!nextPending && reviewedItems.empty())
                 {
-                    const auto impl = _GetTabImpl(tab);
-                    if (!impl || !impl->GetRootPane()) continue;
-                    impl->GetRootPane()->WalkTree([&](const auto& pane) {
-                        if (targetControl) return;
-                        const auto ctrl = pane->GetTerminalControl();
-                        if (!ctrl) return;
-                        const auto hostIt = _dockHostInstances.find(ctrl.ContentId());
-                        if (hostIt == _dockHostInstances.end()) return;
-                        const auto& sessionId = hostIt->second.id;
-                        if (!targetSessionId.empty())
+                    if (const auto page = weak.get())
+                    {
+                        page->_dockReviewPollInFlight.store(false, std::memory_order_release);
+                    }
+                    return;
+                }
+
+                if (const auto dispatcher = queue.get())
+                {
+                    dispatcher.TryEnqueue([weak, queueDir, next = std::move(nextPending), reviewed = std::move(reviewedItems)] {
+                        const auto page = weak.get();
+                        if (!page) return;
+                        const auto releaseFlag = wil::scope_exit([&] {
+                            page->_dockReviewPollInFlight.store(false, std::memory_order_release);
+                        });
+                        try
                         {
-                            if (sessionId == targetSessionId)
+                            if (!page->_dockWorkbench) return;
+                            const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
+
+                            // 1. 投递 pending 任务给助手（串行 FIFO）。
+                            if (next)
                             {
-                                targetControl = ctrl;
-                                resolvedSessionId = sessionId;
-                            }
-                        }
-                        else if (!targetWorkspaceId.empty())
-                        {
-                            for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
-                            {
-                                if (ws.id != targetWorkspaceId) continue;
-                                for (const auto& agent : ws.agents)
-                                    for (const auto& s : agent.sessions)
-                                        if (s.key.appSessionId == sessionId)
+                                if (page->_dockBot)
+                                {
+                                    auto updated = *next;
+                                    updated.status = "dispatched";
+                                    updated.updatedAtMs = agent_dock::review_detail::NowMs();
+                                    const auto prompt = agent_dock::FormatBotReviewPrompt(updated) + L"\r";
+                                    std::string blockReason;
+                                    if (page->_DockSendInputToBotIfIdle(hstring{ prompt }, &blockReason))
+                                    {
+                                        agent_dock::SaveReviewQueueItem(queueDir, updated);
+                                        page->_dockReviewWakePendingId.clear();
+                                        page->_dockLastReviewDeferKey.clear();
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(updated.requestId) +
+                                            L" title=" + agent_dock::review_detail::Utf8ToWide(updated.title));
+                                        sidebar->StatusText().Text(L"已将 Review 请求投递给助手：" + hstring{ agent_dock::review_detail::Utf8ToWide(updated.title) });
+                                    }
+                                    else
+                                    {
+                                        const auto deferKey = next->requestId + "|" + blockReason;
+                                        if (page->_dockLastReviewDeferKey != deferKey)
                                         {
-                                            targetControl = ctrl;
-                                            resolvedSessionId = sessionId;
+                                            page->_dockLastReviewDeferKey = deferKey;
+                                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
+                                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
+                                                L" reason=" + agent_dock::review_detail::Utf8ToWide(blockReason));
                                         }
+                                    }
+                                }
+                                else if (page->_dockReviewWakePendingId != next->requestId)
+                                {
+                                    page->_dockReviewWakePendingId = next->requestId;
+                                    const auto state = agent_dock::LoadBotState();
+                                    const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
+                                    if (!state.agent.empty() && paths.contains(state.agent))
+                                    {
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-wake-bot",
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
+                                            L" agent=" + state.agent);
+                                        sidebar->StatusText().Text(L"收到 Review 请求，正在唤醒助手…");
+                                        page->_DockOpenBot(paths.at(state.agent), [weak](std::wstring message) {
+                                            if (const auto self = weak.get())
+                                                get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(hstring{ message });
+                                        }, {}, state.agent);
+                                    }
+                                    else
+                                    {
+                                        const auto deferKey = next->requestId + "|bot_not_configured";
+                                        if (page->_dockLastReviewDeferKey != deferKey)
+                                        {
+                                            page->_dockLastReviewDeferKey = deferKey;
+                                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
+                                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) + L" reason=bot_not_configured");
+                                        }
+                                        sidebar->StatusText().Text(L"收到 Review 请求，请先在 Bots 中配置助手");
+                                    }
+                                }
+                            }
+
+                            // 2. 将助手已完成评审的 reviewed 任务自动回推原会话。
+                            for (const auto& item : reviewed)
+                            {
+                                const auto targetSessionId = agent_dock::review_detail::Utf8ToWide(item.sourceSessionId);
+                                const auto targetWorkspaceId = agent_dock::review_detail::Utf8ToWide(item.workspaceId);
+                                Microsoft::Terminal::Control::TermControl targetControl{ nullptr };
+                                std::wstring resolvedSessionId;
+                                for (const auto& tab : page->_tabs)
+                                {
+                                    const auto impl = page->_GetTabImpl(tab);
+                                    if (!impl || !impl->GetRootPane()) continue;
+                                    impl->GetRootPane()->WalkTree([&](const auto& pane) {
+                                        if (targetControl) return;
+                                        const auto ctrl = pane->GetTerminalControl();
+                                        if (!ctrl) return;
+                                        const auto hostIt = page->_dockHostInstances.find(ctrl.ContentId());
+                                        if (hostIt == page->_dockHostInstances.end()) return;
+                                        const auto& sessionId = hostIt->second.id;
+                                        if (!targetSessionId.empty())
+                                        {
+                                            if (sessionId == targetSessionId)
+                                            {
+                                                targetControl = ctrl;
+                                                resolvedSessionId = sessionId;
+                                            }
+                                        }
+                                        else if (!targetWorkspaceId.empty())
+                                        {
+                                            for (const auto& ws : page->_dockWorkbenchSnapshot.workspaces)
+                                            {
+                                                if (ws.id != targetWorkspaceId) continue;
+                                                for (const auto& agent : ws.agents)
+                                                    for (const auto& s : agent.sessions)
+                                                        if (s.key.appSessionId == sessionId)
+                                                        {
+                                                            targetControl = ctrl;
+                                                            resolvedSessionId = sessionId;
+                                                        }
+                                            }
+                                        }
+                                    });
+                                    if (targetControl) break;
+                                }
+                                const bool sourceBusy = [&] {
+                                    if (const auto it = page->_dockActivitySubscriptions.find(resolvedSessionId); it != page->_dockActivitySubscriptions.end() && it->second)
+                                        return it->second->lastBusy.load(std::memory_order_relaxed);
+                                    return false;
+                                }();
+                                if (targetControl && !resolvedSessionId.empty() && !sourceBusy)
+                                {
+                                    auto updated = item;
+                                    updated.status = "delivered";
+                                    updated.deliveredAtMs = agent_dock::review_detail::NowMs();
+                                    updated.updatedAtMs = updated.deliveredAtMs;
+                                    if (agent_dock::SaveReviewQueueItem(queueDir, updated))
+                                    {
+                                        page->_dockLastReviewDeliverDeferKey.clear();
+                                        targetControl.SendInput(hstring{ agent_dock::FormatSourceReviewFeedback(updated) + L"\r" });
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-delivered",
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(updated.requestId) +
+                                            L" target_session=" + resolvedSessionId +
+                                            L" verdict=" + agent_dock::review_detail::Utf8ToWide(updated.verdict));
+                                        sidebar->StatusText().Text(L"助手已完成 Review，评审意见已回传给原会话");
+                                    }
+                                }
+                                else
+                                {
+                                    const std::string reason = !targetControl ? "target_session_not_found" : "target_session_busy";
+                                    const auto deferKey = item.requestId + "|" + reason;
+                                    if (page->_dockLastReviewDeliverDeferKey != deferKey)
+                                    {
+                                        page->_dockLastReviewDeliverDeferKey = deferKey;
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-deliver-deferred",
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(item.requestId) +
+                                            L" reason=" + agent_dock::review_detail::Utf8ToWide(reason));
+                                    }
+                                }
                             }
                         }
+                        catch (...) {}
                     });
-                    if (targetControl) break;
                 }
-                const bool sourceBusy = [&] {
-                    if (const auto it = _dockActivitySubscriptions.find(resolvedSessionId); it != _dockActivitySubscriptions.end() && it->second)
-                        return it->second->lastBusy.load(std::memory_order_relaxed);
-                    return false;
-                }();
-                if (targetControl && !resolvedSessionId.empty() && !sourceBusy)
+                else if (const auto page = weak.get())
                 {
-                    auto updated = item;
-                    updated.status = "delivered";
-                    updated.deliveredAtMs = agent_dock::review_detail::NowMs();
-                    updated.updatedAtMs = updated.deliveredAtMs;
-                    if (agent_dock::SaveReviewQueueItem(queueDir, updated))
-                    {
-                        targetControl.SendInput(hstring{ agent_dock::FormatSourceReviewFeedback(updated) + L"\r" });
-                        sidebar->StatusText().Text(L"助手已完成 Review，评审意见已回传给原会话");
-                    }
+                    page->_dockReviewPollInFlight.store(false, std::memory_order_release);
                 }
-            }
+            }).detach();
         }
-        catch (...) {}
+        catch (...)
+        {
+            _dockReviewPollInFlight.store(false, std::memory_order_release);
+        }
     }
 
     // 右键菜单兜底入口：弹窗选择/确认待评审文档路径并写入 review-queue，复用统一 MCP 投递与回传链路。
@@ -3312,6 +3456,13 @@ namespace winrt::TerminalApp::implementation
             }
         });
 
+        sidebar->UploadLogButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->_DockUploadLogs();
+            }
+        });
+
         sidebar->RemoteSyncClearTokenButton().Click([weak](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
@@ -3336,6 +3487,159 @@ namespace winrt::TerminalApp::implementation
         });
 
         _DockApplyRemoteSyncSettings(sidebar->Settings());
+    }
+
+    // 在后台线程将当前程序目录下的 logs/agent-dock.log 上传至已配置的 agent-dock-server。
+    void TerminalPage::_DockUploadLogs()
+    {
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        bool expected = false;
+        if (!_dockLogUploadInFlight.compare_exchange_strong(expected, true))
+        {
+            return;
+        }
+        auto releaseGuard = wil::scope_exit([&] {
+            _dockLogUploadInFlight.store(false, std::memory_order_release);
+            sidebar->UploadLogButton().IsEnabled(true);
+        });
+
+        std::wstring serverUrl{ sidebar->RemoteSyncUrlBox().Text() };
+        if (serverUrl.empty())
+        {
+            serverUrl = sidebar->Settings().remoteSync.serverUrl;
+        }
+        const auto endpoint = agent_dock::BuildLogUploadEndpoint(serverUrl);
+        if (endpoint.empty())
+        {
+            sidebar->RemoteSyncStatusText().Text(L"状态：请先填写并保存有效的远程同步服务端地址");
+            return;
+        }
+
+        std::wstring token{ sidebar->RemoteSyncTokenBox().Password() };
+        if (token.empty())
+        {
+            if (const auto savedToken = agent_dock::remote_sync::ReadToken(); savedToken && !savedToken->empty())
+            {
+                token = til::u8u16(*savedToken);
+            }
+        }
+        if (token.empty())
+        {
+            sidebar->RemoteSyncStatusText().Text(L"状态：请先配置远程同步接入密钥");
+            return;
+        }
+
+        std::wstring deviceName{ sidebar->RemoteSyncDeviceNameBox().Text() };
+        if (deviceName.empty())
+        {
+            deviceName = sidebar->Settings().remoteSync.deviceName;
+        }
+        if (deviceName.empty())
+        {
+            wchar_t hostBuf[256]{};
+            DWORD len = ARRAYSIZE(hostBuf);
+            if (GetComputerNameW(hostBuf, &len) && len > 0)
+            {
+                deviceName.assign(hostBuf, len);
+            }
+            else
+            {
+                deviceName = L"unknown-device";
+            }
+        }
+        const auto version = agent_dock::NormalizeUploadVersion(ReadCurrentDockVersion());
+        SYSTEMTIME localTime{};
+        GetLocalTime(&localTime);
+        wchar_t dateBuf[16]{};
+        swprintf_s(dateBuf, L"%04u-%02u-%02u", localTime.wYear, localTime.wMonth, localTime.wDay);
+        const std::wstring logDate{ dateBuf };
+
+        std::filesystem::path logPath;
+        try
+        {
+            logPath = std::filesystem::path{ wil::GetModuleFileNameW<std::wstring>(nullptr) }.parent_path() / L"logs" / L"agent-dock.log";
+        }
+        catch (...)
+        {
+            sidebar->RemoteSyncStatusText().Text(L"状态：无法定位当前日志文件路径");
+            return;
+        }
+
+        releaseGuard.release();
+        sidebar->UploadLogButton().IsEnabled(false);
+        sidebar->RemoteSyncStatusText().Text(L"状态：正在上传日志…");
+
+        const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+        std::thread([weak = get_weak(), queue, endpoint, token, deviceName, version, logDate, logPath]() mutable {
+            std::wstring statusMessage;
+            try
+            {
+                const auto read = agent_dock::ReadLogTailForUpload(logPath);
+                if (!read.ok)
+                {
+                    statusMessage = L"状态：" + read.error;
+                }
+                else
+                {
+                    const auto deviceEncoded = til::u8u16(agent_dock::PercentEncodeUtf8(til::u16u8(deviceName)));
+                    const auto resp = agent_dock::UploadLogViaWinHttp(endpoint, token, deviceEncoded, version, logDate, read.data);
+                    if (!resp.ok)
+                    {
+                        statusMessage = L"状态：" + resp.error;
+                    }
+                    else
+                    {
+                        std::wstring savedPath;
+                        try
+                        {
+                            Json::Value parsed;
+                            Json::CharReaderBuilder builder;
+                            std::unique_ptr<Json::CharReader> reader{ builder.newCharReader() };
+                            std::string errs;
+                            if (reader->parse(resp.body.data(), resp.body.data() + resp.body.size(), &parsed, &errs) &&
+                                parsed.isObject() && parsed["savedPath"].isString())
+                            {
+                                savedPath = til::u8u16(parsed["savedPath"].asString());
+                            }
+                        }
+                        catch (...) {}
+                        const double mb = static_cast<double>(read.data.size()) / (1024.0 * 1024.0);
+                        wchar_t sizeBuf[32]{};
+                        swprintf_s(sizeBuf, L"%.2f MB", mb);
+                        statusMessage = L"状态：日志已上传（" + std::wstring{ sizeBuf } +
+                            (read.truncated ? L"，已截取最新 20 MB" : L"") + L"）";
+                        if (!savedPath.empty())
+                        {
+                            statusMessage += L"：" + savedPath;
+                        }
+                    }
+                }
+            }
+            catch (...)
+            {
+                statusMessage = L"状态：上传日志时发生异常";
+            }
+
+            if (const auto dispatcher = queue.get())
+            {
+                dispatcher.TryEnqueue([weak, statusMessage = std::move(statusMessage)] {
+                    const auto page = weak.get();
+                    if (!page) return;
+                    page->_dockLogUploadInFlight.store(false, std::memory_order_release);
+                    try
+                    {
+                        const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                        nav->UploadLogButton().IsEnabled(true);
+                        nav->RemoteSyncStatusText().Text(hstring{ statusMessage });
+                    }
+                    catch (...) {}
+                });
+            }
+            else if (const auto page = weak.get())
+            {
+                page->_dockLogUploadInFlight.store(false, std::memory_order_release);
+            }
+        }).detach();
     }
 
     // 显示已保存的连接名称。Args: ephemeral 为 true 时创建的 SSH 标签标记为临时，不参与窗口持久化。Returns: 选中后打开终端。
@@ -3817,59 +4121,77 @@ namespace winrt::TerminalApp::implementation
         const auto& id = workspace.id;
         const auto prefix = L"project/" + id;
         Node node;
-        auto header = agent_dock::CreateDockFolderHeader(hstring{ workspace.name }, agent_dock::DockHeaderIcon::Folder, workspace.pinned);
-        if (id == _dockActiveWorkspace)
-            header.Children().GetAt(1).as<TextBlock>().FontWeight(Windows::UI::Text::FontWeights::SemiBold());
-        Automation::AutomationProperties::SetName(header, hstring{ workspace.name + (workspace.pinned ? L"，已置顶" : L"") });
-        ToolTipService::SetToolTip(header, box_value(hstring{ workspace.path }));
-        header.ContextFlyout(_DockMetadataMenu(id, {}));
-        header.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
-        header.PointerPressed([weak = get_weak(), id, pinned = workspace.pinned](auto&& sender, const Input::PointerRoutedEventArgs& args) {
-            const auto self = weak.get();
-            if (!self || self->_dockProjectDrag || args.Pointer().PointerDeviceType() != Windows::Devices::Input::PointerDeviceType::Mouse) return;
-            const auto row = sender.template as<Grid>();
-            auto source = args.OriginalSource().try_as<DependencyObject>();
-            while (source && source != row)
-            {
-                if (source.try_as<Controls::Primitives::ButtonBase>()) return;
-                source = Media::VisualTreeHelper::GetParent(source);
-            }
-            const auto tree = get_self<implementation::DockSidebar>(self->DockNavigation())->AgentTree();
-            const auto point = args.GetCurrentPoint(tree);
-            if (!point.Properties().IsLeftButtonPressed() || !tree.CapturePointer(args.Pointer())) return;
-            self->_dockProjectDrag = ProjectDrag{ args.Pointer(), point.Position(), id, pinned };
-            args.Handled(true);
-        });
-        ColumnDefinition action;
-        action.Width(GridLengthHelper::FromPixels(28));
-        header.ColumnDefinitions().Append(action);
-        Button create;
-        create.Style(sidebar->AddAgentButton().Style());
-        create.Content(box_value(L"新建会话"));
-        ToolTipService::SetToolTip(create, box_value(L"新建会话"));
-        Automation::AutomationProperties::SetName(create, hstring{ workspace.name + L"，新建会话" });
-        Automation::AutomationProperties::SetAutomationId(create, L"DockProjectNewSession");
-        Grid::SetColumn(create, 2);
-        create.Opacity(0);
-        create.IsHitTestVisible(false);
-        header.PointerEntered([create](auto&&, auto&&) { create.Opacity(1); create.IsHitTestVisible(true); });
-        header.PointerExited([create](auto&&, auto&&) {
-            if (create.FocusState() == FocusState::Unfocused) create.Opacity(0);
+        const agent_dock::ProjectRowSignature projectSig{ id, workspace.name, workspace.path, workspace.pinned, id == _dockActiveWorkspace };
+        _dockVisitedRowKeys.insert(prefix);
+        Grid header{ nullptr };
+        if (const auto cached = _dockProjectRowCache.find(prefix); cached != _dockProjectRowCache.end() && cached->second.first == projectSig)
+        {
+            header = cached->second.second;
+        }
+        else
+        {
+            header = agent_dock::CreateDockFolderHeader(hstring{ workspace.name }, agent_dock::DockHeaderIcon::Folder, workspace.pinned);
+            if (id == _dockActiveWorkspace)
+                header.Children().GetAt(1).as<TextBlock>().FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            Automation::AutomationProperties::SetName(header, hstring{ workspace.name + (workspace.pinned ? L"，已置顶" : L"") });
+            ToolTipService::SetToolTip(header, box_value(hstring{ workspace.path }));
+            // 懒加载项目右键菜单，避免每次 _RefreshDock() 急切构造全部子菜单与 SVG 图标。
+            header.ContextRequested([weak = get_weak(), id](auto&& sender, auto&& args) {
+                if (const auto page = weak.get())
+                {
+                    page->_DockMetadataMenu(id, {}).ShowAt(sender.template as<FrameworkElement>());
+                    args.Handled(true);
+                }
+            });
+            header.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
+            header.PointerPressed([weak = get_weak(), id, pinned = workspace.pinned](auto&& sender, const Input::PointerRoutedEventArgs& args) {
+                const auto self = weak.get();
+                if (!self || self->_dockProjectDrag || args.Pointer().PointerDeviceType() != Windows::Devices::Input::PointerDeviceType::Mouse) return;
+                const auto row = sender.template as<Grid>();
+                auto source = args.OriginalSource().try_as<DependencyObject>();
+                while (source && source != row)
+                {
+                    if (source.try_as<Controls::Primitives::ButtonBase>()) return;
+                    source = Media::VisualTreeHelper::GetParent(source);
+                }
+                const auto tree = get_self<implementation::DockSidebar>(self->DockNavigation())->AgentTree();
+                const auto point = args.GetCurrentPoint(tree);
+                if (!point.Properties().IsLeftButtonPressed() || !tree.CapturePointer(args.Pointer())) return;
+                self->_dockProjectDrag = ProjectDrag{ args.Pointer(), point.Position(), id, pinned };
+                args.Handled(true);
+            });
+            ColumnDefinition action;
+            action.Width(GridLengthHelper::FromPixels(28));
+            header.ColumnDefinitions().Append(action);
+            Button create;
+            create.Style(sidebar->AddAgentButton().Style());
+            create.Content(box_value(L"新建会话"));
+            ToolTipService::SetToolTip(create, box_value(L"新建会话"));
+            Automation::AutomationProperties::SetName(create, hstring{ workspace.name + L"，新建会话" });
+            Automation::AutomationProperties::SetAutomationId(create, L"DockProjectNewSession");
+            Grid::SetColumn(create, 2);
+            create.Opacity(0);
             create.IsHitTestVisible(false);
-        });
-        create.GotFocus([](auto&& sender, auto&&) { sender.template as<Button>().Opacity(1); });
-        create.LostFocus([](auto&& sender, auto&&) {
-            const auto button = sender.template as<Button>();
-            if (!button.IsHitTestVisible()) button.Opacity(0);
-        });
-        create.Click([weak = get_weak(), id](auto&& sender, auto&&) {
-            if (const auto page = weak.get())
-            {
-                page->_dockMenuWorkspace = id;
-                get_self<implementation::DockSidebar>(page->DockNavigation())->AddSessionMenu().ShowAt(sender.template as<Button>());
-            }
-        });
-        header.Children().Append(create);
+            header.PointerEntered([create](auto&&, auto&&) { create.Opacity(1); create.IsHitTestVisible(true); });
+            header.PointerExited([create](auto&&, auto&&) {
+                if (create.FocusState() == FocusState::Unfocused) create.Opacity(0);
+                create.IsHitTestVisible(false);
+            });
+            create.GotFocus([](auto&& sender, auto&&) { sender.template as<Button>().Opacity(1); });
+            create.LostFocus([](auto&& sender, auto&&) {
+                const auto button = sender.template as<Button>();
+                if (!button.IsHitTestVisible()) button.Opacity(0);
+            });
+            create.Click([weak = get_weak(), id](auto&& sender, auto&&) {
+                if (const auto page = weak.get())
+                {
+                    page->_dockMenuWorkspace = id;
+                    get_self<implementation::DockSidebar>(page->DockNavigation())->AddSessionMenu().ShowAt(sender.template as<Button>());
+                }
+            });
+            header.Children().Append(create);
+            _dockProjectRowCache[prefix] = { projectSig, header };
+        }
         node.Content(header);
         node.HasUnrealizedChildren(!visible);
         node.IsExpanded(visible);
@@ -3888,50 +4210,107 @@ namespace winrt::TerminalApp::implementation
             const auto& session = *row.session;
             if (!all && node.Children().Size() >= limit && !session.pinOrder && !row.Active() && session.key.appSessionId != current) continue;
             Node child;
-            const auto label = _DockTabLabel(hstring{ session.name }, nullptr, L"", false).as<UserControl>();
-            const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(row.kind);
-            if (session.pinOrder) agent_dock::AppendDockPin(icon, false);
+            const auto sessionRowKey = prefix + L"/" + session.key.agentId + L"/" + session.key.appSessionId;
+            _dockVisitedRowKeys.insert(sessionRowKey);
             const bool busy = _DockIsSessionBusy(session);
-            agent_dock::SetDockSessionHeader(label, session, _dockSidebarPresenter.IconHost, [weak = get_weak(), key = session.key] {
-                if (const auto page = weak.get())
-                    page->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
-            }, icon, busy);
-            if (const auto grid = label.Content().try_as<Grid>())
-                if (const auto left = grid.Children().Size() ? grid.Children().GetAt(0).try_as<StackPanel>() : nullptr; left && left.Children().Size())
-                    if (const auto slot = left.Children().GetAt(0).try_as<Grid>(); slot && slot.Children().Size())
-                        _dockSessionLoadingBadges[session.key.appSessionId] = make_weak(slot.Children().GetAt(0).as<FrameworkElement>());
-            const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
-                                     (session.pinOrder ? L"，已置顶" : L"") + (busy ? L"（工作中）" : L"");
-            Automation::AutomationProperties::SetName(label, hstring{ description });
-            ToolTipService::SetToolTip(label, box_value(hstring{ description + L"\n" + workspace.path }));
-            label.ContextRequested([weak = get_weak(), key = session.key](auto&& sender, auto&& args) {
-                if (const auto page = weak.get())
+            const bool showClose = session.status.phase == agent_dock::InstancePhase::Running ||
+                                   session.status.phase == agent_dock::InstancePhase::Opening ||
+                                   session.status.phase == agent_dock::InstancePhase::Closing;
+            const bool closeEnabled = session.status.phase != agent_dock::InstancePhase::Closing;
+            const agent_dock::SessionRowSignature sessionSig{
+                session.key.appSessionId,
+                session.key.agentId,
+                session.name,
+                workspace.path,
+                static_cast<int32_t>(row.kind),
+                session.pinOrder != 0,
+                showClose,
+                closeEnabled
+            };
+
+            UserControl label{ nullptr };
+            if (auto cached = _dockSessionRowCache.find(sessionRowKey);
+                cached != _dockSessionRowCache.end() && cached->second.signature == sessionSig && cached->second.control)
+            {
+                label = cached->second.control;
+                if (cached->second.badge.get())
                 {
-                    page->_DockMetadataMenu(key.workspaceId, key.appSessionId).ShowAt(sender.template as<FrameworkElement>());
-                    args.Handled(true);
+                    _dockSessionLoadingBadges[session.key.appSessionId] = cached->second.badge;
                 }
-            });
+                if (cached->second.lastBusy != busy)
+                {
+                    cached->second.lastBusy = busy;
+                    _DockApplySessionBusyBadge(session.key.appSessionId, busy);
+                    const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
+                                             (session.pinOrder ? L"，已置顶" : L"") + (busy ? L"（工作中）" : L"");
+                    Automation::AutomationProperties::SetName(label, hstring{ description });
+                    ToolTipService::SetToolTip(label, box_value(hstring{ description + L"\n" + workspace.path }));
+                }
+            }
+            else
+            {
+                label = _DockTabLabel(hstring{ session.name }, nullptr, L"", false).as<UserControl>();
+                const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(row.kind);
+                if (session.pinOrder) agent_dock::AppendDockPin(icon, false);
+                agent_dock::SetDockSessionHeader(label, session, _dockSidebarPresenter.IconHost, [weak = get_weak(), key = session.key] {
+                    if (const auto page = weak.get())
+                        page->_DockSubmit({ agent_dock::SessionAction::Close, { {}, key, 0 } });
+                }, icon, busy);
+                winrt::weak_ref<FrameworkElement> badgeWeak;
+                if (const auto grid = label.Content().try_as<Grid>())
+                    if (const auto left = grid.Children().Size() ? grid.Children().GetAt(0).try_as<StackPanel>() : nullptr; left && left.Children().Size())
+                        if (const auto slot = left.Children().GetAt(0).try_as<Grid>(); slot && slot.Children().Size())
+                        {
+                            badgeWeak = make_weak(slot.Children().GetAt(0).as<FrameworkElement>());
+                            _dockSessionLoadingBadges[session.key.appSessionId] = badgeWeak;
+                        }
+                const auto description = std::wstring{ agent_dock::DockAgentName(row.kind) } + L" · " + session.name +
+                                         (session.pinOrder ? L"，已置顶" : L"") + (busy ? L"（工作中）" : L"");
+                Automation::AutomationProperties::SetName(label, hstring{ description });
+                ToolTipService::SetToolTip(label, box_value(hstring{ description + L"\n" + workspace.path }));
+                label.ContextRequested([weak = get_weak(), key = session.key](auto&& sender, auto&& args) {
+                    if (const auto page = weak.get())
+                    {
+                        page->_DockMetadataMenu(key.workspaceId, key.appSessionId).ShowAt(sender.template as<FrameworkElement>());
+                        args.Handled(true);
+                    }
+                });
+                _dockSessionRowCache[sessionRowKey] = DockCachedSessionRow{ sessionSig, label, badgeWeak, busy };
+            }
             child.Content(label);
             node.Children().Append(child);
             _dockSessionNodes.emplace_back(child, session.key.appSessionId);
             _dockRecentSessionNodes.emplace_back(child, session.key);
-            _dockSidebarPresenter.Stage(prefix + L"/" + session.key.agentId + L"/" + session.key.appSessionId, child);
+            _dockSidebarPresenter.Stage(sessionRowKey, child);
         }
         if (list.hidden)
         {
             Node more;
-            const auto button = agent_dock::CreateDockExpandSessionsButton(all, list.hidden);
-            button.Click([weak = get_weak(), id, all](auto&&, auto&&) {
-                if (const auto page = weak.get())
-                {
-                    if (all) page->_dockExpandedSessionLists.erase(id);
-                    else page->_dockExpandedSessionLists.insert(id);
-                    page->_QueueDockRefresh();
-                }
-            });
+            const auto expandKey = prefix + L"/expand";
+            _dockVisitedRowKeys.insert(expandKey);
+            const agent_dock::ExpandButtonSignature expandSig{ id, all, list.hidden };
+            Button button{ nullptr };
+            if (const auto cached = _dockExpandRowCache.find(expandKey);
+                cached != _dockExpandRowCache.end() && cached->second.first == expandSig && cached->second.second)
+            {
+                button = cached->second.second;
+            }
+            else
+            {
+                button = agent_dock::CreateDockExpandSessionsButton(all, list.hidden);
+                button.Click([weak = get_weak(), id, all](auto&&, auto&&) {
+                    if (const auto page = weak.get())
+                    {
+                        if (all) page->_dockExpandedSessionLists.erase(id);
+                        else page->_dockExpandedSessionLists.insert(id);
+                        page->_QueueDockRefresh();
+                    }
+                });
+                _dockExpandRowCache[expandKey] = { expandSig, button };
+            }
             more.Content(button);
             node.Children().Append(more);
-            _dockSidebarPresenter.Stage(prefix + L"/expand", more);
+            _dockSidebarPresenter.Stage(expandKey, more);
         }
         if (list.rows.empty())
         {
@@ -3973,6 +4352,7 @@ namespace winrt::TerminalApp::implementation
         }
         _dockSidebarPresenter.Begin();
         _dockSessionLoadingBadges.clear();
+        _dockVisitedRowKeys.clear();
         std::vector<agent_dock::DockSidebarPresenter::Node> roots;
         _dockActiveWorkspace = _dockWorkbenchSnapshot.selectedWorkspaceId;
         _DockClearTitleSubscriptions();
@@ -4033,6 +4413,9 @@ namespace winrt::TerminalApp::implementation
         _dockSidebarPresenter.Stage(L"window/terminal", others);
         _dockSidebarPresenter.Stage(L"window/ssh", ssh);
         _dockSidebarPresenter.Render(sidebar->AgentTree(), roots);
+        std::erase_if(_dockProjectRowCache, [&](const auto& entry) { return !_dockVisitedRowKeys.contains(entry.first); });
+        std::erase_if(_dockSessionRowCache, [&](const auto& entry) { return !_dockVisitedRowKeys.contains(entry.first); });
+        std::erase_if(_dockExpandRowCache, [&](const auto& entry) { return !_dockVisitedRowKeys.contains(entry.first); });
         for (auto& entry : _dockAgentNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);
         for (auto& entry : _dockSessionNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);
         for (auto& entry : _dockRecentSessionNodes) entry.first = _dockSidebarPresenter.Resolve(entry.first);

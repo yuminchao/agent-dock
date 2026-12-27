@@ -82,6 +82,79 @@ namespace agent_dock
         }
     }
 
+    // 查找单个 TreeViewItem 内部的 DockTreeRowContent 宿主控件。
+    // Args: item 为已实现的树项容器。Returns: 内容宿主或空。Raises: WinRT 错误。
+    inline winrt::Windows::UI::Xaml::Controls::ContentControl FindDockTreeRowHost(const winrt::Windows::UI::Xaml::DependencyObject& element)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        if (!element) return nullptr;
+        if (const auto host = element.try_as<Controls::ContentControl>(); host &&
+            winrt::unbox_value_or<winrt::hstring>(host.Tag(), L"") == L"DockTreeRowContent")
+            return host;
+        for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(element); ++i)
+            if (const auto host = FindDockTreeRowHost(Media::VisualTreeHelper::GetChild(element, i))) return host;
+        return nullptr;
+    }
+
+    // 同步单个已实现 TreeViewItem 容器的内容宿主、选中态、紧凑缩进与展开箭头宽度，避免全树遍历。
+    // Args: tree 为侧栏树；item 为目标容器；node 为对应节点。Returns: 无。Raises: WinRT 错误。
+    inline void SyncDockTreeItemContainer(const winrt::Microsoft::UI::Xaml::Controls::TreeView& tree,
+                                          const winrt::Microsoft::UI::Xaml::Controls::TreeViewItem& item,
+                                          const winrt::Microsoft::UI::Xaml::Controls::TreeViewNode& node)
+    {
+        using namespace winrt::Windows::UI::Xaml;
+        if (!tree || !item) return;
+        const auto value = node ? node.Content() : nullptr;
+        if (const auto host = FindDockTreeRowHost(item); host && host.Content() != value)
+        {
+            if (const auto fe = value.try_as<FrameworkElement>())
+            {
+                if (const auto oldParent = fe.Parent().try_as<Controls::ContentControl>(); oldParent && oldParent != host)
+                {
+                    oldParent.Content(nullptr);
+                }
+            }
+            host.Content(value);
+        }
+        const auto content = value.try_as<DependencyObject>();
+        PaintDockSessionRow(item, content && Automation::AutomationProperties::GetItemStatus(content) == L"已选中");
+        if (Media::VisualTreeHelper::GetChildrenCount(item))
+        {
+            const auto root = Media::VisualTreeHelper::GetChild(item, 0).try_as<FrameworkElement>();
+            if (const auto grid = root ? root.FindName(L"MultiSelectGrid").try_as<Controls::Grid>() : nullptr)
+            {
+                if (!node) return;
+                const bool folderHeader = IsDockFolderHeader(node.Content());
+                const bool leadingLoading = !folderHeader && HasDockLeadingLoadingSlot(node.Content());
+                const bool expandable = node.HasChildren() || node.HasUnrealizedChildren();
+                const int32_t kind = (folderHeader ? 1 : node.Depth() > 0 ? 2 : 3) + (expandable ? 4 : 0) + (leadingLoading ? 8 : 0);
+                if (grid.Tag() && winrt::unbox_value<int32_t>(grid.Tag()) == kind) return;
+                Data::Binding binding;
+                binding.ConverterParameter(winrt::box_value(!folderHeader && node.Depth() > 0));
+                binding.Source(item.TreeViewItemTemplateSettings());
+                binding.Path(PropertyPath{ L"Indentation" });
+                binding.Converter(winrt::make<DockIndentConverter>());
+                grid.SetBinding(Controls::Grid::PaddingProperty(), binding);
+                grid.Tag(winrt::box_value(kind));
+                if (const auto chevron = root.FindName(L"ExpandCollapseChevron").try_as<Controls::Grid>())
+                {
+                    chevron.Padding({ 2, 0, 2, 0 });
+                    if (folderHeader || leadingLoading)
+                    {
+                        chevron.Width(0);
+                        chevron.Padding({ 0, 0, 0, 0 });
+                        chevron.Opacity(0);
+                    }
+                    else
+                    {
+                        chevron.ClearValue(FrameworkElement::WidthProperty());
+                        chevron.Opacity(expandable ? 1 : 0);
+                    }
+                }
+            }
+        }
+    }
+
     // 从树控件的当前容器映射填充行内容，避免回收时沿用前一行的数据上下文。
     // Args: tree: 使用 RootNodes 的侧栏树。Returns: 无。Raises: XAML 模板解析或 WinRT 错误。
     inline void InitializeDockTreeContent(const winrt::Microsoft::UI::Xaml::Controls::TreeView& tree)
@@ -95,10 +168,16 @@ namespace agent_dock
         tree.ItemTemplate(winrt::Windows::UI::Xaml::Markup::XamlReader::Load(
             LR"(<DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"><ContentControl Tag="DockTreeRowContent" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" IsTabStop="False" /></DataTemplate>)")
             .as<winrt::Windows::UI::Xaml::DataTemplate>());
-        const auto scrollBound = std::make_shared<bool>(false);
-        const auto bindScrollPadding = [scrollBound](const winrt::Microsoft::UI::Xaml::Controls::TreeView& live) {
-            if (*scrollBound) return;
+        const auto wired = std::make_shared<bool>(false);
+        const auto wireInternalList = [wired](const winrt::Microsoft::UI::Xaml::Controls::TreeView& live) {
+            if (*wired || !live) return;
             using namespace winrt::Windows::UI::Xaml;
+            std::function<Controls::ListViewBase(const DependencyObject&)> findList = [&](const DependencyObject& el) -> Controls::ListViewBase {
+                if (const auto lv = el.try_as<Controls::ListViewBase>()) return lv;
+                for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(el); ++i)
+                    if (const auto found = findList(Media::VisualTreeHelper::GetChild(el, i))) return found;
+                return nullptr;
+            };
             std::function<Controls::ScrollViewer(const DependencyObject&)> findScroll = [&](const DependencyObject& el) -> Controls::ScrollViewer {
                 if (const auto sv = el.try_as<Controls::ScrollViewer>()) return sv;
                 for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(el); ++i)
@@ -111,11 +190,14 @@ namespace agent_dock
                     if (const auto found = findPresenter(Media::VisualTreeHelper::GetChild(el, i))) return found;
                 return nullptr;
             };
-            const auto sv = findScroll(live);
+            const auto list = findList(live);
+            const auto sv = list ? findScroll(list) : findScroll(live);
             const auto presenter = sv ? findPresenter(sv) : nullptr;
-            if (!sv || !presenter) return;
-            *scrollBound = true;
-            const auto apply = [weakSv = winrt::make_weak(sv), weakPresenter = winrt::make_weak(presenter)] {
+            if (!list || !sv || !presenter) return;
+            *wired = true;
+
+            // 1. 绑定纵向滚动条动态右侧避让（14 DIP）。
+            const auto applyScrollPadding = [weakSv = winrt::make_weak(sv), weakPresenter = winrt::make_weak(presenter)] {
                 const auto curSv = weakSv.get();
                 const auto curPresenter = weakPresenter.get();
                 if (!curSv || !curPresenter) return;
@@ -128,64 +210,43 @@ namespace agent_dock
                     curPresenter.Padding(pad);
                 }
             };
-            apply();
+            applyScrollPadding();
             sv.RegisterPropertyChangedCallback(
                 Controls::ScrollViewer::ComputedVerticalScrollBarVisibilityProperty(),
-                [apply](const DependencyObject&, const DependencyProperty&) { apply(); });
-        };
-            // 行移动时先从旧容器卸下内容，再挂到当前容器，避免同一 XAML 对象同时有两个父项。
-            tree.LayoutUpdated([weak=winrt::make_weak(tree), bindScrollPadding](auto&&,auto&&) {
-                if(const auto live=weak.get())
+                [applyScrollPadding](const DependencyObject&, const DependencyProperty&) { applyScrollPadding(); });
+
+            // 2. 用 ContainerContentChanging 精确替代全局 LayoutUpdated 全树遍历。
+            list.ContainerContentChanging([weakTree = winrt::make_weak(live)](const Controls::ListViewBase&, const Controls::ContainerContentChangingEventArgs& args) {
+                const auto curTree = weakTree.get();
+                const auto item = args.ItemContainer().try_as<winrt::Microsoft::UI::Xaml::Controls::TreeViewItem>();
+                if (!curTree || !item) return;
+                if (args.InRecycleQueue())
                 {
-                    bindScrollPadding(live);
-                    using namespace winrt::Windows::UI::Xaml;
-                    using winrt::Windows::Foundation::IInspectable;
-                    std::vector<std::pair<Controls::ContentControl, IInspectable>> changedRows;
-                    const auto findRow = [](auto&& self, const DependencyObject& element) -> Controls::ContentControl {
-                        if (const auto host = element.try_as<Controls::ContentControl>(); host &&
-                            winrt::unbox_value_or<winrt::hstring>(host.Tag(), L"") == L"DockTreeRowContent")
-                            return host;
-                        for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(element); ++i)
-                            if (const auto host = self(self, Media::VisualTreeHelper::GetChild(element, i))) return host;
-                        return nullptr;
-                    };
-                    std::function<void(DependencyObject)> visit=[&](DependencyObject element) {
-                        if(const auto item=element.try_as<winrt::Microsoft::UI::Xaml::Controls::TreeViewItem>())
-                        {
-                            const auto node = live.NodeFromContainer(item);
-                            const auto value = node ? node.Content() : nullptr;
-                            if (const auto host = findRow(findRow, item); host && host.Content() != value)
-                                changedRows.emplace_back(host, value);
-                            const auto content = value.try_as<DependencyObject>();
-                            PaintDockSessionRow(item, content && Automation::AutomationProperties::GetItemStatus(content) == L"已选中");
-                            if(Media::VisualTreeHelper::GetChildrenCount(item))
-                            {
-                                const auto root=Media::VisualTreeHelper::GetChild(item,0).try_as<FrameworkElement>();
-                                if(const auto grid=root?root.FindName(L"MultiSelectGrid").try_as<Controls::Grid>():nullptr)
-                                {
-                                    if(!node)return;
-                                    const bool folderHeader=IsDockFolderHeader(node.Content());
-                                    const bool leadingLoading=!folderHeader && HasDockLeadingLoadingSlot(node.Content());
-                                    const bool expandable=node.HasChildren() || node.HasUnrealizedChildren();
-                                    const int32_t kind=(folderHeader?1:node.Depth()>0?2:3)+(expandable?4:0)+(leadingLoading?8:0);
-                                    if(grid.Tag() && winrt::unbox_value<int32_t>(grid.Tag())==kind)return;
-                                    Data::Binding binding;binding.ConverterParameter(winrt::box_value(!folderHeader && node.Depth()>0));binding.Source(item.TreeViewItemTemplateSettings());binding.Path(PropertyPath{L"Indentation"});binding.Converter(winrt::make<DockIndentConverter>());
-                                    grid.SetBinding(Controls::Grid::PaddingProperty(),binding);grid.Tag(winrt::box_value(kind));
-                                    if(const auto chevron=root.FindName(L"ExpandCollapseChevron").try_as<Controls::Grid>())
-                                    {
-                                        chevron.Padding({2,0,2,0});
-                                        if(folderHeader || leadingLoading){chevron.Width(0);chevron.Padding({0,0,0,0});chevron.Opacity(0);}
-                                        else {chevron.ClearValue(FrameworkElement::WidthProperty());chevron.Opacity(expandable?1:0);}
-                                    }
-                                }
-                            }
-                        }
-                        for(int i=0;i<Media::VisualTreeHelper::GetChildrenCount(element);++i)visit(Media::VisualTreeHelper::GetChild(element,i));
-                    };visit(live);
-                    for (const auto& [host, value] : changedRows) host.Content(nullptr);
-                    for (const auto& [host, value] : changedRows) host.Content(value);
+                    if (const auto host = FindDockTreeRowHost(item)) host.Content(nullptr);
+                    return;
                 }
+                const auto node = curTree.NodeFromContainer(item);
+                SyncDockTreeItemContainer(curTree, item, node);
             });
+
+            // 3. 对绑定前已实现的可见容器补同步一次。
+            std::function<void(const DependencyObject&)> syncInitial = [&](const DependencyObject& el) {
+                if (const auto item = el.try_as<winrt::Microsoft::UI::Xaml::Controls::TreeViewItem>())
+                {
+                    SyncDockTreeItemContainer(live, item, live.NodeFromContainer(item));
+                    return;
+                }
+                for (int i = 0; i < Media::VisualTreeHelper::GetChildrenCount(el); ++i)
+                    syncInitial(Media::VisualTreeHelper::GetChild(el, i));
+            };
+            syncInitial(list);
+        };
+        tree.Loaded([weak = winrt::make_weak(tree), wireInternalList](auto&&, auto&&) {
+            if (const auto live = weak.get()) wireInternalList(live);
+        });
+        tree.SizeChanged([weak = winrt::make_weak(tree), wireInternalList](auto&&, auto&&) {
+            if (const auto live = weak.get()) wireInternalList(live);
+        });
         tree.ItemContainerStyle(winrt::Windows::UI::Xaml::Markup::XamlReader::Load(
             LR"(<Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:mux="using:Microsoft.UI.Xaml.Controls" TargetType="mux:TreeViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="MinHeight" Value="28" /><Setter Property="Height" Value="28" /><Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0" /></Style>)")
             .as<winrt::Windows::UI::Xaml::Style>());

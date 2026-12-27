@@ -2,6 +2,8 @@
 #include "DockTreeView.h"
 #include "DockSessionIcon.h"
 #include <map>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace agent_dock
@@ -32,7 +34,8 @@ namespace agent_dock
         Tree _tree{nullptr};
         std::map<std::wstring, Node> _nodes;
         std::map<std::wstring, bool> _expanded;
-        std::vector<std::pair<Node, std::wstring>> _staged;
+        std::unordered_map<void*, std::wstring> _stagedKeyByAbi;
+        std::unordered_set<std::wstring> _stagedKeys;
         // 复用递归节点。Args: candidate: 本轮内容。Returns: 稳定节点。Raises: WinRT 错误。
         Node _Apply(const Node& candidate);
         // 删除含键盘焦点的行前交还树控件焦点。Args: node: 待移除节点。Returns: 无。Raises: WinRT 错误。

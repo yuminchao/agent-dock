@@ -156,7 +156,7 @@ namespace agent_dock
             if(!reader->parse(bytes.data(),bytes.data()+newline,&value,&errors)||!value.isObject())throw std::runtime_error{"SourceMetadataUnavailable"};
             if(validated)validated(value);return value;
         }
-        struct Record { Json::Value value; uint64_t begin{}, end{}; bool valid{}; };
+        struct Record { Json::Value value; uint64_t begin{}, end{}, byteLength{}; bool valid{}; std::string invalidReason; };
         explicit DockNativeTranscript(std::filesystem::path checkpoint) : _checkpoint(std::move(checkpoint)) {}
         // 对接入时明确公开的文件建立 EOF 基线；恢复同样不导入接入前内容。
         // Args: path: 官方 transcript_path；native: 已绑定原生会话。 Returns: 无。 Raises: 身份、链接或 cursor 错误。
@@ -212,13 +212,39 @@ namespace agent_dock
             for (auto end = bytes.find('\n'); end != std::string::npos; end = bytes.find('\n', begin))
             {
                 if(result.size()>=256 || (!result.empty() && end+1>768*1024))break;
-                Record record; record.begin = _offset + begin; record.end = _offset + end + 1;
-                if (!_skipPartial || begin != 0)
+                Record record; record.begin = _offset + begin; record.end = _offset + end + 1; record.byteLength = end - begin;
+                if (_skipPartial && begin == 0)
+                {
+                    record.invalidReason = "skip_partial";
+                }
+                else if (end == begin)
+                {
+                    record.invalidReason = "empty_line";
+                }
+                else if (end - begin > 1024 * 1024)
+                {
+                    record.invalidReason = "oversized_line";
+                }
+                else if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data() + begin, static_cast<int>(end - begin), nullptr, 0) <= 0)
+                {
+                    record.invalidReason = "invalid_utf8";
+                }
+                else
                 {
                     Json::CharReaderBuilder builder; builder["rejectDupKeys"] = true; builder["failIfExtra"] = true; builder["allowComments"] = false;
                     std::unique_ptr<Json::CharReader> reader{builder.newCharReader()}; std::string errors;
-                    const bool utf8=end>begin && end-begin<=1024*1024 && MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,bytes.data()+begin,static_cast<int>(end-begin),nullptr,0)>0;
-                    record.valid = utf8 && reader->parse(bytes.data() + begin, bytes.data() + end, &record.value, &errors) && record.value.isObject();
+                    if (!reader->parse(bytes.data() + begin, bytes.data() + end, &record.value, &errors))
+                    {
+                        record.invalidReason = "invalid_json";
+                    }
+                    else if (!record.value.isObject())
+                    {
+                        record.invalidReason = "non_object_json";
+                    }
+                    else
+                    {
+                        record.valid = true;
+                    }
                 }
                 result.push_back(std::move(record)); begin = end + 1;
             }

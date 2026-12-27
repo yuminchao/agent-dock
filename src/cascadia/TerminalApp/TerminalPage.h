@@ -16,6 +16,7 @@
 #include "DockPageTerminalOwnership.h"
 #include "DockLayoutRestore.h"
 #include "DockSessionActivity.h"
+#include "DockSidebarRowKey.h"
 #include "AppKeyBindings.h"
 #include "AppCommandlineArgs.h"
 #include "RenameWindowRequestedArgs.g.h"
@@ -412,12 +413,30 @@ namespace winrt::TerminalApp::implementation
         void _DockInitializeStatusBar();
         void _DockRefreshGitBranch() noexcept;
         void _DockPollReviewQueue() noexcept;
-        bool _DockSendInputToBotIfIdle(const hstring& text);
+        bool _DockSendInputToBotIfIdle(const hstring& text, std::string* blockReason = nullptr);
+        void _DockUploadLogs();
         safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
         Windows::UI::Xaml::DispatcherTimer _dockGitBranchTimer{ nullptr };
         std::wstring _dockCurrentGitBranch;
+        std::wstring _dockCurrentGitRepoRoot;
         uint64_t _dockGitBranchCopiedUntil{};
+        std::atomic<bool> _dockGitBranchScanInFlight{ false };
+        std::atomic<bool> _dockReviewPollInFlight{ false };
+        std::atomic<bool> _dockLogUploadInFlight{ false };
         std::string _dockReviewWakePendingId;
+        std::string _dockLastReviewDeferKey;
+        std::string _dockLastReviewDeliverDeferKey;
+        struct DockCachedSessionRow
+        {
+            agent_dock::SessionRowSignature signature;
+            Windows::UI::Xaml::Controls::UserControl control{ nullptr };
+            winrt::weak_ref<Windows::UI::Xaml::FrameworkElement> badge;
+            bool lastBusy{};
+        };
+        std::unordered_map<std::wstring, std::pair<agent_dock::ProjectRowSignature, Windows::UI::Xaml::Controls::Grid>> _dockProjectRowCache;
+        std::unordered_map<std::wstring, DockCachedSessionRow> _dockSessionRowCache;
+        std::unordered_map<std::wstring, std::pair<agent_dock::ExpandButtonSignature, Windows::UI::Xaml::Controls::Button>> _dockExpandRowCache;
+        std::unordered_set<std::wstring> _dockVisitedRowKeys;
         // 接入 SSH 设置和会话菜单。Raises: XAML 事件注册失败。
         void _DockInitializeSsh();
         // 接入远程会话同步设置面板、窗口路由与会话输出监听。Raises: XAML 事件注册失败。

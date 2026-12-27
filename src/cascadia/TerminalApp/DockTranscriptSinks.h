@@ -289,9 +289,26 @@ namespace agent_dock
             std::exception_ptr failure;
             try
             {
-                if (_binding.workspaceId == BotWorkspace) _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
+                if (_binding.workspaceId == BotWorkspace)
+                {
+                    _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-sync", "bot-attach-ok",
+                        std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                        L" native_id=" + winrt::to_hstring(_binding.nativeSessionId).c_str());
+                }
                 else _historyCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);
                 _historyReady = true;
+            }
+            catch (const std::exception& e)
+            {
+                failure = std::current_exception();
+                if (_binding.workspaceId == BotWorkspace)
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-attach-failed",
+                        std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                        L" reason=" + winrt::to_hstring(e.what()).c_str());
+                }
+                if (_status) _status("TranscriptUnavailable");
             }
             catch (...) { failure = std::current_exception(); if (_status) _status("TranscriptUnavailable"); }
             try{_memoryCursor.Attach(path,_binding.nativeSessionId,freshVerified,expectedIdentity);_memoryReady=true;}catch(...){failure=std::current_exception();if(_status)_status("MemoryUnavailable");}
@@ -323,10 +340,27 @@ namespace agent_dock
                     if (!_historyReady || !Active()) throw std::runtime_error{"Bot source unavailable"};
                     if (_historyCursor.HasUnread())
                     {
-                        emitBotStatus("BotBusy");
-                        for (const auto& record : _historyCursor.Read(path))
+                        const auto records = _historyCursor.Read(path);
+                        bool emittedBusy = false;
+                        for (const auto& record : records)
                         {
-                            if (!record.valid || !Active()) throw std::runtime_error{"Bot source invalid"};
+                            if (!Active()) throw std::runtime_error{"Bot source inactive"};
+                            if (!record.valid)
+                            {
+                                // 已完整换行的损坏/超限/跳过半行记录安全推进偏移，防止永久卡死 BotStored 与 Review 投递。
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-record-skipped",
+                                    std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                                    L" offset=" + std::to_wstring(record.begin) + L".." + std::to_wstring(record.end) +
+                                    L" bytes=" + std::to_wstring(record.byteLength) +
+                                    L" reason=" + winrt::to_hstring(record.invalidReason.empty() ? "invalid_record" : record.invalidReason).c_str());
+                                _historyCursor.Commit(record, _botTurns.Idle());
+                                continue;
+                            }
+                            if (!emittedBusy)
+                            {
+                                emittedBusy = true;
+                                emitBotStatus("BotBusy");
+                            }
                             auto next = _botTurns;
                             const auto turn = next.Accept(record.value, record.begin, _binding.clientId, _binding.nativeSessionId);
                             uint64_t sequence{};
@@ -335,24 +369,59 @@ namespace agent_dock
                                 const auto receipt = Exchange("bot.record", turn);
                                 const auto& through = receipt.response["result"]["through"];
                                 if (!receipt.ok() || !through.isUInt64() || through.asUInt64() == 0)
-                                    throw std::runtime_error{"Bot history unavailable"};
+                                {
+                                    const std::string rpcCode = receipt.response.isObject() && receipt.response["error"].isObject() && receipt.response["error"]["code"].isString()
+                                        ? receipt.response["error"]["code"].asString()
+                                        : (receipt.ok() ? "invalid_through" : "transport_error");
+                                    throw std::runtime_error{"bot.record failed: " + rpcCode};
+                                }
                                 sequence = through.asUInt64();
                             }
                             _historyCursor.Commit(record, next.Idle());
                             _botBackoff.RecordSuccess();
-                            if (_botTurns.Idle() && !next.Idle()) emitBotStatus("BotStarted");
+                            if (_botTurns.Idle() && !next.Idle())
+                            {
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-sync", "bot-turn-started",
+                                    std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str());
+                                emitBotStatus("BotStarted");
+                            }
                             if (next.Aborted()) emitBotStatus("BotAborted:" + std::to_string(record.end));
-                            if (sequence) emitBotStatus("BotCompleted:" + std::to_string(sequence));
+                            if (sequence)
+                            {
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-sync", "bot-turn-completed",
+                                    std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() + L" sequence=" + std::to_wstring(sequence));
+                                emitBotStatus("BotCompleted:" + std::to_string(sequence));
+                            }
                             _botTurns = std::move(next);
                         }
                     }
                     _botBackoff.RecordSuccess();
                     if (_botTurns.Idle() && !_historyCursor.HasUnread()) emitBotStatus("BotStored");
                 }
+                catch (const std::exception& e)
+                {
+                    const auto delayMs = _botBackoff.RecordFailure(nowMs);
+                    if (_botBackoff.ShouldEmitStatus("BotHistoryUnavailable"))
+                    {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-pump-failed",
+                            std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                            L" reason=" + winrt::to_hstring(e.what()).c_str() +
+                            L" failures=" + std::to_wstring(_botBackoff.ConsecutiveFailures()) +
+                            L" next_retry_ms=" + std::to_wstring(delayMs));
+                        if (_status) _status("BotHistoryUnavailable");
+                    }
+                }
                 catch (...)
                 {
-                    _botBackoff.RecordFailure(nowMs);
-                    emitBotStatus("BotHistoryUnavailable");
+                    const auto delayMs = _botBackoff.RecordFailure(nowMs);
+                    if (_botBackoff.ShouldEmitStatus("BotHistoryUnavailable"))
+                    {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-pump-failed",
+                            std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                            L" reason=unknown failures=" + std::to_wstring(_botBackoff.ConsecutiveFailures()) +
+                            L" next_retry_ms=" + std::to_wstring(delayMs));
+                        if (_status) _status("BotHistoryUnavailable");
+                    }
                 }
                 return memory;
             }

@@ -320,6 +320,7 @@
                             <StackPanel Orientation="Horizontal" Spacing="10">
                                 <Button x:Name="RemoteSyncSaveButton" Content="保存并应用" AutomationProperties.AutomationId="DockRemoteSyncSaveButton" />
                                 <Button x:Name="RemoteSyncReconnectButton" Content="重新连接" AutomationProperties.AutomationId="DockRemoteSyncReconnectButton" />
+                                <Button x:Name="UploadLogButton" Content="上传日志" AutomationProperties.AutomationId="DockRemoteSyncUploadLogButton" />
                                 <Button x:Name="RemoteSyncClearTokenButton" Content="清除密钥" AutomationProperties.AutomationId="DockRemoteSyncClearTokenButton" />
                             </StackPanel>
                         </StackPanel>
