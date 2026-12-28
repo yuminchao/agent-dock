@@ -2176,11 +2176,15 @@ namespace winrt::TerminalApp::implementation
                 }
             });
             _dockGitBranchTimer.Start();
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "git-branch", "init", L"interval_sec=3");
         }
         _DockRefreshGitBranch();
     }
 
     // 刷新侧栏搜索框上方的当前 Git 分支（UI 线程仅采集路径，磁盘 .git/HEAD 读取移至后台线程）。
+    // Args: 无。
+    // Returns: 无。
+    // Raises: 无（noexcept，异常记录至诊断日志）。
     void TerminalPage::_DockRefreshGitBranch() noexcept
     {
         using namespace Windows::UI::Xaml;
@@ -2190,7 +2194,10 @@ namespace winrt::TerminalApp::implementation
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
             const auto branchButton = sidebar->DockGitBranchButton();
             const auto homeVisible = DockHome().Visibility() == Visibility::Visible;
-            std::wstring targetDir;
+            std::wstring primaryDir;
+            std::wstring primarySource;
+            std::wstring fallbackDir;
+            std::wstring fallbackSource;
             bool isSsh = false;
             if (!homeVisible)
             {
@@ -2203,27 +2210,26 @@ namespace winrt::TerminalApp::implementation
                             isSsh = agent_dock::ssh::IsSshCommandline(control.Settings().Commandline());
                             if (!isSsh)
                             {
-                                targetDir = std::wstring{ control.WorkingDirectory() };
-                                if (targetDir.empty())
+                                primaryDir = std::wstring{ control.WorkingDirectory() };
+                                if (!primaryDir.empty()) primarySource = L"cwd";
+                                if (const auto hostIt = _dockHostInstances.find(control.ContentId()); hostIt != _dockHostInstances.end())
                                 {
-                                    if (const auto hostIt = _dockHostInstances.find(control.ContentId()); hostIt != _dockHostInstances.end())
+                                    for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
                                     {
-                                        for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                                        for (const auto& agent : ws.agents)
                                         {
-                                            for (const auto& agent : ws.agents)
+                                            for (const auto& s : agent.sessions)
                                             {
-                                                for (const auto& s : agent.sessions)
+                                                if (s.key.appSessionId == hostIt->second.id)
                                                 {
-                                                    if (s.key.appSessionId == hostIt->second.id)
-                                                    {
-                                                        targetDir = ws.path;
-                                                        break;
-                                                    }
+                                                    fallbackDir = ws.path;
+                                                    fallbackSource = L"session-ws";
+                                                    break;
                                                 }
-                                                if (!targetDir.empty()) break;
                                             }
-                                            if (!targetDir.empty()) break;
+                                            if (!fallbackDir.empty()) break;
                                         }
+                                        if (!fallbackDir.empty()) break;
                                     }
                                 }
                             }
@@ -2231,19 +2237,36 @@ namespace winrt::TerminalApp::implementation
                     }
                 }
             }
-            if (!isSsh && targetDir.empty() && !_dockActiveWorkspace.empty())
+            if (!isSsh && fallbackDir.empty() && !_dockActiveWorkspace.empty())
             {
                 for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
                 {
                     if (ws.id == _dockActiveWorkspace)
                     {
-                        targetDir = ws.path;
+                        fallbackDir = ws.path;
+                        fallbackSource = L"active-ws";
                         break;
                     }
                 }
             }
-            if (isSsh || targetDir.empty())
+            if (primaryDir.empty() && !fallbackDir.empty())
             {
+                primaryDir = std::move(fallbackDir);
+                primarySource = std::move(fallbackSource);
+                fallbackDir.clear();
+                fallbackSource.clear();
+            }
+            if (isSsh || primaryDir.empty())
+            {
+                const auto diag = std::wstring{ L"skip home=" } + (homeVisible ? L"1" : L"0") +
+                                  L" ssh=" + (isSsh ? L"1" : L"0") +
+                                  L" active_ws=" + _dockActiveWorkspace +
+                                  L" ws_count=" + std::to_wstring(_dockWorkbenchSnapshot.workspaces.size());
+                if (_dockGitBranchLastDiag != diag)
+                {
+                    _dockGitBranchLastDiag = diag;
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "git-branch", "skip", diag);
+                }
                 _dockCurrentGitBranch.clear();
                 _dockCurrentGitRepoRoot.clear();
                 if (branchButton.Visibility() != Visibility::Collapsed)
@@ -2252,72 +2275,146 @@ namespace winrt::TerminalApp::implementation
                 }
                 return;
             }
+            auto scanFlag = _dockGitBranchScanInFlight;
             bool expected = false;
-            if (!_dockGitBranchScanInFlight.compare_exchange_strong(expected, true))
+            if (!scanFlag || !scanFlag->compare_exchange_strong(expected, true, std::memory_order_acq_rel))
             {
                 return;
             }
             const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
-            std::thread([weak = get_weak(), queue, dir = std::move(targetDir)]() mutable {
-                std::optional<agent_dock::GitBranchInfo> info;
+            std::thread([weak = get_weak(), queue, scanFlag,
+                         primaryDir = std::move(primaryDir), primarySource = std::move(primarySource),
+                         fallbackDir = std::move(fallbackDir), fallbackSource = std::move(fallbackSource)]() mutable {
+                auto resetInFlight = wil::scope_exit([&] {
+                    scanFlag->store(false, std::memory_order_release);
+                });
                 try
                 {
-                    info = agent_dock::ResolveGitBranch(std::move(dir));
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
                 }
                 catch (...) {}
-                if (const auto dispatcher = queue.get())
+
+                agent_dock::GitBranchProbeResult probe;
+                std::wstring usedSource = primarySource;
+                std::wstring primaryReason;
+                try
                 {
-                    dispatcher.TryEnqueue([weak, info = std::move(info)] {
-                        const auto page = weak.get();
-                        if (!page) return;
-                        page->_dockGitBranchScanInFlight.store(false, std::memory_order_release);
-                        try
+                    probe = agent_dock::ResolveGitBranchWithDiag(primaryDir);
+                    primaryReason = probe.reason;
+                    if (!probe.info && !fallbackDir.empty() && fallbackDir != primaryDir)
+                    {
+                        auto fallbackProbe = agent_dock::ResolveGitBranchWithDiag(fallbackDir);
+                        if (fallbackProbe.info)
                         {
-                            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                            const auto btn = nav->DockGitBranchButton();
-                            const auto txt = nav->DockGitBranchText();
-                            if (info)
-                            {
-                                const bool changed = page->_dockCurrentGitBranch != info->branch ||
-                                                     page->_dockCurrentGitRepoRoot != info->repoRoot ||
-                                                     btn.Visibility() != Visibility::Visible;
-                                page->_dockCurrentGitBranch = info->branch;
-                                page->_dockCurrentGitRepoRoot = info->repoRoot;
-                                if (GetTickCount64() >= page->_dockGitBranchCopiedUntil &&
-                                    (changed || txt.Text() != hstring{ info->branch }))
-                                {
-                                    txt.Text(hstring{ info->branch });
-                                }
-                                if (changed)
-                                {
-                                    const auto tip = info->branch + L"\n" + info->repoRoot + L"\n点击复制分支名";
-                                    Controls::ToolTipService::SetToolTip(btn, box_value(hstring{ tip }));
-                                    Automation::AutomationProperties::SetName(btn, hstring{ L"当前代码分支 " + info->branch });
-                                    btn.Visibility(Visibility::Visible);
-                                }
-                            }
-                            else
-                            {
-                                page->_dockCurrentGitBranch.clear();
-                                page->_dockCurrentGitRepoRoot.clear();
-                                if (btn.Visibility() != Visibility::Collapsed)
-                                {
-                                    btn.Visibility(Visibility::Collapsed);
-                                }
-                            }
+                            probe = std::move(fallbackProbe);
+                            usedSource = fallbackSource;
                         }
-                        catch (...) {}
-                    });
+                        else
+                        {
+                            probe.reason = primaryReason + L"|fallback:" + fallbackProbe.reason;
+                        }
+                    }
                 }
-                else if (const auto page = weak.get())
+                catch (...)
                 {
-                    page->_dockGitBranchScanInFlight.store(false, std::memory_order_release);
+                    probe.reason = L"exception";
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "scan-exception",
+                        L"source=" + primarySource + L" primary=" + primaryDir + L" fallback=" + fallbackDir);
+                }
+
+                try
+                {
+                    if (const auto dispatcher = queue.get())
+                    {
+                        const bool enqueued = dispatcher.TryEnqueue([weak, scanFlag,
+                                                                     probe = std::move(probe),
+                                                                     usedSource = std::move(usedSource),
+                                                                     primaryDir = std::move(primaryDir),
+                                                                     fallbackDir = std::move(fallbackDir)] {
+                            auto uiReset = wil::scope_exit([&] {
+                                scanFlag->store(false, std::memory_order_release);
+                            });
+                            const auto page = weak.get();
+                            if (!page) return;
+                            try
+                            {
+                                const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                                const auto btn = nav->DockGitBranchButton();
+                                const auto txt = nav->DockGitBranchText();
+                                if (probe.info)
+                                {
+                                    const auto& info = *probe.info;
+                                    const auto diag = L"ok source=" + usedSource + L" branch=" + info.branch +
+                                                      L" repo=" + info.repoRoot + L" detached=" + (info.detached ? L"1" : L"0");
+                                    if (page->_dockGitBranchLastDiag != diag)
+                                    {
+                                        page->_dockGitBranchLastDiag = diag;
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "git-branch", "resolved", diag);
+                                    }
+                                    const bool changed = page->_dockCurrentGitBranch != info.branch ||
+                                                         page->_dockCurrentGitRepoRoot != info.repoRoot ||
+                                                         btn.Visibility() != Visibility::Visible;
+                                    page->_dockCurrentGitBranch = info.branch;
+                                    page->_dockCurrentGitRepoRoot = info.repoRoot;
+                                    if (GetTickCount64() >= page->_dockGitBranchCopiedUntil &&
+                                        (changed || txt.Text() != hstring{ info.branch }))
+                                    {
+                                        txt.Text(hstring{ info.branch });
+                                    }
+                                    if (changed)
+                                    {
+                                        const auto tip = info.branch + L"\n" + info.repoRoot + L"\n点击复制分支名";
+                                        Controls::ToolTipService::SetToolTip(btn, box_value(hstring{ tip }));
+                                        Automation::AutomationProperties::SetName(btn, hstring{ L"当前代码分支 " + info.branch });
+                                        btn.Visibility(Visibility::Visible);
+                                    }
+                                }
+                                else
+                                {
+                                    const auto diag = L"miss reason=" + probe.reason + L" source=" + usedSource +
+                                                      L" primary=" + primaryDir + L" fallback=" + fallbackDir;
+                                    if (page->_dockGitBranchLastDiag != diag)
+                                    {
+                                        page->_dockGitBranchLastDiag = diag;
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "git-branch", "not-found", diag);
+                                    }
+                                    page->_dockCurrentGitBranch.clear();
+                                    page->_dockCurrentGitRepoRoot.clear();
+                                    if (btn.Visibility() != Visibility::Collapsed)
+                                    {
+                                        btn.Visibility(Visibility::Collapsed);
+                                    }
+                                }
+                            }
+                            catch (...)
+                            {
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "ui-update-failed");
+                            }
+                        });
+                        if (enqueued)
+                        {
+                            resetInFlight.release();
+                        }
+                        else
+                        {
+                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "dispatch-failed", L"reason=try_enqueue_false");
+                        }
+                    }
+                    else
+                    {
+                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "dispatch-failed", L"reason=dispatcher_expired");
+                    }
+                }
+                catch (...)
+                {
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "dispatch-failed", L"reason=exception");
                 }
             }).detach();
         }
         catch (...)
         {
-            _dockGitBranchScanInFlight.store(false, std::memory_order_release);
+            if (_dockGitBranchScanInFlight) _dockGitBranchScanInFlight->store(false, std::memory_order_release);
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "git-branch", "refresh-exception");
         }
     }
 

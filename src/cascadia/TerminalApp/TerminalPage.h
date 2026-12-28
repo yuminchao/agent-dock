@@ -419,8 +419,9 @@ namespace winrt::TerminalApp::implementation
         Windows::UI::Xaml::DispatcherTimer _dockGitBranchTimer{ nullptr };
         std::wstring _dockCurrentGitBranch;
         std::wstring _dockCurrentGitRepoRoot;
+        std::wstring _dockGitBranchLastDiag;
         uint64_t _dockGitBranchCopiedUntil{};
-        std::atomic<bool> _dockGitBranchScanInFlight{ false };
+        std::shared_ptr<std::atomic<bool>> _dockGitBranchScanInFlight{ std::make_shared<std::atomic<bool>>(false) };
         std::atomic<bool> _dockReviewPollInFlight{ false };
         std::atomic<bool> _dockLogUploadInFlight{ false };
         std::string _dockReviewWakePendingId;

@@ -20,6 +20,13 @@ namespace agent_dock
         bool detached{};
     };
 
+    struct GitBranchProbeResult
+    {
+        std::optional<GitBranchInfo> info;
+        std::wstring reason;
+        std::wstring normalizedDir;
+    };
+
     namespace git_detail
     {
         inline std::string TrimAscii(std::string value)
@@ -75,33 +82,50 @@ namespace agent_dock
         }
     }
 
-    // 零子进程解析指定目录所在 Git 仓库的当前分支（兼容普通仓库、Worktree/Submodule 与 detached HEAD）。
-    // Args: directory 为目标目录路径。Returns: GitBranchInfo，非 Git 目录或读取失败返回空。
-    inline std::optional<GitBranchInfo> ResolveGitBranch(std::wstring directory)
+    // 零子进程解析指定目录所在 Git 仓库的当前分支并返回诊断原因（兼容普通仓库、Worktree/Submodule 与 detached HEAD）。
+    // Args: directory 为目标目录路径。
+    // Returns: GitBranchProbeResult，包含解析结果、标准化路径及未命中原因。
+    // Raises: 无；文件系统异常由 error_code 吸收。
+    inline GitBranchProbeResult ResolveGitBranchWithDiag(std::wstring directory)
     {
+        GitBranchProbeResult result;
         directory = git_detail::StripWin32Prefix(std::move(directory));
-        if (directory.empty()) return std::nullopt;
+        result.normalizedDir = directory;
+        if (directory.empty())
+        {
+            result.reason = L"empty_dir";
+            return result;
+        }
 
         std::error_code ec;
         std::filesystem::path current(directory);
+        if (!std::filesystem::exists(current, ec))
+        {
+            result.reason = ec ? L"stat_error" : L"not_found";
+            return result;
+        }
+        ec.clear();
         if (std::filesystem::is_regular_file(current, ec))
         {
             current = current.parent_path();
         }
+        ec.clear();
         if (!std::filesystem::is_directory(current, ec))
         {
-            return std::nullopt;
+            result.reason = ec ? L"stat_error" : L"not_directory";
+            return result;
         }
 
         for (int depth = 0; depth < 64; ++depth)
         {
             const auto dotGit = current / L".git";
             std::filesystem::path headPath;
+            ec.clear();
             if (std::filesystem::is_directory(dotGit, ec))
             {
                 headPath = dotGit / L"HEAD";
             }
-            else if (std::filesystem::is_regular_file(dotGit, ec))
+            else if (ec.clear(), std::filesystem::is_regular_file(dotGit, ec))
             {
                 const auto line = git_detail::ReadFirstLine(dotGit);
                 if (line && line->rfind("gitdir:", 0) == 0)
@@ -117,12 +141,21 @@ namespace agent_dock
                         headPath = resolved / L"HEAD";
                     }
                 }
+                if (headPath.empty())
+                {
+                    result.reason = L"invalid_gitdir_file";
+                    return result;
+                }
             }
 
             if (!headPath.empty())
             {
                 const auto headLine = git_detail::ReadFirstLine(headPath);
-                if (!headLine || headLine->empty()) return std::nullopt;
+                if (!headLine || headLine->empty())
+                {
+                    result.reason = L"head_unreadable";
+                    return result;
+                }
                 constexpr std::string_view refHeads = "ref: refs/heads/";
                 constexpr std::string_view refPrefix = "ref: ";
                 GitBranchInfo info;
@@ -144,15 +177,33 @@ namespace agent_dock
                 }
                 else
                 {
-                    return std::nullopt;
+                    result.reason = L"head_unrecognized";
+                    return result;
                 }
-                return info.branch.empty() ? std::nullopt : std::optional<GitBranchInfo>{ std::move(info) };
+                if (info.branch.empty())
+                {
+                    result.reason = L"head_empty_branch";
+                    return result;
+                }
+                result.info = std::move(info);
+                result.reason = L"ok";
+                return result;
             }
 
             const auto parent = current.parent_path();
             if (parent.empty() || parent == current) break;
             current = parent;
         }
-        return std::nullopt;
+        result.reason = L"no_dot_git";
+        return result;
+    }
+
+    // 零子进程解析指定目录所在 Git 仓库的当前分支（兼容普通仓库、Worktree/Submodule 与 detached HEAD）。
+    // Args: directory 为目标目录路径。
+    // Returns: GitBranchInfo，非 Git 目录或读取失败返回空。
+    // Raises: 无。
+    inline std::optional<GitBranchInfo> ResolveGitBranch(std::wstring directory)
+    {
+        return ResolveGitBranchWithDiag(std::move(directory)).info;
     }
 }

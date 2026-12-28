@@ -45,10 +45,17 @@ static void TestGitBranchResolution()
     assert(wtInfo->branch == L"@ed0c4ba");
     assert(wtInfo->detached);
 
-    // 3. 非 Git 目录返回空
+    // 3. 非 Git 目录返回空并携带诊断原因
     const auto nonGit = base / L"no_git_dir";
     fs::create_directories(nonGit);
     assert(!agent_dock::ResolveGitBranch(nonGit.wstring()).has_value());
+    const auto nonGitDiag = agent_dock::ResolveGitBranchWithDiag(nonGit.wstring());
+    assert(!nonGitDiag.info.has_value());
+    assert(nonGitDiag.reason == L"no_dot_git");
+
+    // 4. 空路径与不存在目录返回明确诊断原因
+    assert(agent_dock::ResolveGitBranchWithDiag(L"").reason == L"empty_dir");
+    assert(agent_dock::ResolveGitBranchWithDiag((base / L"does_not_exist").wstring()).reason == L"not_found");
 
     fs::remove_all(base, ec);
 }
