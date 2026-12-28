@@ -93,7 +93,7 @@ export async function prepare(request, runtime = {}) {
       }
     } catch { throw failure('RuntimeResourceMissing'); }
     try {
-      await installWorkspaceIntegration(cwd, node, script);
+      await installWorkspaceIntegration(cwd, node, script, request.hostIntegration.memoryPipe ? bridge : undefined);
     } catch { throw failure('InvalidConfig'); }
     environment.AGENT_DOCK_EVENT_PIPE = request.hostIntegration.eventPipe;
     if (request.hostIntegration.memoryPipe) {

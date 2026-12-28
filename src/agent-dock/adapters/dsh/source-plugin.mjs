@@ -1,6 +1,6 @@
 import net from 'node:net';
 import memory from '../common/memory-context.cjs';
-const {memoryContext}=memory;
+const {formatOpeningMessage}=memory;
 
 export const name = 'agent-dock-dsh-source';
 export const inject = ['sessions','systemPrompt'];
@@ -90,7 +90,7 @@ export function apply(ctx, config={}) {
   openingReady=Promise.race([queued,expired]).then(reply=>{
    memoryText='';
    if(!disposed&&!controller.signal.aborted&&Date.now()<deadline&&config.opening===true&&ctx.systemPrompt&&reply?.opening){
-    const text=memoryContext(reply.opening);
+    const text=formatOpeningMessage(reply.opening);
     if(text!==null)memoryText=text;
    }
   }).catch(()=>{}).finally(()=>{clearTimeout(timer);controller.abort();pendingOpenings.delete(controller);bytes-=size;});

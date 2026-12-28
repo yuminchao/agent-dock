@@ -416,6 +416,8 @@ namespace winrt::TerminalApp::implementation
         bool _DockSendInputToBotIfIdle(const hstring& text, std::string* blockReason = nullptr);
         void _DockUploadLogs();
         safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
+        safe_void_coroutine _DockShowBotQueueDialog();
+        safe_void_coroutine _DockClearBotQueueDialog();
         Windows::UI::Xaml::DispatcherTimer _dockGitBranchTimer{ nullptr };
         std::wstring _dockCurrentGitBranch;
         std::wstring _dockCurrentGitRepoRoot;

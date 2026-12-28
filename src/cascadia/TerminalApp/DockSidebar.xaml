@@ -94,6 +94,12 @@
                     </Button>
                 </Grid>
                 <Button x:Name="BotButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="6,5" Margin="0,0,0,6" AutomationProperties.Name="我的助手">
+                    <Button.ContextFlyout>
+                        <MenuFlyout x:Name="BotContextMenu">
+                            <MenuFlyoutItem x:Name="BotViewQueueMenuItem" Text="查看当前消息队列" AutomationProperties.AutomationId="BotViewQueueMenuItem" />
+                            <MenuFlyoutItem x:Name="BotClearQueueMenuItem" Text="清空消息队列" AutomationProperties.AutomationId="BotClearQueueMenuItem" />
+                        </MenuFlyout>
+                    </Button.ContextFlyout>
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />

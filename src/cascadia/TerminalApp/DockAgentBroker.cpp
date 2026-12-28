@@ -80,6 +80,8 @@ namespace agent_dock
             else if (method == "review.list") keys = {"status", "limit"};
             else if (method == "review.get") keys = {"request_id"};
             else if (method == "review.submit_result") keys = {"request_id", "verdict", "comments"};
+            else if (method == "review.send_message") keys = {"message", "title"};
+            else if (method == "review.reply_message") keys = {"request_id", "reply", "status"};
             else return false;
             for (const auto& key : request["params"].getMemberNames()) if (!keys.contains(key)) return false;
             return true;

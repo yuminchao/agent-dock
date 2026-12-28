@@ -12,14 +12,26 @@ use std::{
 
 const MAX_COMMENTS_BYTES: usize = 128 * 1024;
 const MAX_TEXT_BYTES: usize = 8 * 1024;
+const MAX_MESSAGE_BYTES: usize = 32_000;
+const MAX_PENDING_PER_SENDER: usize = 16;
+const MAX_PENDING_GLOBAL: usize = 64;
+const BOT_WORKSPACE_ID: &str = "agent-dock-bot-default";
 static SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn default_kind() -> String {
+    "review".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReviewRequest {
     pub request_id: String,
+    #[serde(default = "default_kind")]
+    pub kind: String,
     pub title: String,
+    #[serde(default)]
     pub doc_type: String,
+    #[serde(default)]
     pub doc_path: String,
     pub workspace_id: String,
     #[serde(default)]
@@ -32,6 +44,8 @@ pub struct ReviewRequest {
     pub summary: String,
     #[serde(default)]
     pub focus: String,
+    #[serde(default)]
+    pub message: String,
     pub status: String,
     pub created_at_ms: u64,
     pub updated_at_ms: u64,
@@ -39,6 +53,8 @@ pub struct ReviewRequest {
     pub verdict: Option<String>,
     #[serde(default)]
     pub comments: Option<String>,
+    #[serde(default)]
+    pub reply: Option<String>,
     #[serde(default)]
     pub delivered_at_ms: Option<u64>,
 }
@@ -134,6 +150,7 @@ pub fn create(
     let request_id = format!("rev_{ts}_{seq:04x}");
     let item = ReviewRequest {
         request_id: request_id.clone(),
+        kind: "review".to_string(),
         title: title_text.to_string(),
         doc_type: kind,
         doc_path: trimmed_path.to_string(),
@@ -143,21 +160,180 @@ pub fn create(
         source_agent: source_agent.unwrap_or("").trim().to_string(),
         summary: summary_text.to_string(),
         focus: focus_text.to_string(),
+        message: String::new(),
         status: "pending".to_string(),
         created_at_ms: ts,
         updated_at_ms: ts,
         verdict: None,
         comments: None,
+        reply: None,
         delivered_at_ms: None,
     };
     let dir = queue_dir(root)?;
     save_atomic(&dir, &item)?;
     Ok(json!({
         "requestId": item.request_id,
+        "kind": item.kind,
         "status": item.status,
         "title": item.title,
         "docPath": item.doc_path,
         "createdAtMs": item.created_at_ms
+    }))
+}
+
+/// 统计当前未完成的跨会话任务数量（全局与指定发送方）。
+/// Args: dir 为队列目录，sender_key 为发送方标识（优先会话 ID，否则工作区 ID）。
+/// Returns: (全局未完成数, 当前发送方未完成数)。Raises: 无。
+fn count_pending(dir: &Path, sender_key: &str) -> (usize, usize) {
+    let mut global = 0usize;
+    let mut sender = 0usize;
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path)
+                && let Ok(item) = serde_json::from_slice::<ReviewRequest>(&bytes)
+                && matches!(item.status.as_str(), "pending" | "dispatched")
+            {
+                global += 1;
+                let item_key = if !item.source_session_id.is_empty() {
+                    item.source_session_id.as_str()
+                } else {
+                    item.workspace_id.as_str()
+                };
+                if item_key == sender_key {
+                    sender += 1;
+                }
+            }
+        }
+    }
+    (global, sender)
+}
+
+/// 创建一条普通项目会话发给「我的助手」的异步消息单并原子落盘。
+/// Args: root 为数据根目录，workspace_id/source_session_id 为发起方身份，message 为自由文本，title 为可选标题。
+/// Returns: 新建消息单摘要 JSON（异步 queued，无需阻塞等待）。
+/// Raises: Forbidden（助手自发防循环）/ InvalidDocument / OverBudget / Busy / Unavailable。
+pub fn create_message(
+    root: &Path,
+    workspace_id: &str,
+    workspace_path: Option<&str>,
+    source_session_id: Option<&str>,
+    source_agent: Option<&str>,
+    message: &str,
+    title: Option<&str>,
+) -> Result<Value, MemoryError> {
+    if workspace_id == BOT_WORKSPACE_ID {
+        return Err(MemoryError::Forbidden);
+    }
+    let body = message.trim();
+    if body.is_empty() || body.contains('\0') {
+        return Err(MemoryError::InvalidDocument);
+    }
+    if body.len() > MAX_MESSAGE_BYTES {
+        return Err(MemoryError::OverBudget);
+    }
+    let fallback_title: String = body
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("跨会话消息")
+        .trim()
+        .chars()
+        .take(48)
+        .collect();
+    let title_text = title
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_title.as_str());
+    if title_text.len() > 512 || title_text.contains('\0') {
+        return Err(MemoryError::OverBudget);
+    }
+    let dir = queue_dir(root)?;
+    let session_clean = source_session_id.unwrap_or("").trim();
+    let sender_key = if !session_clean.is_empty() {
+        session_clean
+    } else {
+        workspace_id
+    };
+    let (global_pending, sender_pending) = count_pending(&dir, sender_key);
+    if global_pending >= MAX_PENDING_GLOBAL || sender_pending >= MAX_PENDING_PER_SENDER {
+        return Err(MemoryError::Busy);
+    }
+    let ts = now_ms();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    let request_id = format!("msg_{ts}_{seq:04x}");
+    let item = ReviewRequest {
+        request_id: request_id.clone(),
+        kind: "message".to_string(),
+        title: title_text.to_string(),
+        doc_type: "message".to_string(),
+        doc_path: String::new(),
+        workspace_id: workspace_id.to_string(),
+        workspace_path: workspace_path.unwrap_or("").trim().to_string(),
+        source_session_id: session_clean.to_string(),
+        source_agent: source_agent.unwrap_or("").trim().to_string(),
+        summary: String::new(),
+        focus: String::new(),
+        message: body.to_string(),
+        status: "pending".to_string(),
+        created_at_ms: ts,
+        updated_at_ms: ts,
+        verdict: None,
+        comments: None,
+        reply: None,
+        delivered_at_ms: None,
+    };
+    save_atomic(&dir, &item)?;
+    Ok(json!({
+        "requestId": item.request_id,
+        "kind": item.kind,
+        "status": "queued",
+        "title": item.title,
+        "createdAtMs": item.created_at_ms,
+        "note": "消息已入队，助手完成后将自动把回复推送回当前会话，无需阻塞等待。"
+    }))
+}
+
+/// 由助手提交跨会话普通消息的回复，推进状态为 reviewed 供宿主自动回推。
+/// Args: root 为数据根目录，request_id 为消息单 ID，reply 为回复正文，status 为 completed 或 failed。
+/// Returns: 更新后的状态摘要。Raises: InvalidPath / InvalidDocument / Conflict / OverBudget。
+pub fn reply_message(
+    root: &Path,
+    request_id: &str,
+    reply: &str,
+    status: Option<&str>,
+) -> Result<Value, MemoryError> {
+    let outcome = match status.unwrap_or("completed").trim() {
+        "completed" => "completed",
+        "failed" => "failed",
+        _ => return Err(MemoryError::InvalidDocument),
+    };
+    let reply_clean = reply.trim();
+    if reply_clean.is_empty() || reply_clean.contains('\0') {
+        return Err(MemoryError::InvalidDocument);
+    }
+    if reply_clean.len() > MAX_COMMENTS_BYTES {
+        return Err(MemoryError::OverBudget);
+    }
+    let dir = queue_dir(root)?;
+    let mut item = load_item(&dir, request_id)?;
+    if !matches!(item.status.as_str(), "pending" | "dispatched" | "reviewed") {
+        return Err(MemoryError::Conflict);
+    }
+    item.verdict = Some(outcome.to_string());
+    item.reply = Some(reply_clean.to_string());
+    item.comments = Some(reply_clean.to_string());
+    item.status = "reviewed".to_string();
+    item.updated_at_ms = now_ms();
+    save_atomic(&dir, &item)?;
+    Ok(json!({
+        "requestId": item.request_id,
+        "kind": item.kind,
+        "status": item.status,
+        "outcome": outcome,
+        "updatedAtMs": item.updated_at_ms
     }))
 }
 
@@ -191,6 +367,7 @@ pub fn list(root: &Path, status: Option<&str>, limit: Option<u64>) -> Result<Val
         .map(|i| {
             json!({
                 "requestId": i.request_id,
+                "kind": i.kind,
                 "title": i.title,
                 "docType": i.doc_type,
                 "docPath": i.doc_path,
@@ -199,6 +376,7 @@ pub fn list(root: &Path, status: Option<&str>, limit: Option<u64>) -> Result<Val
                 "sourceAgent": i.source_agent,
                 "status": i.status,
                 "verdict": i.verdict,
+                "reply": i.reply,
                 "createdAtMs": i.created_at_ms,
                 "updatedAtMs": i.updated_at_ms
             })
@@ -318,5 +496,43 @@ mod tests {
             ),
             Err(MemoryError::InvalidPath)
         ));
+    }
+
+    #[test]
+    fn bot_message_lifecycle_and_guards() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            create_message(
+                root.path(),
+                BOT_WORKSPACE_ID,
+                None,
+                None,
+                None,
+                "loop",
+                None
+            ),
+            Err(MemoryError::Forbidden)
+        ));
+        let sent = create_message(
+            root.path(),
+            "ws-1",
+            Some("E:\\repo"),
+            Some("sess-1"),
+            Some("antigravity"),
+            "hi，帮我看下当前分支状态",
+            None,
+        )
+        .unwrap();
+        assert_eq!(sent["kind"], "message");
+        assert_eq!(sent["status"], "queued");
+        let id = sent["requestId"].as_str().unwrap().to_string();
+
+        let replied = reply_message(root.path(), &id, "收到，已核查完毕。", Some("completed")).unwrap();
+        assert_eq!(replied["status"], "reviewed");
+        assert_eq!(replied["outcome"], "completed");
+
+        let detail = get(root.path(), &id).unwrap();
+        assert_eq!(detail["kind"], "message");
+        assert_eq!(detail["reply"], "收到，已核查完毕。");
     }
 }

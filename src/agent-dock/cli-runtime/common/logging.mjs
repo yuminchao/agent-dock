@@ -7,7 +7,7 @@ const applicationRoot=fileURLToPath(new URL('../../',import.meta.url));
 const ranks={debug:0,warn:1,error:2};
 const events=new Set(['logging_config_invalid','request_received','request_complete','request_rejected','runner_spawn','runner_exit','runner_cancel','runner_failed','runner_cleanup_failed','bootstrap_complete','bootstrap_failed',
   'codex_hook_server_ready','codex_session_start_received','codex_session_start_memory','codex_session_start_returned','catalog_issue',
-  'agent_probe_stage_start','agent_probe_stage_complete','catalog_linked_metadata']);
+  'agent_probe_stage_start','agent_probe_stage_complete','catalog_linked_metadata','antigravity_mcp_env_missing','antigravity_mcp_args_invalid']);
 const operations=new Set(['probe','list-sessions','prepare-new','prepare-resume','installation-plan','cleanup-plan','prepare','plan','install','cleanup']);
 const clients=new Set(['dsh','opencode','codex','claude-code','antigravity']);
 const hookResults=new Set(['generated','no-context','empty','rejected','unavailable','invalid','timeout','pipe-unavailable','returned']);

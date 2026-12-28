@@ -87,6 +87,7 @@ namespace agent_dock
     class BotTurns
     {
         Json::Value _user;
+        Json::Value _fallbackUser;
         std::string _turnId;
         bool _started{}, _aborted{};
     public:
@@ -104,12 +105,41 @@ namespace agent_dock
             bool user{};
             if (agent == "codex")
             {
+                if (row["type"] == "response_item")
+                {
+                    // 兼容新版 Codex（0.178+）：部分轮次仅在 response_item(role=user) 写入用户输入，不发 event_msg/user_message。
+                    const auto& payload = row["payload"];
+                    if (payload.isObject() && payload["type"] == "message" && payload["role"] == "user" && payload["content"].isArray())
+                    {
+                        std::string candidate;
+                        for (const auto& part : payload["content"])
+                        {
+                            if (part.isObject() && part["type"] == "input_text" && part["text"].isString())
+                            {
+                                if (!candidate.empty()) candidate.push_back('\n');
+                                candidate += part["text"].asString();
+                            }
+                        }
+                        if (!candidate.empty())
+                        {
+                            Json::Value fallback;
+                            fallback["messageId"] = payload["id"].isString() && !payload["id"].asString().empty()
+                                ? payload["id"].asString()
+                                : id;
+                            fallback["role"] = "user";
+                            fallback["text"] = std::move(candidate);
+                            _fallbackUser = std::move(fallback);
+                        }
+                    }
+                    return {};
+                }
                 if (row["type"] != "event_msg") return {};
                 const auto& event = row["payload"];
                 if (event["type"] == "task_started")
                 {
                     _turnId = event["turn_id"].asString();
                     _started = true;
+                    _fallbackUser = {};
                     return {};
                 }
                 if (event["type"] == "turn_aborted")
@@ -119,6 +149,7 @@ namespace agent_dock
                     _turnId.clear();
                     _started = false;
                     _user = {};
+                    _fallbackUser = {};
                     return {};
                 }
                 user = event["type"] == "user_message";
@@ -144,7 +175,18 @@ namespace agent_dock
                 }
                 id = row["uuid"].asString();
             }
-            if (text.empty() || id.empty()) throw std::runtime_error{"Missing bot message"};
+            if (text.empty() || id.empty())
+            {
+                if (agent == "codex" && !user)
+                {
+                    _user = {};
+                    _fallbackUser = {};
+                    _turnId.clear();
+                    _started = false;
+                    return {};
+                }
+                throw std::runtime_error{"Missing bot message"};
+            }
             Json::Value message;
             message["messageId"] = id;
             message["role"] = user ? "user" : "assistant";
@@ -153,15 +195,33 @@ namespace agent_dock
             {
                 if (!_user.isNull()) throw std::runtime_error{"Unfinished bot turn"};
                 _user = std::move(message);
+                _fallbackUser = {};
                 return {};
             }
-            if (_user.isNull()) throw std::runtime_error{"Missing bot prompt"};
+            if (_user.isNull() && agent == "codex" && !_fallbackUser.isNull())
+            {
+                _user = std::move(_fallbackUser);
+                _fallbackUser = {};
+            }
+            if (_user.isNull())
+            {
+                if (agent == "codex")
+                {
+                    // 孤立 task_complete（如系统续跑或历史断点后半截轮次）安全重置并跳过，避免锁死 cursor。
+                    _fallbackUser = {};
+                    _turnId.clear();
+                    _started = false;
+                    return {};
+                }
+                throw std::runtime_error{"Missing bot prompt"};
+            }
             Json::Value params;
             params["agent"] = agent;
             params["nativeId"] = native;
             params["messages"].append(_user);
             params["messages"].append(message);
             _user = {};
+            _fallbackUser = {};
             _turnId.clear();
             _started = false;
             return params;

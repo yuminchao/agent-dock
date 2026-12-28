@@ -674,6 +674,12 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
         });
+        sidebar->BotViewQueueMenuItem().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockShowBotQueueDialog();
+        });
+        sidebar->BotClearQueueMenuItem().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockClearBotQueueDialog();
+        });
         sidebar->BotSettingsFlyout().Opening([weak, label, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
@@ -2709,6 +2715,193 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             sidebar->StatusText().Text(L"创建 Review 请求失败");
+        }
+    }
+
+    // 弹出「我的助手」当前消息队列查看对话框，支持刷新、单条删除与清空队列。
+    // Args: 无。
+    // Returns: 异步协程。
+    // Raises: 无；异常记录至侧栏状态。
+    safe_void_coroutine TerminalPage::_DockShowBotQueueDialog()
+    {
+        const auto lifetime = get_strong();
+        using namespace Windows::UI::Xaml;
+        using namespace Windows::UI::Xaml::Controls;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
+            ContentDialog dialog;
+            dialog.Title(box_value(L"我的助手 · 当前消息队列"));
+            dialog.PrimaryButtonText(L"清空队列");
+            dialog.CloseButtonText(L"关闭");
+            dialog.DefaultButton(ContentDialogButton::Close);
+
+            StackPanel root;
+            root.Spacing(8);
+            root.MinWidth(480);
+
+            TextBlock summary;
+            summary.Opacity(0.8);
+            summary.FontSize(12);
+            root.Children().Append(summary);
+
+            ScrollViewer scroller;
+            scroller.MaxHeight(360);
+            StackPanel listPanel;
+            listPanel.Spacing(6);
+            scroller.Content(listPanel);
+            root.Children().Append(scroller);
+
+            auto populate = std::make_shared<std::function<void()>>();
+            *populate = [weak = get_weak(), queueDir, summary, listPanel, dialog, populate]() {
+                listPanel.Children().Clear();
+                auto items = agent_dock::LoadReviewQueue(queueDir);
+                std::reverse(items.begin(), items.end());
+                size_t pendingCount = 0, reviewedCount = 0, deliveredCount = 0;
+                for (const auto& item : items)
+                {
+                    if (item.status == "pending" || item.status == "dispatched") ++pendingCount;
+                    else if (item.status == "reviewed") ++reviewedCount;
+                    else if (item.status == "delivered") ++deliveredCount;
+                }
+                summary.Text(hstring{
+                    L"共 " + std::to_wstring(items.size()) +
+                    L" 条 | 待处理 " + std::to_wstring(pendingCount) +
+                    L" | 待回推 " + std::to_wstring(reviewedCount) +
+                    L" | 已完成 " + std::to_wstring(deliveredCount) });
+                dialog.IsPrimaryButtonEnabled(!items.empty());
+                if (items.empty())
+                {
+                    TextBlock empty;
+                    empty.Text(L"当前消息队列为空。");
+                    empty.Opacity(0.7);
+                    empty.Margin(Windows::UI::Xaml::Thickness{ 0, 12, 0, 12 });
+                    listPanel.Children().Append(empty);
+                    return;
+                }
+                for (const auto& item : items)
+                {
+                    Border card;
+                    card.Padding(Windows::UI::Xaml::Thickness{ 10, 8, 10, 8 });
+                    card.CornerRadius(Windows::UI::Xaml::CornerRadius{ 6, 6, 6, 6 });
+                    card.BorderThickness(Windows::UI::Xaml::Thickness{ 1, 1, 1, 1 });
+                    card.BorderBrush(Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).as<Windows::UI::Xaml::Media::Brush>());
+
+                    Grid row;
+                    ColumnDefinition col0, col1;
+                    col0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+                    col1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+                    row.ColumnDefinitions().Append(col0);
+                    row.ColumnDefinitions().Append(col1);
+
+                    StackPanel info;
+                    info.Spacing(3);
+                    const std::wstring kindLabel = item.kind == "message" ? L"[消息] " : L"[Review] ";
+                    const std::wstring titleText = !item.title.empty()
+                        ? agent_dock::review_detail::Utf8ToWide(item.title)
+                        : agent_dock::review_detail::Utf8ToWide(item.requestId);
+                    TextBlock header;
+                    header.Text(hstring{ kindLabel + titleText });
+                    header.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+                    header.TextTrimming(TextTrimming::CharacterEllipsis);
+                    info.Children().Append(header);
+
+                    TextBlock meta;
+                    meta.FontSize(11);
+                    meta.Opacity(0.75);
+                    meta.Text(hstring{
+                        L"状态: " + agent_dock::review_detail::Utf8ToWide(item.status) +
+                        L"  |  ID: " + agent_dock::review_detail::Utf8ToWide(item.requestId) });
+                    meta.TextTrimming(TextTrimming::CharacterEllipsis);
+                    info.Children().Append(meta);
+
+                    Grid::SetColumn(info, 0);
+                    row.Children().Append(info);
+
+                    Button removeBtn;
+                    removeBtn.Content(box_value(L"删除"));
+                    removeBtn.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                    removeBtn.Margin(Windows::UI::Xaml::Thickness{ 8, 0, 0, 0 });
+                    const auto reqId = item.requestId;
+                    removeBtn.Click([weak, queueDir, reqId, populate](auto&&, auto&&) {
+                        if (agent_dock::DeleteReviewQueueItem(queueDir, reqId))
+                        {
+                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-item-deleted",
+                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId));
+                            if (const auto self = weak.get())
+                            {
+                                self->_dockReviewWakePendingId.clear();
+                                self->_dockLastReviewDeferKey.clear();
+                            }
+                            (*populate)();
+                        }
+                    });
+                    Grid::SetColumn(removeBtn, 1);
+                    row.Children().Append(removeBtn);
+
+                    card.Child(row);
+                    listPanel.Children().Append(card);
+                }
+            };
+            (*populate)();
+
+            dialog.Content(root);
+            const auto result = co_await presenter.ShowDialog(dialog);
+            if (result == ContentDialogResult::Primary)
+            {
+                _DockClearBotQueueDialog();
+            }
+        }
+        catch (...)
+        {
+            sidebar->StatusText().Text(L"无法打开助手消息队列");
+        }
+    }
+
+    // 二次确认后清空「我的助手」全部消息队列任务单。
+    // Args: 无。
+    // Returns: 异步协程。
+    // Raises: 无；异常记录至侧栏状态。
+    safe_void_coroutine TerminalPage::_DockClearBotQueueDialog()
+    {
+        const auto lifetime = get_strong();
+        using namespace Windows::UI::Xaml::Controls;
+        const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        try
+        {
+            const auto presenter = _dialogPresenter.get();
+            if (!presenter) co_return;
+            const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
+            const auto count = agent_dock::LoadReviewQueue(queueDir).size();
+            if (count == 0)
+            {
+                sidebar->StatusText().Text(L"助手消息队列已为空");
+                co_return;
+            }
+            ContentDialog confirm;
+            confirm.Title(box_value(L"确认清空消息队列"));
+            confirm.Content(box_value(hstring{ L"将移除当前助手队列中的全部 " + std::to_wstring(count) + L" 条任务单（包含未处理和已完成记录），操作不可撤销。是否继续？" }));
+            confirm.PrimaryButtonText(L"确认清空");
+            confirm.CloseButtonText(L"取消");
+            confirm.DefaultButton(ContentDialogButton::Close);
+            if (co_await presenter.ShowDialog(confirm) != ContentDialogResult::Primary)
+            {
+                co_return;
+            }
+            const auto removed = agent_dock::ClearReviewQueue(queueDir);
+            _dockReviewWakePendingId.clear();
+            _dockLastReviewDeferKey.clear();
+            _dockLastReviewDeliverDeferKey.clear();
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-cleared",
+                L"removed=" + std::to_wstring(removed));
+            sidebar->StatusText().Text(hstring{ L"已清空助手消息队列（移除 " + std::to_wstring(removed) + L" 条）" });
+        }
+        catch (...)
+        {
+            sidebar->StatusText().Text(L"清空助手消息队列失败");
         }
     }
     // 将设置表单与保存的连接绑定，并在菜单展开时读取最新配置。

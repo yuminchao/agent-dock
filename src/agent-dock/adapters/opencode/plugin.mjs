@@ -1,7 +1,7 @@
 // AgentDock-Owned-Resource: opencode-source/v1
 import {randomUUID} from 'node:crypto';
 import memory from '../common/memory-context.cjs';
-const {memoryContext}=memory;
+const {formatOpeningMessage}=memory;
 import {captureEvent,captureOpening,captureMetadata,sourceVersion} from './capture-core.mjs';
 import {sendCaptureFrame,sendCaptureResponse} from './capture-transport.mjs';
 /** 有界、限时命名管道发送，无正文日志。Args: pipe 端点；frame 帧；signal 取消。Returns: 成功状态。Raises: 不向CLI传播。 */
@@ -42,7 +42,7 @@ export default async function AgentDockCapture(input) {
   const opening=await captureOpening(state,input.client,input.directory,controller.signal);if(!opening)return;
   const response=await sendCaptureResponse(pipe,Buffer.from(JSON.stringify({protocol:'agent-dock-opencode-plugin-v1',event_id:randomUUID(),event:opening})),controller.signal);
   if(closing||controller.signal.aborted)return;
-  const text=memoryContext(response?.source_opened===true&&!response.capture_error?response.opening:null);
+  const text=formatOpeningMessage(response?.source_opened===true&&!response.capture_error?response.opening:null);
   if(text!==null)output.system.push(text);
  }catch{}
  },event:async({event})=>{

@@ -1,5 +1,5 @@
 import memory from '../common/memory-context.cjs';
-const {memoryContext}=memory;
+const {formatOpeningMessage}=memory;
 
 /** 仅封装固定版本正式根会话钩子。Args: event 官方输入；observedAt 捕获时钟；eventId 传输身份。Returns: 帧或null。Raises: 无。 */
 export function hookFrame(event, observedAt, eventId) {
@@ -17,7 +17,7 @@ export function hookFrame(event, observedAt, eventId) {
 
 /** 限量输出两级摘要及索引，不转发条目正文。Args: response 宿主响应。Returns: 正式additionalContext或null。Raises: 无。 */
 export function openingOutput(response) {
- const context=memoryContext(response?.opening);
+ const context=formatOpeningMessage(response?.opening);
  if(context===null)return null;
  return {hookSpecificOutput:{hookEventName:'SessionStart',additionalContext:context}};
 }

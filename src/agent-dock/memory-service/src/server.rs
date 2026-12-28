@@ -77,6 +77,8 @@ struct Params {
     limit: Option<u64>,
     verdict: Option<String>,
     comments: Option<String>,
+    message: Option<String>,
+    reply: Option<String>,
     workspace_path: Option<String>,
     source_session_id: Option<String>,
     source_agent: Option<String>,
@@ -225,10 +227,15 @@ impl Connection<'_> {
             Ok(request) => request,
             Err(()) => return error(Value::Null, "InvalidRequest", None),
         };
-        // Review 队列仅读写本地原子 JSON 文件，不访问 SQLite 状态锁，避免被后台扫描阻塞。
+        // Review 与跨会话消息队列仅读写本地原子 JSON 文件，不访问 SQLite 状态锁，避免被后台扫描阻塞。
         if matches!(
             request.method.as_str(),
-            "review.create" | "review.list" | "review.get" | "review.submit_result"
+            "review.create"
+                | "review.list"
+                | "review.get"
+                | "review.submit_result"
+                | "review.send_message"
+                | "review.reply_message"
         ) {
             return self.execute_review(&request);
         }
@@ -301,6 +308,21 @@ impl Connection<'_> {
                     p.verdict.as_deref().ok_or(MemoryError::InvalidDocument)?,
                     p.comments.as_deref().ok_or(MemoryError::InvalidDocument)?,
                 ),
+                "review.send_message" => crate::review::create_message(
+                    root,
+                    &self.context.workspace_id,
+                    p.workspace_path.as_deref(),
+                    p.source_session_id.as_deref(),
+                    p.source_agent.as_deref(),
+                    p.message.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.title.as_deref(),
+                ),
+                "review.reply_message" => crate::review::reply_message(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.reply.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.status.as_deref(),
+                ),
                 _ => Err(MemoryError::InvalidDocument),
             }
         })();
@@ -350,6 +372,8 @@ impl Connection<'_> {
             | "review.list"
             | "review.get"
             | "review.submit_result"
+            | "review.send_message"
+            | "review.reply_message"
             | "memory.write"
             | "memory.delete"
             | "memory.restore"
@@ -502,6 +526,21 @@ impl Connection<'_> {
                     p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
                     p.verdict.as_deref().ok_or(MemoryError::InvalidDocument)?,
                     p.comments.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                ),
+                "review.send_message" => crate::review::create_message(
+                    root,
+                    &self.context.workspace_id,
+                    p.workspace_path.as_deref(),
+                    p.source_session_id.as_deref(),
+                    p.source_agent.as_deref(),
+                    p.message.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.title.as_deref(),
+                ),
+                "review.reply_message" => crate::review::reply_message(
+                    root,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.reply.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                    p.status.as_deref(),
                 ),
                 _ => Err(MemoryError::InvalidDocument),
             };

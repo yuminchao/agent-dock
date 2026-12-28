@@ -32,6 +32,8 @@ namespace agent_dock
         std::function<void(const std::string&)> _status;
         std::string _lastStatus;
         Json::Value _antigravityOpening;
+        uint32_t _antigravityUnchangedCount{};
+        static constexpr uint32_t kMemoryReminderInterval = 8;
         std::filesystem::path _checkpoint;
         std::unique_ptr<DockTranscriptSinks> _transcript;
         std::unique_ptr<DockSnapshotAdmission> _snapshots;
@@ -185,12 +187,38 @@ namespace agent_dock
                     _sourceOpened = true;
                 }
                 const auto opening = Opening(native);
-                if (opening.isObject() && opening != _antigravityOpening)
+                const char* delivery = "unavailable";
+                if (opening.isObject())
                 {
-                    response["opening"] = opening;
-                    _antigravityOpening = opening;
+                    if (opening != _antigravityOpening)
+                    {
+                        response["opening"] = opening;
+                        _antigravityOpening = opening;
+                        _antigravityUnchangedCount = 0;
+                        delivery = "full";
+                    }
+                    else
+                    {
+                        response["unchanged"] = true;
+                        ++_antigravityUnchangedCount;
+                        if (_antigravityUnchangedCount % kMemoryReminderInterval == 0)
+                        {
+                            response["reminder"] = true;
+                            delivery = "reminder";
+                        }
+                        else
+                        {
+                            delivery = "unchanged";
+                        }
+                    }
                 }
-                else response["unchanged"] = true;
+                else
+                {
+                    response["unchanged"] = true;
+                }
+                diagnostics::Log(diagnostics::Level::Debug, "memory-adapter", "opening_delivery",
+                    winrt::to_hstring(std::string{"client=antigravity delivery="} + delivery +
+                        " unchanged_count=" + std::to_string(_antigravityUnchangedCount)));
                 Status(opening.isObject() ? "OpeningAvailable" : "OpeningDisabledOrUnavailable");
                 return response;
             }

@@ -362,7 +362,21 @@ namespace agent_dock
                                 emitBotStatus("BotBusy");
                             }
                             auto next = _botTurns;
-                            const auto turn = next.Accept(record.value, record.begin, _binding.clientId, _binding.nativeSessionId);
+                            Json::Value turn;
+                            try
+                            {
+                                turn = next.Accept(record.value, record.begin, _binding.clientId, _binding.nativeSessionId);
+                            }
+                            catch (const std::exception& parseError)
+                            {
+                                // 单条原生记录解析失配时记录日志并安全推进 cursor，防止永久锁死 BotStored 与消息投递队列。
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-record-parse-skipped",
+                                    std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
+                                    L" offset=" + std::to_wstring(record.begin) + L".." + std::to_wstring(record.end) +
+                                    L" reason=" + winrt::to_hstring(parseError.what()).c_str());
+                                _historyCursor.Commit(record, _botTurns.Idle());
+                                continue;
+                            }
                             uint64_t sequence{};
                             if (!turn.isNull())
                             {

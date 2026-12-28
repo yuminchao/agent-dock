@@ -37,10 +37,28 @@ fn append_call(path: &Path, identity: &Value, request: &Value, response: &Value)
         .write_all(&line)
 }
 
+fn resolve_args() -> Result<Vec<String>, &'static str> {
+    let raw = std::env::args().skip(1).collect::<Vec<_>>();
+    if raw.len() == 1 && raw[0] == "--from-env" {
+        let env_val = std::env::var("AGENT_DOCK_AGY_MCP_ARGS").map_err(|_| "missing_env_args")?;
+        let parsed: Vec<String> =
+            serde_json::from_str(&env_val).map_err(|_| "invalid_env_args")?;
+        return Ok(parsed);
+    }
+    Ok(raw)
+}
+
 fn main() {
     logging::init("mcp-bridge");
     logging::event(logging::Level::Debug, "service_start", "ok");
-    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let args = match resolve_args() {
+        Ok(args) => args,
+        Err(reason) => {
+            eprintln!("Memory bridge unavailable");
+            logging::event(logging::Level::Warn, "service_exit", reason);
+            std::process::exit(2);
+        }
+    };
     if !matches!(args.len(), 4..=6)
         || args[0] != "--pipe"
         || args[2] != "--host-pid"

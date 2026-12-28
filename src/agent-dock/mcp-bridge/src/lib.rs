@@ -167,6 +167,8 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
         Some("list_review_requests") => ("review.list", vec![]),
         Some("get_review_result") => ("review.get", vec!["request_id"]),
         Some("submit_review_result") => ("review.submit_result", vec!["request_id", "verdict", "comments"]),
+        Some("send_bot_message") => ("review.send_message", vec!["message"]),
+        Some("reply_bot_message") => ("review.reply_message", vec!["request_id", "reply"]),
         _ => return Err(-32602),
     };
     let empty = json!({});
@@ -207,6 +209,31 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
             || !a["request_id"].is_string()
             || !matches!(a["verdict"].as_str(), Some("approved" | "changes_requested" | "commented"))
             || !a["comments"].is_string()
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "review.send_message" {
+        let allowed = ["message", "title"];
+        if !o.contains_key("message")
+            || o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || !a["message"].is_string()
+            || o.get("title").is_some_and(|v| !v.is_string())
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "review.reply_message" {
+        let allowed = ["request_id", "reply", "status"];
+        if !o.contains_key("request_id")
+            || !o.contains_key("reply")
+            || o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || !a["request_id"].is_string()
+            || !a["reply"].is_string()
+            || o.get("status")
+                .is_some_and(|v| !matches!(v.as_str(), Some("completed" | "failed")))
         {
             return Err(-32602);
         }
@@ -309,6 +336,19 @@ fn session_tools(handoff: bool) -> Value {
                 "additionalProperties":false
             }
         }));
+        items.push(json!({
+            "name":"send_bot_message",
+            "description":"Send an asynchronous free-text message or task to the user's personal Bot assistant via Agent Dock. Returns immediately once queued; the assistant's reply will be pushed back to this session automatically when ready.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "message":{"type":"string","description":"Message text or task for the personal Bot assistant (non-empty, up to 32000 bytes)"},
+                    "title":{"type":"string","description":"Optional short title for the message"}
+                },
+                "required":["message"],
+                "additionalProperties":false
+            }
+        }));
     } else {
         items.push(json!({
             "name":"submit_review_result",
@@ -321,6 +361,20 @@ fn session_tools(handoff: bool) -> Value {
                     "comments":{"type":"string","description":"Structured Markdown review comments"}
                 },
                 "required":["request_id","verdict","comments"],
+                "additionalProperties":false
+            }
+        }));
+        items.push(json!({
+            "name":"reply_bot_message",
+            "description":"Submit a reply to a cross-session message sent to the Bot assistant so Agent Dock can push the reply back to the originating project session.",
+            "inputSchema":{
+                "type":"object",
+                "properties":{
+                    "request_id":{"type":"string","description":"Message request ID"},
+                    "reply":{"type":"string","description":"Reply content addressed to the originating session"},
+                    "status":{"type":"string","enum":["completed","failed"],"description":"Optional outcome status (defaults to completed)"}
+                },
+                "required":["request_id","reply"],
                 "additionalProperties":false
             }
         }));

@@ -38,22 +38,29 @@ function ownedHooks(value) {
   return !!command && ownedRelease(command[1], command[2]);
 }
 
-/** 识别旧版生成的 stdio 配置。
+/** 识别旧版 Node 壳层或新版直连生成的 stdio MCP 配置。
  * Args: value 为现存 MCP 条目。
  * Returns: 是否可迁移。
  */
 function ownedMcp(value) {
-  return record(value) && Object.keys(value).length === 2 &&
-    Array.isArray(value.args) && value.args.length === 2 && value.args[1] === 'mcp' &&
-    ownedRelease(value.command, value.args[0]);
+  if (!record(value) || Object.keys(value).length !== 2 || !Array.isArray(value.args)) return false;
+  if (value.args.length === 2 && value.args[1] === 'mcp') {
+    return ownedRelease(value.command, value.args[0]);
+  }
+  if (value.args.length === 1 && value.args[0] === '--from-env' &&
+      typeof value.command === 'string' && path.isAbsolute(value.command)) {
+    const base = path.basename(value.command);
+    return process.platform === 'win32' ? base.toLowerCase() === 'agent-dock-mcp.exe' : base === 'agent-dock-mcp.exe';
+  }
+  return false;
 }
 
 /** 将当前应用的钩子与 MCP 注册到该项目，保留同文件的其他配置。
- * Args: cwd 为真实项目目录，node 和 script 为受信任的发行文件。
+ * Args: cwd 为真实项目目录，node 和 script 为受信任的发行文件，bridge 为可选的 agent-dock-mcp.exe 直连路径。
  * Returns: 无。
  * Raises: 配置冲突、链接、并发修改或文件系统错误。
  */
-export async function installWorkspaceIntegration(cwd, node, script) {
+export async function installWorkspaceIntegration(cwd, node, script, bridge) {
   const directory = path.join(cwd, '.agents');
   await mkdir(directory, { recursive: true });
   const info = await lstat(directory);
@@ -74,9 +81,10 @@ export async function installWorkspaceIntegration(cwd, node, script) {
     const updateHooks = await prepareMerge(directory, 'hooks.json', [], group, {
       SessionStart: [handler], PreInvocation: [handler],
     }, ownedHooks);
-    const updateMcp = await prepareMerge(directory, 'mcp_config.json', ['mcpServers'], 'agent_dock_memory', {
-      command: node, args: [script, 'mcp'],
-    }, ownedMcp);
+    const mcpEntry = bridge
+      ? { command: bridge, args: ['--from-env'] }
+      : { command: node, args: [script, 'mcp'] };
+    const updateMcp = await prepareMerge(directory, 'mcp_config.json', ['mcpServers'], 'agent_dock_memory', mcpEntry, ownedMcp);
     if (updateHooks) await updateHooks();
     if (updateMcp) await updateMcp();
   } finally {

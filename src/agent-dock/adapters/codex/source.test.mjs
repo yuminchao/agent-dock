@@ -41,10 +41,11 @@ test('large memory context fails closed',()=>{
 test('opening injects editable instructions and format errors even before first memory',()=>{
  const contract={version:'20261125.1',instructions:'记忆说明可由用户设置',limits:{line:150}};
  const out=openingOutput({opening:{personal_summary:'',project_summary:'',notes:[],contract,problems:[{scope:'project',name:'broken.md',code:'MissingDescription',draft:'PRIVATE'}]}});
- const context=JSON.parse(out.hookSpecificOutput.additionalContext);
- assert.deepEqual(context.contract,contract);
- assert.equal(context.problems[0].code,'MissingDescription');
- assert.ok(!JSON.stringify(out).includes('PRIVATE'));
+ const text=out.hookSpecificOutput.additionalContext;
+ assert.ok(text.includes('## Agent Dock 记忆维护规范（v20261125.1）'));
+ assert.ok(text.includes('记忆说明可由用户设置'));
+ assert.ok(text.includes('"code":"MissingDescription"'));
+ assert.ok(!text.includes('PRIVATE'));
 });
 test('opening config uses official mcp_tool and only SessionStart',()=>{
  const args=openingConfig('C:/synthetic/node.exe','C:/synthetic/hook-mcp.mjs');
