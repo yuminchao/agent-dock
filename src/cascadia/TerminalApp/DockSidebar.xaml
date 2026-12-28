@@ -93,11 +93,11 @@
                         </Button.Flyout>
                     </Button>
                 </Grid>
-                <Button x:Name="BotButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="6,5" Margin="0,0,0,6" AutomationProperties.Name="我的助手">
+                <Button x:Name="BotButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="6,5" Margin="0,0,0,2" AutomationProperties.Name="我的助手">
                     <Button.ContextFlyout>
                         <MenuFlyout x:Name="BotContextMenu">
                             <MenuFlyoutItem x:Name="BotViewQueueMenuItem" Text="查看当前消息队列" AutomationProperties.AutomationId="BotViewQueueMenuItem" />
-                            <MenuFlyoutItem x:Name="BotClearQueueMenuItem" Text="清空消息队列" AutomationProperties.AutomationId="BotClearQueueMenuItem" />
+                            <MenuFlyoutItem x:Name="BotClearQueueMenuItem" Text="清理已完成队列" AutomationProperties.AutomationId="BotClearQueueMenuItem" />
                         </MenuFlyout>
                     </Button.ContextFlyout>
                     <Grid>
@@ -105,11 +105,25 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" Spacing="7">
-                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8BD;" FontSize="14" />
-                            <TextBlock Text="我的助手" />
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <Grid x:Name="BotLoadingSlot" Width="16" Height="16" Visibility="Collapsed" VerticalAlignment="Center" />
+                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8BD;" FontSize="14" VerticalAlignment="Center" />
+                            <TextBlock Text="我的助手" VerticalAlignment="Center" />
                         </StackPanel>
-                        <TextBlock Grid.Column="1" x:Name="BotAgentLabel" Margin="6,0,0,0" HorizontalAlignment="Right" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Grid.Column="1" x:Name="BotAgentLabel" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                    </Grid>
+                </Button>
+                <Button x:Name="AutomationButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="6,5" Margin="0,0,0,6" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
+                            <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE823;" FontSize="14" VerticalAlignment="Center" />
+                            <TextBlock Text="自动化" VerticalAlignment="Center" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" x:Name="AutomationBadgeLabel" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11" Opacity="0.75" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
                     </Grid>
                 </Button>
                 <Grid x:Name="WorkspaceHeading" Background="Transparent">

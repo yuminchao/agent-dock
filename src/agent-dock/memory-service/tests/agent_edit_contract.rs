@@ -16,7 +16,7 @@ fn edit_reports_and_repairs_without_overwriting_valid_memory() {
     let s = Service::new(d.path().into()).unwrap();
     assert_eq!(
         call(&s, "memory.contract", json!({}))["result"]["version"],
-        "20261125.1"
+        "20261228.2"
     );
     let bad = call(
         &s,
@@ -212,7 +212,7 @@ fn new_store_sends_proactive_memory_instructions_at_opening() {
     let instructions = opening["result"]["contract"]["instructions"].as_str().unwrap();
     assert!(instructions.contains("主动调用 `edit_memory`"));
     assert!(instructions.contains("无需等用户说「记住」"));
-    assert!(instructions.contains("新增项目主题的调用参数"));
+    assert!(instructions.contains("新增项目主题示例"));
 }
 
 #[test]

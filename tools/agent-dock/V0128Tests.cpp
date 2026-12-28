@@ -184,11 +184,65 @@ static void TestCodexBotTurnsFallback()
     assert(turns.Idle());
 }
 
+static void TestV0133SubmitAndScheduleBridge()
+{
+    assert(agent_dock::StripTrailingLineBreaks(L"").empty());
+    assert(agent_dock::StripTrailingLineBreaks(L"hello") == L"hello");
+    assert(agent_dock::StripTrailingLineBreaks(L"hello\r") == L"hello");
+    assert(agent_dock::StripTrailingLineBreaks(L"hello\r\n\n") == L"hello");
+    assert(agent_dock::StripTrailingLineBreaks(L"line1\nline2\r\n") == L"line1\nline2");
+
+    const auto tempDir = std::filesystem::temp_directory_path() / L"agent-dock-v0133-test";
+    std::error_code ec;
+    std::filesystem::remove_all(tempDir, ec);
+    std::filesystem::create_directories(tempDir, ec);
+
+    agent_dock::ReviewQueueItem sched;
+    sched.requestId = "sched_sch1_1798506000000";
+    sched.kind = "scheduled_task";
+    sched.title = "早间巡检";
+    sched.message = "检查日志";
+    sched.status = "pending";
+    sched.createdAtMs = 1000;
+    sched.updatedAtMs = 1000;
+    sched.scheduleId = "sch1";
+    sched.scheduledForMs = 1798506000000;
+    sched.trigger = "scheduled";
+    assert(agent_dock::SaveReviewQueueItem(tempDir, sched));
+
+    const auto loaded = agent_dock::LoadReviewQueueItem(tempDir, sched.requestId);
+    assert(loaded.has_value());
+    assert(loaded->scheduleId == "sch1");
+    assert(loaded->scheduledForMs == 1798506000000);
+    assert(loaded->trigger == "scheduled");
+    const auto prompt = agent_dock::FormatBotReviewPrompt(*loaded);
+    assert(prompt.find(L"Agent Dock 定时任务") != std::wstring::npos);
+    assert(prompt.find(L"reply_bot_message") != std::wstring::npos);
+
+    agent_dock::ReviewQueueItem done = sched;
+    done.requestId = "msg_done_1";
+    done.kind = "message";
+    done.status = "delivered";
+    assert(agent_dock::SaveReviewQueueItem(tempDir, done));
+
+    // ClearCompletedReviewQueue 仅清 delivered/failed，不破坏 pending
+    assert(agent_dock::ClearCompletedReviewQueue(tempDir) == 1);
+    assert(agent_dock::LoadReviewQueueItem(tempDir, sched.requestId).has_value());
+    assert(!agent_dock::LoadReviewQueueItem(tempDir, done.requestId).has_value());
+
+    // DeleteReviewQueueItemsByIds 仅删指定快照 ID
+    assert(agent_dock::DeleteReviewQueueItemsByIds(tempDir, { sched.requestId }) == 1);
+    assert(agent_dock::LoadReviewQueue(tempDir).empty());
+
+    std::filesystem::remove_all(tempDir, ec);
+}
+
 int main()
 {
     TestGitBranchResolution();
     TestReviewBridgeQueue();
     TestCodexBotTurnsFallback();
+    TestV0133SubmitAndScheduleBridge();
     std::puts("V0128Tests=PASS");
     return 0;
 }

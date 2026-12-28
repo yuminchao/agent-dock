@@ -12,6 +12,7 @@ pub struct Client {
     host: Option<windows::Host>,
     next: u64,
     bot_history_only: bool,
+    source_session_id: Option<String>,
 }
 impl Client {
     pub fn new(name: String, pid: u32) -> Self {
@@ -25,7 +26,15 @@ impl Client {
                 .ok(),
             next: 0,
             bot_history_only: false,
+            source_session_id: None,
         }
+    }
+
+    pub fn with_source_session_id(mut self, sid: Option<String>) -> Self {
+        self.source_session_id = sid
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        self
     }
 
     /// 创建 Bot 历史专用桥接客户端。
@@ -86,6 +95,9 @@ impl Backend for Client {
 
     fn bot_history_only(&self) -> bool {
         self.bot_history_only
+    }
+    fn source_session_id(&self) -> Option<&str> {
+        self.source_session_id.as_deref()
     }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
         self.exchange(method, params, Duration::from_secs(10))

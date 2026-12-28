@@ -217,7 +217,7 @@ mod windows {
         );
         let agent = bind(&mut stream, "editor", "a", "Agent");
         let contract = rpc(&mut stream, &agent, "memory.contract", json!({}));
-        assert_eq!(contract["result"]["version"], "20261125.1");
+        assert_eq!(contract["result"]["version"], agent_dock_memory::contract::VERSION);
         assert!(
             contract["result"]["instructions"]
                 .as_str()

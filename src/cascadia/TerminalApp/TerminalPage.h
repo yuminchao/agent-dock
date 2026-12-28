@@ -410,12 +410,32 @@ namespace winrt::TerminalApp::implementation
         void _DockMarkEphemeralTab(const winrt::TerminalApp::Tab& tab);
         bool _DockIsEphemeralTab(const winrt::TerminalApp::Tab& tab) const;
         std::vector<winrt::weak_ref<winrt::TerminalApp::Tab>> _dockEphemeralTabs;
+        enum class DockSubmitOutcome
+        {
+            NotSent,
+            BodyOnlySkippedEnter,
+            Submitted
+        };
         void _DockInitializeStatusBar();
         void _DockRefreshGitBranch() noexcept;
         void _DockPollReviewQueue() noexcept;
-        bool _DockSendInputToBotIfIdle(const hstring& text, std::string* blockReason = nullptr);
+        safe_void_coroutine _DockSendInputAndSubmitAsync(
+            Microsoft::Terminal::Control::TermControl control,
+            std::wstring text,
+            std::string sourceTag,
+            std::string requestId,
+            bool requireBotMatch,
+            std::function<void(DockSubmitOutcome)> onComplete = {});
+        bool _DockSendInputToBotIfIdle(
+            const hstring& text,
+            std::string* blockReason = nullptr,
+            std::string requestId = {},
+            std::function<void(DockSubmitOutcome)> onComplete = {});
+        void _DockUpdateBotExecutingBadge(bool executing, uint64_t expectedGeneration = 0) noexcept;
+        void _DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept;
         void _DockUploadLogs();
         safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
+        safe_void_coroutine _DockShowAutomationDialog(bool initialQueueTab = false);
         safe_void_coroutine _DockShowBotQueueDialog();
         safe_void_coroutine _DockClearBotQueueDialog();
         Windows::UI::Xaml::DispatcherTimer _dockGitBranchTimer{ nullptr };
@@ -429,6 +449,14 @@ namespace winrt::TerminalApp::implementation
         std::string _dockReviewWakePendingId;
         std::string _dockLastReviewDeferKey;
         std::string _dockLastReviewDeliverDeferKey;
+        std::string _dockDispatchingRequestId;
+        std::unordered_set<std::string> _dockDeliveringRequestIds;
+        std::unordered_set<uint64_t> _dockTerminalSubmitInFlight;
+        std::unordered_map<uint64_t, uint64_t> _dockTerminalUserInputSeq;
+        std::unordered_map<uint64_t, int> _dockTerminalSelfInputDepth;
+        uint64_t _dockBotGeneration{ 0 };
+        bool _dockBotExecuting{ false };
+        winrt::weak_ref<Windows::UI::Xaml::FrameworkElement> _dockBotLoadingBadge;
         struct DockCachedSessionRow
         {
             agent_dock::SessionRowSignature signature;

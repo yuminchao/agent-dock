@@ -1,5 +1,6 @@
 ﻿#include "pch.h"
 #include "TerminalPage.h"
+#include "DockReviewBridge.h"
 #include "DockBotState.h"
 #include "DockSessionCatalog.h"
 #include "DockSidebar.h"
@@ -51,9 +52,136 @@ namespace winrt::TerminalApp::implementation
         }
     };
 
-    // 若助手已就绪且空闲，则向助手终端投递输入；否则返回 false 留待下次轮询。
-    // Args: text 为待发送文本。Returns: 是否成功投递。
-    bool TerminalPage::_DockSendInputToBotIfIdle(const hstring& text, std::string* blockReason)
+    // 两阶段向指定终端控件发送文本并延迟提交回车，按终端串行且避开 TUI paste burst 检测。
+    // Args: control 为目标终端；text 为正文；sourceTag/requestId 为诊断标识；requireBotMatch 为 true 时校验仍为当前助手；onComplete 返回最终结果。
+    safe_void_coroutine TerminalPage::_DockSendInputAndSubmitAsync(
+        Microsoft::Terminal::Control::TermControl control,
+        std::wstring text,
+        std::string sourceTag,
+        std::string requestId,
+        bool requireBotMatch,
+        std::function<void(DockSubmitOutcome)> onComplete)
+    {
+        const auto finish = [&](DockSubmitOutcome outcome) {
+            if (onComplete)
+            {
+                auto cb = std::move(onComplete);
+                cb(outcome);
+            }
+        };
+        const auto body = agent_dock::StripTrailingLineBreaks(text);
+        if (!control || control.ReadOnly() || body.empty())
+        {
+            finish(DockSubmitOutcome::NotSent);
+            co_return;
+        }
+        const uint64_t contentId = control.ContentId();
+        if (_dockTerminalSubmitInFlight.contains(contentId))
+        {
+            finish(DockSubmitOutcome::NotSent);
+            co_return;
+        }
+        if (requireBotMatch && (!_dockBot || _dockBot->control != control))
+        {
+            finish(DockSubmitOutcome::NotSent);
+            co_return;
+        }
+
+        const auto weakPage = get_weak();
+        const auto weakControl = winrt::make_weak(control);
+        const uint64_t expectedBotGen = _dockBotGeneration;
+        _dockTerminalSubmitInFlight.insert(contentId);
+        const auto releaseSlot = wil::scope_exit([weakPage, contentId] {
+            if (const auto page = weakPage.get())
+            {
+                page->_dockTerminalSubmitInFlight.erase(contentId);
+            }
+        });
+
+        // 阶段 1（UI 线程同步）：写入纯正文，并用 RAII 守卫排除自身 SendInput 触发的 StringSent 事件。
+        const uint64_t beforeUserSeq = _dockTerminalUserInputSeq[contentId];
+        {
+            auto& depth = _dockTerminalSelfInputDepth[contentId];
+            ++depth;
+            const auto restoreDepth = wil::scope_exit([weakPage, contentId] {
+                if (const auto page = weakPage.get())
+                {
+                    if (auto it = page->_dockTerminalSelfInputDepth.find(contentId); it != page->_dockTerminalSelfInputDepth.end())
+                    {
+                        if (--(it->second) <= 0) page->_dockTerminalSelfInputDepth.erase(it);
+                    }
+                }
+            });
+            control.SendInput(hstring{ body });
+        }
+
+        // 阶段 2（延迟 200ms 切回 UI 线程）：二次校验后单独发送回车提交。
+        winrt::apartment_context ui;
+        co_await winrt::resume_after(agent_dock::kDockSubmitEnterDelay);
+        co_await ui;
+
+        const auto page = weakPage.get();
+        const auto liveControl = weakControl.get();
+        std::string skipReason;
+        if (!page || !liveControl)
+        {
+            skipReason = "control_closed";
+        }
+        else if (liveControl.ContentId() != contentId)
+        {
+            skipReason = "control_replaced";
+        }
+        else if (liveControl.ReadOnly())
+        {
+            skipReason = "control_readonly";
+        }
+        else if (requireBotMatch && (!page->_dockBot || page->_dockBot->control != liveControl || page->_dockBotGeneration != expectedBotGen))
+        {
+            skipReason = "bot_changed";
+        }
+        else if (page->_dockTerminalUserInputSeq[contentId] != beforeUserSeq)
+        {
+            skipReason = "user_input_interleaved";
+        }
+
+        if (!skipReason.empty())
+        {
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "submit-enter-skipped",
+                L"source=" + agent_dock::review_detail::Utf8ToWide(sourceTag) +
+                L" request_id=" + agent_dock::review_detail::Utf8ToWide(requestId) +
+                L" reason=" + agent_dock::review_detail::Utf8ToWide(skipReason));
+            finish(DockSubmitOutcome::BodyOnlySkippedEnter);
+            co_return;
+        }
+
+        {
+            auto& depth = page->_dockTerminalSelfInputDepth[contentId];
+            ++depth;
+            const auto restoreDepth = wil::scope_exit([weakPage, contentId] {
+                if (const auto p = weakPage.get())
+                {
+                    if (auto it = p->_dockTerminalSelfInputDepth.find(contentId); it != p->_dockTerminalSelfInputDepth.end())
+                    {
+                        if (--(it->second) <= 0) p->_dockTerminalSelfInputDepth.erase(it);
+                    }
+                }
+            });
+            liveControl.SendInput(L"\r");
+        }
+        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "bot-review", "submit-enter-sent",
+            L"source=" + agent_dock::review_detail::Utf8ToWide(sourceTag) +
+            L" request_id=" + agent_dock::review_detail::Utf8ToWide(requestId));
+        finish(DockSubmitOutcome::Submitted);
+    }
+
+    // 若助手已就绪且空闲，则通过两阶段延迟提交向助手终端投递输入；否则返回 false 留待下次轮询。
+    // Args: text 为待发送文本，blockReason 为拒绝原因，requestId 为诊断标识，onComplete 返回两阶段最终结果。
+    // Returns: 是否进入投递流程。
+    bool TerminalPage::_DockSendInputToBotIfIdle(
+        const hstring& text,
+        std::string* blockReason,
+        std::string requestId,
+        std::function<void(DockSubmitOutcome)> onComplete)
     {
         if (!_dockBot)
         {
@@ -80,7 +208,12 @@ namespace winrt::TerminalApp::implementation
             if (blockReason) *blockReason = "bot_busy";
             return false;
         }
-        _dockBot->control.SendInput(text);
+        if (_dockTerminalSubmitInFlight.contains(_dockBot->control.ContentId()))
+        {
+            if (blockReason) *blockReason = "bot_submit_inflight";
+            return false;
+        }
+        _DockSendInputAndSubmitAsync(_dockBot->control, std::wstring{ text }, "bot-dispatch", std::move(requestId), true, std::move(onComplete));
         return true;
     }
 
@@ -145,7 +278,13 @@ namespace winrt::TerminalApp::implementation
             }
             _dockCandidate = bot;
         }
-        else _dockBot = bot;
+        else
+        {
+            _dockBot = bot;
+            ++_dockBotGeneration;
+            _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
+        }
+        const uint64_t botGeneration = _dockBotGeneration;
         winrt::apartment_context ui;
         co_await winrt::resume_background();
         std::wstring error;
@@ -254,13 +393,40 @@ namespace winrt::TerminalApp::implementation
                 };
             }
             TerminalCaptureCallbacks callbacks;
-            callbacks.status = [owner = std::weak_ptr{bot}](const std::string& status) {
+            callbacks.status = [owner = std::weak_ptr{bot}, weak, queue, botGeneration](const std::string& status) {
                 if (const auto active = owner.lock())
                 {
                     if (status == "BotStored") active->activity.Stored();
-                    else if (status == "BotStarted") active->activity.Started();
-                    else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
-                    else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
+                    else if (status == "BotStarted")
+                    {
+                        active->activity.Started();
+                        if (const auto dq = queue.get())
+                        {
+                            dq.TryEnqueue([weak, botGeneration] {
+                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(true, botGeneration);
+                            });
+                        }
+                    }
+                    else if (status.starts_with("BotAborted:"))
+                    {
+                        active->activity.Aborted(std::stoull(status.substr(11)));
+                        if (const auto dq = queue.get())
+                        {
+                            dq.TryEnqueue([weak, botGeneration] {
+                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(false, botGeneration);
+                            });
+                        }
+                    }
+                    else if (status.starts_with("BotCompleted:"))
+                    {
+                        active->activity.Completed(std::stoull(status.substr(13)));
+                        if (const auto dq = queue.get())
+                        {
+                            dq.TryEnqueue([weak, botGeneration] {
+                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(false, botGeneration);
+                            });
+                        }
+                    }
                     else if (status == "BotBusy")
                         active->activity.Busy();
                 }
@@ -364,11 +530,31 @@ namespace winrt::TerminalApp::implementation
                         });
                         bot->focus.Start();
                     }
-                    bot->control.KeySent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
-                        if (args.KeyDown() && args.VKey() == VK_RETURN)
-                            if (const auto active = owner.lock()) active->activity.Entered();
+                    const uint64_t botContentId = bot->control.ContentId();
+                    bot->control.KeySent([owner = std::weak_ptr{bot}, weak, botContentId](auto&&, const auto& args) {
+                        if (args.KeyDown())
+                        {
+                            if (const auto page = weak.get())
+                            {
+                                if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                    it == page->_dockTerminalSelfInputDepth.end() || it->second <= 0)
+                                {
+                                    ++page->_dockTerminalUserInputSeq[botContentId];
+                                }
+                            }
+                            if (args.VKey() == VK_RETURN)
+                                if (const auto active = owner.lock()) active->activity.Entered();
+                        }
                     });
-                    bot->control.CharSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
+                    bot->control.CharSent([owner = std::weak_ptr{bot}, weak, botContentId](auto&&, const auto& args) {
+                        if (const auto page = weak.get())
+                        {
+                            if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                it == page->_dockTerminalSelfInputDepth.end() || it->second <= 0)
+                            {
+                                ++page->_dockTerminalUserInputSeq[botContentId];
+                            }
+                        }
                         if (const auto active = owner.lock())
                         {
                             const wchar_t ch = args.Character();
@@ -376,7 +562,16 @@ namespace winrt::TerminalApp::implementation
                             else if (ch >= L' ') active->activity.Pasted({ &ch, 1 });
                         }
                     });
-                    bot->control.StringSent([owner = std::weak_ptr{bot}](auto&&, const auto& args) {
+                    bot->control.StringSent([owner = std::weak_ptr{bot}, weak, botContentId](auto&&, const auto& args) {
+                        if (const auto page = weak.get())
+                        {
+                            if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                it != page->_dockTerminalSelfInputDepth.end() && it->second > 0)
+                            {
+                                return; // 排除自身 SendInput 触发的 StringSent 误判
+                            }
+                            ++page->_dockTerminalUserInputSeq[botContentId];
+                        }
                         if (const auto active = owner.lock()) active->activity.Pasted(args.Text());
                     });
                     if (switching)
@@ -405,7 +600,12 @@ namespace winrt::TerminalApp::implementation
             error = L"无法打开助手终端。";
         }
         if (switching) self->_DockCancelBotTransfer();
-        else self->_dockBot.reset();
+        else
+        {
+            self->_dockBot.reset();
+            ++self->_dockBotGeneration;
+            self->_DockUpdateBotExecutingBadge(false, self->_dockBotGeneration);
+        }
         notify(error);
     }
 
@@ -491,6 +691,8 @@ namespace winrt::TerminalApp::implementation
             bot->focus = std::move(old->focus);
         }
         _dockBot = std::exchange(_dockCandidate, nullptr);
+        ++_dockBotGeneration;
+        _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
         _DockOpenBot({}, notify);
         if (old) old->control.Connection().Close();
         notify(L"已切换助手。");
@@ -528,6 +730,8 @@ namespace winrt::TerminalApp::implementation
             std::static_pointer_cast<agent_dock::PageTerminalIdentity>(_dockBot->terminal->holder)->contentId == content)
         {
             _dockBot.reset();
+            ++_dockBotGeneration;
+            _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
             try { _DockCancelBotTransfer(); } catch (...) { LOG_CAUGHT_EXCEPTION(); }
         }
     }

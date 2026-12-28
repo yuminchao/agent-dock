@@ -92,10 +92,11 @@ fn main() {
     });
     let mut audit_error_reported = false;
     let bot_history_only = args.len() == 5;
+    let source_session_id = identity["session_id"].as_str().map(ToString::to_string);
     let mut backend = if bot_history_only {
         Client::for_bot_history(args[1].clone(), pid)
     } else {
-        Client::new(args[1].clone(), pid)
+        Client::new(args[1].clone(), pid).with_source_session_id(source_session_id)
     };
     if run_with_observer(
         std::io::stdin().lock(),

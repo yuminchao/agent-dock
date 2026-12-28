@@ -247,3 +247,59 @@ fn malformed_metadata_and_argument_identity_remain_invalid() {
         Err(-32602)
     );
 }
+
+#[test]
+fn source_session_id_is_injected_for_review_and_schedule_tools() {
+    struct Capture {
+        calls: Vec<(String, Value)>,
+    }
+    impl Backend for Capture {
+        fn source_session_id(&self) -> Option<&str> {
+            Some("{66523131-D22A-48E3-B00F-F56090C11AAE}")
+        }
+        fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str> {
+            self.calls.push((method.to_string(), params));
+            Ok(json!({"id":1,"result":{"ok":true}}))
+        }
+    }
+    let mut bridge = Bridge::default();
+    let mut backend = Capture { calls: Vec::new() };
+    bridge.dispatch(
+        br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}"#,
+        &mut backend,
+    );
+    bridge.dispatch(
+        br#"{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}"#,
+        &mut backend,
+    );
+
+    let send_msg = json!({
+        "jsonrpc":"2.0","id":2,"method":"tools/call",
+        "params":{"name":"send_bot_message","arguments":{"message":"hi"}}
+    });
+    let r1 = bridge
+        .dispatch(&serde_json::to_vec(&send_msg).unwrap(), &mut backend)
+        .unwrap();
+    assert_eq!(r1["result"]["isError"], json!(false));
+
+    let create_sched = json!({
+        "jsonrpc":"2.0","id":3,"method":"tools/call",
+        "params":{"name":"create_scheduled_task","arguments":{"prompt":"check","schedule_type":"cron","preset":"daily","time":"09:00"}}
+    });
+    let r2 = bridge
+        .dispatch(&serde_json::to_vec(&create_sched).unwrap(), &mut backend)
+        .unwrap();
+    assert_eq!(r2["result"]["isError"], json!(false));
+
+    assert_eq!(backend.calls.len(), 2);
+    assert_eq!(backend.calls[0].0, "review.send_message");
+    assert_eq!(
+        backend.calls[0].1["source_session_id"],
+        json!("{66523131-D22A-48E3-B00F-F56090C11AAE}")
+    );
+    assert_eq!(backend.calls[1].0, "schedule.create");
+    assert_eq!(
+        backend.calls[1].1["source_session_id"],
+        json!("{66523131-D22A-48E3-B00F-F56090C11AAE}")
+    );
+}

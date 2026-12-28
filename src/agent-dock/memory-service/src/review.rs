@@ -57,6 +57,12 @@ pub struct ReviewRequest {
     pub reply: Option<String>,
     #[serde(default)]
     pub delivered_at_ms: Option<u64>,
+    #[serde(default)]
+    pub schedule_id: String,
+    #[serde(default)]
+    pub scheduled_for_ms: Option<u64>,
+    #[serde(default)]
+    pub trigger: String,
 }
 
 fn now_ms() -> u64 {
@@ -168,6 +174,9 @@ pub fn create(
         comments: None,
         reply: None,
         delivered_at_ms: None,
+        schedule_id: String::new(),
+        scheduled_for_ms: None,
+        trigger: String::new(),
     };
     let dir = queue_dir(root)?;
     save_atomic(&dir, &item)?;
@@ -284,6 +293,9 @@ pub fn create_message(
         comments: None,
         reply: None,
         delivered_at_ms: None,
+        schedule_id: String::new(),
+        scheduled_for_ms: None,
+        trigger: String::new(),
     };
     save_atomic(&dir, &item)?;
     Ok(json!({
@@ -335,6 +347,82 @@ pub fn reply_message(
         "outcome": outcome,
         "updatedAtMs": item.updated_at_ms
     }))
+}
+
+/// 检查指定 request_id 的队列单文件是否已存在（用于崩溃恢复幂等）。
+pub fn queue_item_exists(root: &Path, request_id: &str) -> bool {
+    if !valid_id(request_id) {
+        return false;
+    }
+    root.join("review-queue")
+        .join(format!("{request_id}.json"))
+        .is_file()
+}
+
+/// 检查指定定时任务是否存在仍处于 pending 或 dispatched 的在途队列单（防重入）。
+pub fn has_inflight_for_schedule(root: &Path, schedule_id: &str) -> bool {
+    let dir = root.join("review-queue");
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(&path)
+                && let Ok(item) = serde_json::from_slice::<ReviewRequest>(&bytes)
+                && item.schedule_id == schedule_id
+                && matches!(item.status.as_str(), "pending" | "dispatched")
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// 将到期的定时任务写入 review-queue（原子写盘，保留 scheduleId / scheduledForMs / trigger）。
+#[allow(clippy::too_many_arguments)]
+pub fn enqueue_scheduled_task(
+    root: &Path,
+    request_id: &str,
+    schedule_id: &str,
+    scheduled_for_ms: u64,
+    trigger: &str,
+    title: &str,
+    prompt: &str,
+    workspace_id: &str,
+    source_session_id: &str,
+    now: u64,
+) -> Result<(), MemoryError> {
+    if !valid_id(request_id) {
+        return Err(MemoryError::InvalidPath);
+    }
+    let dir = queue_dir(root)?;
+    let item = ReviewRequest {
+        request_id: request_id.to_string(),
+        kind: "scheduled_task".to_string(),
+        title: title.to_string(),
+        doc_type: "scheduled_task".to_string(),
+        doc_path: String::new(),
+        workspace_id: workspace_id.to_string(),
+        workspace_path: String::new(),
+        source_session_id: source_session_id.to_string(),
+        source_agent: String::new(),
+        summary: String::new(),
+        focus: String::new(),
+        message: prompt.to_string(),
+        status: "pending".to_string(),
+        created_at_ms: now,
+        updated_at_ms: now,
+        verdict: None,
+        comments: None,
+        reply: None,
+        delivered_at_ms: None,
+        schedule_id: schedule_id.to_string(),
+        scheduled_for_ms: Some(scheduled_for_ms),
+        trigger: trigger.to_string(),
+    };
+    save_atomic(&dir, &item)
 }
 
 /// 列出 Review 任务单摘要，按创建时间倒序排列。

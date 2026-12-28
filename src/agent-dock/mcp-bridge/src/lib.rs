@@ -102,6 +102,9 @@ pub trait Backend {
     fn bot_history_only(&self) -> bool {
         false
     }
+    fn source_session_id(&self) -> Option<&str> {
+        None
+    }
     fn call(&mut self, method: &str, params: Value) -> Result<Value, &'static str>;
 
     /// 查询可用于 MCP 初始化的当前记忆规范。
@@ -169,6 +172,10 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
         Some("submit_review_result") => ("review.submit_result", vec!["request_id", "verdict", "comments"]),
         Some("send_bot_message") => ("review.send_message", vec!["message"]),
         Some("reply_bot_message") => ("review.reply_message", vec!["request_id", "reply"]),
+        Some("create_scheduled_task") => ("schedule.create", vec!["prompt", "schedule_type"]),
+        Some("list_scheduled_tasks") => ("schedule.list", vec![]),
+        Some("update_scheduled_task") => ("schedule.update", vec!["task_id"]),
+        Some("delete_scheduled_task") => ("schedule.delete", vec!["task_id"]),
         _ => return Err(-32602),
     };
     let empty = json!({});
@@ -235,6 +242,91 @@ pub fn tool(p: &Value) -> Result<(&'static str, Value), i32> {
             || o.get("status")
                 .is_some_and(|v| !matches!(v.as_str(), Some("completed" | "failed")))
         {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "schedule.create" {
+        let allowed = [
+            "title",
+            "prompt",
+            "schedule_type",
+            "preset",
+            "time",
+            "weekday",
+            "cron_expr",
+            "run_at",
+            "missed_run_grace_minutes",
+            "creation_key",
+            "enabled",
+        ];
+        if !o.contains_key("prompt")
+            || !o.contains_key("schedule_type")
+            || o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || !a["prompt"].is_string()
+            || !matches!(a["schedule_type"].as_str(), Some("once" | "cron"))
+            || o.get("title").is_some_and(|v| !v.is_string())
+            || o.get("preset")
+                .is_some_and(|v| !matches!(v.as_str(), Some("hourly" | "daily" | "weekdays" | "weekly")))
+            || o.get("time").is_some_and(|v| !v.is_string())
+            || o.get("weekday").is_some_and(|v| !v.as_u64().is_some_and(|n| n <= 7))
+            || o.get("cron_expr").is_some_and(|v| !v.is_string())
+            || o.get("run_at").is_some_and(|v| !v.is_string() && !v.is_u64())
+            || o.get("missed_run_grace_minutes")
+                .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=1440).contains(&n)))
+            || o.get("creation_key").is_some_and(|v| !v.is_string())
+            || o.get("enabled").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "schedule.list" {
+        let allowed = ["enabled_only"];
+        if o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || o.get("enabled_only").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "schedule.update" {
+        let allowed = [
+            "task_id",
+            "title",
+            "prompt",
+            "schedule_type",
+            "preset",
+            "time",
+            "weekday",
+            "cron_expr",
+            "run_at",
+            "missed_run_grace_minutes",
+            "enabled",
+        ];
+        if !o.contains_key("task_id")
+            || o.keys().any(|k| !allowed.contains(&k.as_str()))
+            || !a["task_id"].is_string()
+            || o.get("title").is_some_and(|v| !v.is_string())
+            || o.get("prompt").is_some_and(|v| !v.is_string())
+            || o.get("schedule_type")
+                .is_some_and(|v| !matches!(v.as_str(), Some("once" | "cron")))
+            || o.get("preset")
+                .is_some_and(|v| !matches!(v.as_str(), Some("hourly" | "daily" | "weekdays" | "weekly")))
+            || o.get("time").is_some_and(|v| !v.is_string())
+            || o.get("weekday").is_some_and(|v| !v.as_u64().is_some_and(|n| n <= 7))
+            || o.get("cron_expr").is_some_and(|v| !v.is_string())
+            || o.get("run_at").is_some_and(|v| !v.is_string() && !v.is_u64())
+            || o.get("missed_run_grace_minutes")
+                .is_some_and(|v| !v.as_u64().is_some_and(|n| (1..=1440).contains(&n)))
+            || o.get("enabled").is_some_and(|v| !v.is_boolean())
+        {
+            return Err(-32602);
+        }
+        return Ok((method, a.clone()));
+    }
+    if method == "schedule.delete" {
+        if o.len() != 1 || !a["task_id"].is_string() {
             return Err(-32602);
         }
         return Ok((method, a.clone()));
@@ -403,6 +495,73 @@ fn session_tools(handoff: bool) -> Value {
             "additionalProperties":false
         }
     }));
+    items.push(json!({
+        "name":"create_scheduled_task",
+        "description":"Create a scheduled automation task that Agent Dock will automatically dispatch to the personal Bot assistant when due. Supports one-time schedules (once) and local-timezone recurring schedules (cron or presets hourly/daily/weekdays/weekly).",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "title":{"type":"string","description":"Optional short title for the task"},
+                "prompt":{"type":"string","description":"Instruction text to execute when the schedule fires (non-empty, up to 32000 bytes)"},
+                "schedule_type":{"type":"string","enum":["once","cron"],"description":"Schedule kind: once (one-time) or cron (recurring)"},
+                "preset":{"type":"string","enum":["hourly","daily","weekdays","weekly"],"description":"Optional recurring preset"},
+                "time":{"type":"string","description":"Optional local HH:MM time used with preset (defaults to 09:00)"},
+                "weekday":{"type":"integer","minimum":0,"maximum":7,"description":"Optional weekday for weekly preset (0 or 7 = Sunday, 1 = Monday .. 6 = Saturday)"},
+                "cron_expr":{"type":"string","description":"Standard 5-field local-timezone cron expression (min hour dom month dow)"},
+                "run_at":{"description":"One-time execution time as ISO-8601 string (e.g. 2026-12-28T22:00:00+08:00) or epoch milliseconds"},
+                "missed_run_grace_minutes":{"type":"integer","minimum":1,"maximum":1440,"description":"Grace window in minutes for missed runs (default 30)"},
+                "creation_key":{"type":"string","description":"Optional idempotency key to prevent duplicate creation on retries"},
+                "enabled":{"type":"boolean","description":"Whether the task is enabled (default true)"}
+            },
+            "required":["prompt","schedule_type"],
+            "additionalProperties":false
+        }
+    }));
+    items.push(json!({
+        "name":"list_scheduled_tasks",
+        "description":"List scheduled automation tasks stored in Agent Dock.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "enabled_only":{"type":"boolean"}
+            },
+            "additionalProperties":false
+        }
+    }));
+    items.push(json!({
+        "name":"update_scheduled_task",
+        "description":"Update configuration of an existing scheduled task without overwriting its execution history.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "task_id":{"type":"string"},
+                "title":{"type":"string"},
+                "prompt":{"type":"string"},
+                "schedule_type":{"type":"string","enum":["once","cron"]},
+                "preset":{"type":"string","enum":["hourly","daily","weekdays","weekly"]},
+                "time":{"type":"string"},
+                "weekday":{"type":"integer","minimum":0,"maximum":7},
+                "cron_expr":{"type":"string"},
+                "run_at":{"description":"One-time execution time as ISO-8601 string or epoch milliseconds"},
+                "missed_run_grace_minutes":{"type":"integer","minimum":1,"maximum":1440},
+                "enabled":{"type":"boolean"}
+            },
+            "required":["task_id"],
+            "additionalProperties":false
+        }
+    }));
+    items.push(json!({
+        "name":"delete_scheduled_task",
+        "description":"Delete a scheduled automation task by ID.",
+        "inputSchema":{
+            "type":"object",
+            "properties":{
+                "task_id":{"type":"string"}
+            },
+            "required":["task_id"],
+            "additionalProperties":false
+        }
+    }));
     json!({"tools":items})
 }
 fn bot_tools() -> Value {
@@ -494,7 +653,7 @@ impl Bridge {
                 }
             }
             "tools/call" if self.ready => {
-                let (m, a) = match tool(p) {
+                let (m, mut a) = match tool(p) {
                     Ok(x) => x,
                     Err(e) => return Some(error(id, e)),
                 };
@@ -504,6 +663,21 @@ impl Bridge {
                     || (m == "review.submit_result" && !backend.bot_handoff())
                 {
                     return Some(error(id, -32602));
+                }
+                if matches!(m, "review.create" | "review.send_message" | "schedule.create")
+                    && let Some(sid) = backend.source_session_id()
+                    && let Some(obj) = a.as_object_mut()
+                {
+                    let missing = obj
+                        .get("source_session_id")
+                        .and_then(|v| v.as_str())
+                        .is_none_or(|s| s.trim().is_empty());
+                    if missing {
+                        obj.insert(
+                            "source_session_id".to_string(),
+                            Value::String(sid.to_string()),
+                        );
+                    }
                 }
                 match backend.call(m, a) {
                     Ok(v) => {

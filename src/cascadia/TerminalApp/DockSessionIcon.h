@@ -67,7 +67,7 @@ namespace agent_dock
             using namespace winrt::Windows::UI::Xaml;
             storyboard=Media::Animation::Storyboard{};
             Media::Animation::DoubleAnimation rotation;
-            rotation.From(0.0);rotation.To(360.0);rotation.Duration(DurationHelper::FromTimeSpan(std::chrono::seconds(2)));
+            rotation.From(0.0);rotation.To(360.0);rotation.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(1100)));
             rotation.RepeatBehavior(Media::Animation::RepeatBehaviorHelper::Forever());
             Media::Animation::Storyboard::SetTarget(rotation,view.Children().GetAt(0).as<FrameworkElement>().RenderTransform());
             Media::Animation::Storyboard::SetTargetProperty(rotation,L"Angle");
@@ -161,9 +161,18 @@ namespace agent_dock
                 <Grid.Resources>
                     <ResourceDictionary>
                         <ResourceDictionary.ThemeDictionaries>
-                            <ResourceDictionary x:Key="Default"><SolidColorBrush x:Key="BusyBrush" Color="#238AE6" /></ResourceDictionary>
-                            <ResourceDictionary x:Key="Light"><SolidColorBrush x:Key="BusyBrush" Color="#238AE6" /></ResourceDictionary>
-                            <ResourceDictionary x:Key="HighContrast"><SolidColorBrush x:Key="BusyBrush" Color="{ThemeResource SystemColorWindowTextColor}" /></ResourceDictionary>
+                            <ResourceDictionary x:Key="Default">
+                                <SolidColorBrush x:Key="BusyBrush" Color="#FFFFFFFF" />
+                                <SolidColorBrush x:Key="BusyTrackBrush" Color="#33FFFFFF" />
+                            </ResourceDictionary>
+                            <ResourceDictionary x:Key="Light">
+                                <SolidColorBrush x:Key="BusyBrush" Color="#FF333333" />
+                                <SolidColorBrush x:Key="BusyTrackBrush" Color="#26000000" />
+                            </ResourceDictionary>
+                            <ResourceDictionary x:Key="HighContrast">
+                                <SolidColorBrush x:Key="BusyBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                                <SolidColorBrush x:Key="BusyTrackBrush" Color="Transparent" />
+                            </ResourceDictionary>
                         </ResourceDictionary.ThemeDictionaries>
                     </ResourceDictionary>
                 </Grid.Resources>
@@ -172,7 +181,10 @@ namespace agent_dock
                       AutomationProperties.Name="工作中">
                     <Grid Width="12" Height="12" HorizontalAlignment="Center" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
                         <Grid.RenderTransform><RotateTransform /></Grid.RenderTransform>
-                        <Ellipse Width="12" Height="12" StrokeThickness="2" StrokeDashArray="3,2" Stroke="{ThemeResource BusyBrush}" />
+                        <Ellipse Width="12" Height="12" StrokeThickness="1.8" Stroke="{ThemeResource BusyTrackBrush}" />
+                        <Path Width="12" Height="12" StrokeThickness="1.8" Stroke="{ThemeResource BusyBrush}"
+                              StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Data="M 6,1 A 5,5 0 1 1 1,6" />
                     </Grid>
                 </Grid>
             </Grid>)").as<Controls::Grid>();

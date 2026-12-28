@@ -33,6 +33,7 @@ pub struct Service {
     state: Mutex<State>,
     settings_path: PathBuf,
     organizer_model_gate: Mutex<()>,
+    schedule_gate: Mutex<()>,
 }
 pub struct Connection<'a> {
     service: &'a Service,
@@ -82,6 +83,20 @@ struct Params {
     workspace_path: Option<String>,
     source_session_id: Option<String>,
     source_agent: Option<String>,
+    // 定时任务参数
+    task_id: Option<String>,
+    schedule_id: Option<String>,
+    prompt: Option<String>,
+    schedule_type: Option<String>,
+    preset: Option<String>,
+    time: Option<String>,
+    weekday: Option<u64>,
+    cron_expr: Option<String>,
+    run_at: Option<Value>,
+    missed_run_grace_minutes: Option<u64>,
+    creation_key: Option<String>,
+    enabled_only: Option<bool>,
+    completed_at_ms: Option<u64>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -191,6 +206,7 @@ impl Service {
             }),
             settings_path,
             organizer_model_gate: Mutex::new(()),
+            schedule_gate: Mutex::new(()),
         })
     }
     /// 将身份绑定到连接；只能由可信宿主启动代码调用，禁止直接映射模型输入。
@@ -238,6 +254,18 @@ impl Connection<'_> {
                 | "review.reply_message"
         ) {
             return self.execute_review(&request);
+        }
+        if matches!(
+            request.method.as_str(),
+            "schedule.list"
+                | "schedule.create"
+                | "schedule.update"
+                | "schedule.delete"
+                | "schedule.run_now"
+                | "schedule.tick"
+                | "schedule.record_result"
+        ) {
+            return self.execute_schedule(&request);
         }
         // 捕获先于提交锁；未来整理器通过 dispatch_captured 持有原输入代数。
         let ticket = if self.context.actor == Actor::User {
@@ -322,6 +350,91 @@ impl Connection<'_> {
                     p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
                     p.reply.as_deref().ok_or(MemoryError::InvalidDocument)?,
                     p.status.as_deref(),
+                ),
+                _ => Err(MemoryError::InvalidDocument),
+            }
+        })();
+        crate::diagnostics::event(
+            "memory_request",
+            json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
+            result.is_err(),
+        );
+        match result {
+            Ok(value) => json!({"id":request.id,"result":value}),
+            Err(e) => error(request.id.clone(), code(&e), None),
+        }
+    }
+
+    fn execute_schedule(&self, request: &Request) -> Value {
+        let operation_id = crate::diagnostics::operation_id();
+        let started = std::time::Instant::now();
+        let p = &request.params;
+        let result = (|| -> Result<Value, MemoryError> {
+            let _guard = self
+                .service
+                .schedule_gate
+                .lock()
+                .map_err(|_| MemoryError::Unavailable)?;
+            let root = self
+                .service
+                .settings_path
+                .parent()
+                .ok_or(MemoryError::Unavailable)?;
+            match request.method.as_str() {
+                "schedule.list" => crate::schedule::list(root, p.enabled_only.unwrap_or(false)),
+                "schedule.create" => crate::schedule::create(
+                    root,
+                    &self.context.workspace_id,
+                    p.source_session_id.as_deref(),
+                    crate::schedule::CreateArgs {
+                        title: p.title.as_deref(),
+                        prompt: p.prompt.as_deref().ok_or(MemoryError::InvalidDocument)?,
+                        schedule_type: p
+                            .schedule_type
+                            .as_deref()
+                            .ok_or(MemoryError::InvalidDocument)?,
+                        preset: p.preset.as_deref(),
+                        time: p.time.as_deref(),
+                        weekday: p.weekday,
+                        cron_expr: p.cron_expr.as_deref(),
+                        run_at: p.run_at.as_ref(),
+                        missed_run_grace_minutes: p.missed_run_grace_minutes,
+                        creation_key: p.creation_key.as_deref(),
+                        enabled: p.enabled,
+                    },
+                ),
+                "schedule.update" => crate::schedule::update(
+                    root,
+                    crate::schedule::UpdateArgs {
+                        task_id: p.task_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                        title: p.title.as_deref(),
+                        prompt: p.prompt.as_deref(),
+                        schedule_type: p.schedule_type.as_deref(),
+                        preset: p.preset.as_deref(),
+                        time: p.time.as_deref(),
+                        weekday: p.weekday,
+                        cron_expr: p.cron_expr.as_deref(),
+                        run_at: p.run_at.as_ref(),
+                        missed_run_grace_minutes: p.missed_run_grace_minutes,
+                        enabled: p.enabled,
+                    },
+                ),
+                "schedule.delete" => crate::schedule::delete(
+                    root,
+                    p.task_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                ),
+                "schedule.run_now" => crate::schedule::run_now(
+                    root,
+                    p.task_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                ),
+                "schedule.tick" => crate::schedule::tick(root),
+                "schedule.record_result" => crate::schedule::record_result(
+                    root,
+                    p.schedule_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.request_id.as_deref().ok_or(MemoryError::InvalidPath)?,
+                    p.verdict.as_deref(),
+                    p.summary.as_deref(),
+                    p.completed_at_ms,
                 ),
                 _ => Err(MemoryError::InvalidDocument),
             }

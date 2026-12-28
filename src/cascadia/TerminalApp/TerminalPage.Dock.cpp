@@ -674,8 +674,21 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
         });
+        // 初始化「我的助手」前导动态白色 Loading 槽位（复用动画宿主，仅按真实轮次事件显隐）。
+        {
+            const auto botBadgeSlot = agent_dock::CreateDockSessionLoadingBadge(_dockSidebarPresenter.IconHost, false);
+            sidebar->BotLoadingSlot().Children().Clear();
+            sidebar->BotLoadingSlot().Children().Append(botBadgeSlot);
+            if (botBadgeSlot.Children().Size() > 0)
+            {
+                _dockBotLoadingBadge = make_weak(botBadgeSlot.Children().GetAt(0).as<Windows::UI::Xaml::FrameworkElement>());
+            }
+        }
+        sidebar->AutomationButton().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockShowAutomationDialog(false);
+        });
         sidebar->BotViewQueueMenuItem().Click([weak](auto&&, auto&&) {
-            if (const auto page = weak.get()) page->_DockShowBotQueueDialog();
+            if (const auto page = weak.get()) page->_DockShowAutomationDialog(true);
         });
         sidebar->BotClearQueueMenuItem().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockClearBotQueueDialog();
@@ -1628,7 +1641,12 @@ namespace winrt::TerminalApp::implementation
                         get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"会话已结束或不在当前窗口，无法发送重命名指令。");
                         co_return;
                     }
-                    control.SendInput(winrt::hstring{ command });
+                    if (_dockTerminalSubmitInFlight.contains(control.ContentId()))
+                    {
+                        get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"当前会话正在接收系统消息，请稍后再试。");
+                        co_return;
+                    }
+                    _DockSendInputAndSubmitAsync(control, command, "session-rename", {}, false);
                     get_self<implementation::DockSidebar>(DockNavigation())->StatusText().Text(L"已向会话发送 /rename 指令");
                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Debug, "sidebar", "session-rename-command",
                         L"session=" + sessionId + L" kind=" + std::wstring{ agent_dock::DockAgentName(agentKind) } + L" len=" + std::to_wstring(editedName.size()));
@@ -2424,7 +2442,103 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // 轮询本地 ~/.agent-dock/review-queue 队列：目录扫描在后台线程执行，仅存在待处理任务时切回 UI 线程投递或回推。
+    namespace
+    {
+        // 通过可信本地 memory-service IPC 串行调用 schedule.* 单源接口（供后台线程调用）。
+        agent_dock::HistoryHostResult CallDockScheduleRpc(const std::string& method, const Json::Value& params)
+        {
+            static std::mutex channelGate;
+            static std::shared_ptr<agent_dock::MemoryChannel> sharedChannel;
+            static uint64_t boundEpoch = 0;
+
+            auto& hosts = agent_dock::DockServiceHosts::Shared();
+            std::shared_ptr<agent_dock::MemoryChannel> channel;
+            uint64_t currentEpoch = 0;
+            {
+                std::lock_guard lock{ hosts.gate };
+                auto started = hosts.Ensure();
+                if (!started.ok()) return started;
+                currentEpoch = hosts.epoch;
+            }
+            {
+                std::lock_guard lock{ channelGate };
+                if (!sharedChannel || boundEpoch != currentEpoch)
+                {
+                    auto bound = hosts.host->Bind("agent-dock-bot-default", agent_dock::MemoryActor::User);
+                    if (!bound.result.ok() || !bound.channel) return bound.result;
+                    sharedChannel = std::move(bound.channel);
+                    boundEpoch = currentEpoch;
+                }
+                channel = sharedChannel;
+            }
+            Json::Value req(Json::objectValue);
+            req["id"] = 1;
+            req["method"] = method;
+            req["params"] = params.isObject() ? params : Json::Value(Json::objectValue);
+            auto res = hosts.host->Call(channel, req, 8000);
+            if (!res.ok())
+            {
+                std::lock_guard lock{ channelGate };
+                if (boundEpoch == currentEpoch) sharedChannel.reset();
+            }
+            return res;
+        }
+    }
+
+    // 按当前助手实例世代更新顶部「我的助手」动态白色 Loading 显隐（不因启动历史同步误亮）。
+    void TerminalPage::_DockUpdateBotExecutingBadge(bool executing, uint64_t expectedGeneration) noexcept
+    {
+        try
+        {
+            if (expectedGeneration != 0 && expectedGeneration != _dockBotGeneration) return;
+            if (_dockBotExecuting == executing) return;
+            _dockBotExecuting = executing;
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const auto nextVis = executing ? Windows::UI::Xaml::Visibility::Visible : Windows::UI::Xaml::Visibility::Collapsed;
+            if (sidebar->BotLoadingSlot().Visibility() != nextVis)
+            {
+                sidebar->BotLoadingSlot().Visibility(nextVis);
+            }
+            if (const auto badge = _dockBotLoadingBadge.get())
+            {
+                if (badge.Visibility() != nextVis) badge.Visibility(nextVis);
+            }
+        }
+        catch (...) {}
+    }
+
+    // 复用后台轮询统计刷新左侧栏「自动化」轻量角标。
+    void TerminalPage::_DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept
+    {
+        try
+        {
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            auto label = sidebar->AutomationBadgeLabel();
+            if (enabledSchedules == 0 && activeQueue == 0)
+            {
+                if (label.Visibility() != Windows::UI::Xaml::Visibility::Collapsed)
+                {
+                    label.Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                }
+                return;
+            }
+            std::wstring text;
+            if (enabledSchedules > 0) text += std::to_wstring(enabledSchedules) + L" 定时";
+            if (activeQueue > 0)
+            {
+                if (!text.empty()) text += L" · ";
+                text += std::to_wstring(activeQueue) + L" 排队";
+            }
+            label.Text(hstring{ text });
+            if (label.Visibility() != Windows::UI::Xaml::Visibility::Visible)
+            {
+                label.Visibility(Windows::UI::Xaml::Visibility::Visible);
+            }
+        }
+        catch (...) {}
+    }
+
+    // 轮询定时任务与本地 ~/.agent-dock/review-queue 队列：评估与扫描在后台线程执行，投递/回推按终端串行两阶段提交。
     void TerminalPage::_DockPollReviewQueue() noexcept
     {
         try
@@ -2438,31 +2552,63 @@ namespace winrt::TerminalApp::implementation
             const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
             const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
             std::thread([weak = get_weak(), queue, queueDir]() {
+                size_t enabledSchedules = 0;
+                size_t activeQueueCount = 0;
                 std::optional<agent_dock::ReviewQueueItem> nextPending;
                 std::vector<agent_dock::ReviewQueueItem> reviewedItems;
                 try
                 {
-                    const auto items = agent_dock::LoadReviewQueue(queueDir);
+                    // 1. 后台触发 Rust 单源定时任务 tick（幂等入队并推进计划）。
+                    const auto tickRes = CallDockScheduleRpc("schedule.tick", Json::Value(Json::objectValue));
+                    if (tickRes.ok() && tickRes.response["result"].isObject())
+                    {
+                        enabledSchedules = static_cast<size_t>(tickRes.response["result"].get("enabledCount", 0).asUInt64());
+                    }
+
+                    // 2. 扫描本地队列，优先把已完成的定时任务结果幂等回写到 Rust schedules.json 再置 delivered。
+                    auto items = agent_dock::LoadReviewQueue(queueDir);
+                    for (auto& item : items)
+                    {
+                        if (item.kind == "scheduled_task" && item.status == "reviewed")
+                        {
+                            Json::Value recParams(Json::objectValue);
+                            recParams["schedule_id"] = item.scheduleId;
+                            recParams["request_id"] = item.requestId;
+                            recParams["verdict"] = item.verdict.empty() ? "completed" : item.verdict;
+                            recParams["summary"] = !item.reply.empty() ? item.reply : item.comments;
+                            recParams["completed_at_ms"] = Json::UInt64(item.updatedAtMs ? item.updatedAtMs : agent_dock::review_detail::NowMs());
+                            const auto recRes = CallDockScheduleRpc("schedule.record_result", recParams);
+                            if (recRes.ok())
+                            {
+                                item.status = "delivered";
+                                item.deliveredAtMs = agent_dock::review_detail::NowMs();
+                                item.updatedAtMs = item.deliveredAtMs;
+                                agent_dock::SaveReviewQueueItem(queueDir, item);
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "schedule-result-recorded",
+                                    L"request_id=" + agent_dock::review_detail::Utf8ToWide(item.requestId) +
+                                    L" schedule_id=" + agent_dock::review_detail::Utf8ToWide(item.scheduleId));
+                            }
+                        }
+                    }
+
+                    for (const auto& item : items)
+                    {
+                        if (item.status == "pending" || item.status == "dispatched") ++activeQueueCount;
+                    }
                     if (!items.empty())
                     {
                         nextPending = agent_dock::SelectNextPendingReview(items);
-                        reviewedItems = agent_dock::SelectReviewedItems(items);
+                        for (const auto& item : agent_dock::SelectReviewedItems(items))
+                        {
+                            if (item.kind != "scheduled_task") reviewedItems.push_back(item);
+                        }
                     }
                 }
                 catch (...) {}
 
-                if (!nextPending && reviewedItems.empty())
-                {
-                    if (const auto page = weak.get())
-                    {
-                        page->_dockReviewPollInFlight.store(false, std::memory_order_release);
-                    }
-                    return;
-                }
-
                 if (const auto dispatcher = queue.get())
                 {
-                    dispatcher.TryEnqueue([weak, queueDir, next = std::move(nextPending), reviewed = std::move(reviewedItems)] {
+                    dispatcher.TryEnqueue([weak, queueDir, enabledSchedules, activeQueueCount, next = std::move(nextPending), reviewed = std::move(reviewedItems)] {
                         const auto page = weak.get();
                         if (!page) return;
                         const auto releaseFlag = wil::scope_exit([&] {
@@ -2470,38 +2616,81 @@ namespace winrt::TerminalApp::implementation
                         });
                         try
                         {
+                            page->_DockUpdateAutomationBadge(enabledSchedules, activeQueueCount);
                             if (!page->_dockWorkbench) return;
+                            if (!next && reviewed.empty()) return;
                             const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
 
-                            // 1. 投递 pending 任务给助手（串行 FIFO）。
-                            if (next)
+                            // 1. 投递 pending 任务给助手（串行 FIFO；仅在两阶段均成功后落盘 dispatched）。
+                            if (next && page->_dockDispatchingRequestId.empty())
                             {
                                 if (page->_dockBot)
                                 {
-                                    auto updated = *next;
-                                    updated.status = "dispatched";
-                                    updated.updatedAtMs = agent_dock::review_detail::NowMs();
-                                    const auto prompt = agent_dock::FormatBotReviewPrompt(updated) + L"\r";
-                                    std::string blockReason;
-                                    if (page->_DockSendInputToBotIfIdle(hstring{ prompt }, &blockReason))
+                                    // 发送前二次核验文件仍存在且仍为 pending（防旧快照投递已删任务）。
+                                    const auto fresh = agent_dock::LoadReviewQueueItem(queueDir, next->requestId);
+                                    if (fresh && fresh->status == "pending")
                                     {
-                                        agent_dock::SaveReviewQueueItem(queueDir, updated);
-                                        page->_dockReviewWakePendingId.clear();
-                                        page->_dockLastReviewDeferKey.clear();
-                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
-                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(updated.requestId) +
-                                            L" title=" + agent_dock::review_detail::Utf8ToWide(updated.title));
-                                        sidebar->StatusText().Text(L"已将 Review 请求投递给助手：" + hstring{ agent_dock::review_detail::Utf8ToWide(updated.title) });
-                                    }
-                                    else
-                                    {
-                                        const auto deferKey = next->requestId + "|" + blockReason;
-                                        if (page->_dockLastReviewDeferKey != deferKey)
+                                        const auto prompt = agent_dock::FormatBotReviewPrompt(*fresh);
+                                        const auto reqId = fresh->requestId;
+                                        const auto reqTitle = fresh->title;
+                                        const auto reqKind = fresh->kind;
+                                        const uint64_t botGen = page->_dockBotGeneration;
+                                        std::string blockReason;
+                                        page->_dockDispatchingRequestId = reqId;
+                                        const bool started = page->_DockSendInputToBotIfIdle(
+                                            hstring{ prompt },
+                                            &blockReason,
+                                            reqId,
+                                            [weak, queueDir, reqId, reqTitle, reqKind, botGen](DockSubmitOutcome outcome) {
+                                                const auto self = weak.get();
+                                                if (!self) return;
+                                                if (self->_dockDispatchingRequestId == reqId) self->_dockDispatchingRequestId.clear();
+                                                const auto sb = get_self<implementation::DockSidebar>(self->DockNavigation());
+                                                if (outcome == DockSubmitOutcome::Submitted)
+                                                {
+                                                    if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
+                                                    {
+                                                        cur->status = "dispatched";
+                                                        cur->updatedAtMs = agent_dock::review_detail::NowMs();
+                                                        agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                    }
+                                                    self->_dockReviewWakePendingId.clear();
+                                                    self->_dockLastReviewDeferKey.clear();
+                                                    self->_DockUpdateBotExecutingBadge(true, botGen);
+                                                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
+                                                        L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
+                                                        L" kind=" + agent_dock::review_detail::Utf8ToWide(reqKind) +
+                                                        L" title=" + agent_dock::review_detail::Utf8ToWide(reqTitle));
+                                                    const std::wstring prefix = reqKind == "message"
+                                                        ? L"已将消息投递给助手："
+                                                        : (reqKind == "scheduled_task" ? L"已将定时任务投递给助手：" : L"已将 Review 请求投递给助手：");
+                                                    sb->StatusText().Text(hstring{ prefix + agent_dock::review_detail::Utf8ToWide(reqTitle) });
+                                                }
+                                                else if (outcome == DockSubmitOutcome::BodyOnlySkippedEnter)
+                                                {
+                                                    // 阶段 1 已写正文但阶段 2 跳过回车：记 failed 释放 FIFO，禁止盲目重发正文。
+                                                    if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
+                                                    {
+                                                        cur->status = "failed";
+                                                        cur->verdict = "failed";
+                                                        cur->comments = "正文已写入助手终端但未完成回车提交，请检查助手终端。";
+                                                        cur->updatedAtMs = agent_dock::review_detail::NowMs();
+                                                        agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                    }
+                                                    sb->StatusText().Text(L"任务正文已写入但未完成回车提交，已标记失败以免阻塞队列");
+                                                }
+                                            });
+                                        if (!started)
                                         {
-                                            page->_dockLastReviewDeferKey = deferKey;
-                                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
-                                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
-                                                L" reason=" + agent_dock::review_detail::Utf8ToWide(blockReason));
+                                            page->_dockDispatchingRequestId.clear();
+                                            const auto deferKey = next->requestId + "|" + blockReason;
+                                            if (page->_dockLastReviewDeferKey != deferKey)
+                                            {
+                                                page->_dockLastReviewDeferKey = deferKey;
+                                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
+                                                    L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
+                                                    L" reason=" + agent_dock::review_detail::Utf8ToWide(blockReason));
+                                            }
                                         }
                                     }
                                 }
@@ -2515,7 +2704,7 @@ namespace winrt::TerminalApp::implementation
                                         agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-wake-bot",
                                             L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
                                             L" agent=" + state.agent);
-                                        sidebar->StatusText().Text(L"收到 Review 请求，正在唤醒助手…");
+                                        sidebar->StatusText().Text(L"收到助手任务，正在唤醒助手…");
                                         page->_DockOpenBot(paths.at(state.agent), [weak](std::wstring message) {
                                             if (const auto self = weak.get())
                                                 get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(hstring{ message });
@@ -2530,14 +2719,16 @@ namespace winrt::TerminalApp::implementation
                                             agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
                                                 L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) + L" reason=bot_not_configured");
                                         }
-                                        sidebar->StatusText().Text(L"收到 Review 请求，请先在 Bots 中配置助手");
+                                        sidebar->StatusText().Text(L"收到助手任务，请先在 Bots 中配置助手");
                                     }
                                 }
                             }
 
-                            // 2. 将助手已完成评审的 reviewed 任务自动回推原会话。
+                            // 2. 将助手已完成的 reviewed 任务自动回推原会话（每终端每轮至多投递 1 条，两阶段成功后才落盘 delivered）。
+                            std::unordered_set<uint64_t> scheduledThisTick;
                             for (const auto& item : reviewed)
                             {
+                                if (page->_dockDeliveringRequestIds.contains(item.requestId)) continue;
                                 const auto targetSessionId = agent_dock::review_detail::Utf8ToWide(item.sourceSessionId);
                                 const auto targetWorkspaceId = agent_dock::review_detail::Utf8ToWide(item.workspaceId);
                                 Microsoft::Terminal::Control::TermControl targetControl{ nullptr };
@@ -2583,26 +2774,64 @@ namespace winrt::TerminalApp::implementation
                                         return it->second->lastBusy.load(std::memory_order_relaxed);
                                     return false;
                                 }();
-                                if (targetControl && !resolvedSessionId.empty() && !sourceBusy)
+                                const uint64_t targetContentId = targetControl ? targetControl.ContentId() : 0;
+                                const bool terminalBusy = targetControl &&
+                                    (page->_dockTerminalSubmitInFlight.contains(targetContentId) || scheduledThisTick.contains(targetContentId));
+                                if (targetControl && !resolvedSessionId.empty() && !sourceBusy && !terminalBusy)
                                 {
-                                    auto updated = item;
-                                    updated.status = "delivered";
-                                    updated.deliveredAtMs = agent_dock::review_detail::NowMs();
-                                    updated.updatedAtMs = updated.deliveredAtMs;
-                                    if (agent_dock::SaveReviewQueueItem(queueDir, updated))
-                                    {
-                                        page->_dockLastReviewDeliverDeferKey.clear();
-                                        targetControl.SendInput(hstring{ agent_dock::FormatSourceReviewFeedback(updated) + L"\r" });
-                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-delivered",
-                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(updated.requestId) +
-                                            L" target_session=" + resolvedSessionId +
-                                            L" verdict=" + agent_dock::review_detail::Utf8ToWide(updated.verdict));
-                                        sidebar->StatusText().Text(L"助手已完成 Review，评审意见已回传给原会话");
-                                    }
+                                    const auto fresh = agent_dock::LoadReviewQueueItem(queueDir, item.requestId);
+                                    if (!fresh || fresh->status != "reviewed") continue;
+                                    scheduledThisTick.insert(targetContentId);
+                                    page->_dockDeliveringRequestIds.insert(fresh->requestId);
+                                    const auto reqId = fresh->requestId;
+                                    const auto reqKind = fresh->kind;
+                                    const auto reqVerdict = fresh->verdict;
+                                    page->_DockSendInputAndSubmitAsync(
+                                        targetControl,
+                                        agent_dock::FormatSourceReviewFeedback(*fresh),
+                                        "source-deliver",
+                                        reqId,
+                                        false,
+                                        [weak, queueDir, reqId, reqKind, reqVerdict, resolvedSessionId](DockSubmitOutcome outcome) {
+                                            const auto self = weak.get();
+                                            if (!self) return;
+                                            self->_dockDeliveringRequestIds.erase(reqId);
+                                            const auto sb = get_self<implementation::DockSidebar>(self->DockNavigation());
+                                            if (outcome == DockSubmitOutcome::Submitted)
+                                            {
+                                                if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "reviewed")
+                                                {
+                                                    cur->status = "delivered";
+                                                    cur->deliveredAtMs = agent_dock::review_detail::NowMs();
+                                                    cur->updatedAtMs = cur->deliveredAtMs;
+                                                    agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                }
+                                                self->_dockLastReviewDeliverDeferKey.clear();
+                                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-delivered",
+                                                    L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
+                                                    L" target_session=" + resolvedSessionId +
+                                                    L" verdict=" + agent_dock::review_detail::Utf8ToWide(reqVerdict));
+                                                sb->StatusText().Text(reqKind == "message"
+                                                    ? L"助手已回复消息，内容已回传给原会话"
+                                                    : L"助手已完成 Review，评审意见已回传给原会话");
+                                            }
+                                            else if (outcome == DockSubmitOutcome::BodyOnlySkippedEnter)
+                                            {
+                                                if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "reviewed")
+                                                {
+                                                    cur->status = "deliver_failed";
+                                                    cur->updatedAtMs = agent_dock::review_detail::NowMs();
+                                                    agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                }
+                                                sb->StatusText().Text(L"回推正文已写入但未完成回车提交，请在自动化队列查看完整回复");
+                                            }
+                                        });
                                 }
                                 else
                                 {
-                                    const std::string reason = !targetControl ? "target_session_not_found" : "target_session_busy";
+                                    const std::string reason = !targetControl
+                                        ? "target_session_not_found"
+                                        : (terminalBusy ? "target_submit_inflight" : "target_session_busy");
                                     const auto deferKey = item.requestId + "|" + reason;
                                     if (page->_dockLastReviewDeliverDeferKey != deferKey)
                                     {
@@ -2718,11 +2947,11 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // 弹出「我的助手」当前消息队列查看对话框，支持刷新、单条删除与清空队列。
-    // Args: 无。
+    // 打开左侧栏「自动化」双 Tab 统一管理弹窗（定时任务 + 消息队列）。
+    // Args: initialQueueTab 为 true 时默认切换到「消息队列」Tab。
     // Returns: 异步协程。
     // Raises: 无；异常记录至侧栏状态。
-    safe_void_coroutine TerminalPage::_DockShowBotQueueDialog()
+    safe_void_coroutine TerminalPage::_DockShowAutomationDialog(bool initialQueueTab)
     {
         const auto lifetime = get_strong();
         using namespace Windows::UI::Xaml;
@@ -2733,135 +2962,719 @@ namespace winrt::TerminalApp::implementation
             const auto presenter = _dialogPresenter.get();
             if (!presenter) co_return;
             const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
+            const auto dispatcher = Windows::System::DispatcherQueue::GetForCurrentThread();
+
+            struct AutomationDialogState
+            {
+                std::atomic<bool> closed{ false };
+                std::atomic<uint64_t> scheduleGen{ 0 };
+                std::atomic<uint64_t> queueGen{ 0 };
+                bool editing{ false };
+                std::string editingTaskId;
+                std::vector<Json::Value> tasks;
+                std::vector<agent_dock::ReviewQueueItem> queueItems;
+                std::unordered_set<std::string> expandedTaskIds;
+            };
+            auto state = std::make_shared<AutomationDialogState>();
+
             ContentDialog dialog;
-            dialog.Title(box_value(L"我的助手 · 当前消息队列"));
-            dialog.PrimaryButtonText(L"清空队列");
+            dialog.Title(box_value(L"自动化 · 定时任务与消息队列"));
             dialog.CloseButtonText(L"关闭");
             dialog.DefaultButton(ContentDialogButton::Close);
 
             StackPanel root;
-            root.Spacing(8);
-            root.MinWidth(480);
+            root.Spacing(10);
+            root.MinWidth(560);
+            root.MaxWidth(640);
 
-            TextBlock summary;
-            summary.Opacity(0.8);
-            summary.FontSize(12);
-            root.Children().Append(summary);
+            // 顶部双 Tab 切换栏
+            StackPanel tabBar;
+            tabBar.Orientation(Orientation::Horizontal);
+            tabBar.Spacing(8);
+            Button schedTabBtn;
+            schedTabBtn.Content(box_value(L"定时任务"));
+            Button queueTabBtn;
+            queueTabBtn.Content(box_value(L"消息队列"));
+            tabBar.Children().Append(schedTabBtn);
+            tabBar.Children().Append(queueTabBtn);
+            root.Children().Append(tabBar);
 
-            ScrollViewer scroller;
-            scroller.MaxHeight(360);
-            StackPanel listPanel;
-            listPanel.Spacing(6);
-            scroller.Content(listPanel);
-            root.Children().Append(scroller);
+            // ================= Tab 1: 定时任务 =================
+            StackPanel schedPanel;
+            schedPanel.Spacing(8);
 
-            auto populate = std::make_shared<std::function<void()>>();
-            *populate = [weak = get_weak(), queueDir, summary, listPanel, dialog, populate]() {
-                listPanel.Children().Clear();
-                auto items = agent_dock::LoadReviewQueue(queueDir);
-                std::reverse(items.begin(), items.end());
-                size_t pendingCount = 0, reviewedCount = 0, deliveredCount = 0;
-                for (const auto& item : items)
+            Grid schedToolbar;
+            ColumnDefinition st0, st1, st2;
+            st0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            st1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+            st2.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+            schedToolbar.ColumnDefinitions().Append(st0);
+            schedToolbar.ColumnDefinitions().Append(st1);
+            schedToolbar.ColumnDefinitions().Append(st2);
+
+            TextBlock schedSummary;
+            schedSummary.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+            schedSummary.Opacity(0.8);
+            schedSummary.FontSize(12);
+            Grid::SetColumn(schedSummary, 0);
+            schedToolbar.Children().Append(schedSummary);
+
+            Button newTaskBtn;
+            newTaskBtn.Content(box_value(L"+ 新建任务"));
+            newTaskBtn.Margin(Windows::UI::Xaml::Thickness{ 6, 0, 0, 0 });
+            Grid::SetColumn(newTaskBtn, 1);
+            schedToolbar.Children().Append(newTaskBtn);
+
+            Button refreshSchedBtn;
+            refreshSchedBtn.Content(box_value(L"刷新"));
+            refreshSchedBtn.Margin(Windows::UI::Xaml::Thickness{ 6, 0, 0, 0 });
+            Grid::SetColumn(refreshSchedBtn, 2);
+            schedToolbar.Children().Append(refreshSchedBtn);
+            schedPanel.Children().Append(schedToolbar);
+
+            // 内嵌新建/编辑表单（打开时不覆盖用户草稿）
+            Border formCard;
+            formCard.Visibility(Visibility::Collapsed);
+            formCard.Padding(Windows::UI::Xaml::Thickness{ 10, 8, 10, 8 });
+            formCard.CornerRadius(Windows::UI::Xaml::CornerRadius{ 6, 6, 6, 6 });
+            formCard.BorderThickness(Windows::UI::Xaml::Thickness{ 1, 1, 1, 1 });
+            formCard.BorderBrush(Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).as<Media::Brush>());
+
+            StackPanel formStack;
+            formStack.Spacing(6);
+            TextBlock formHeader;
+            formHeader.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            formStack.Children().Append(formHeader);
+
+            TextBox titleBox;
+            titleBox.Header(box_value(L"任务名称（可选）"));
+            titleBox.PlaceholderText(L"例如：工作日早间日志巡检");
+            formStack.Children().Append(titleBox);
+
+            Grid typeGrid;
+            typeGrid.ColumnSpacing(8);
+            ColumnDefinition tg0, tg1;
+            tg0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            tg1.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            typeGrid.ColumnDefinitions().Append(tg0);
+            typeGrid.ColumnDefinitions().Append(tg1);
+
+            ComboBox modeCombo;
+            modeCombo.Header(box_value(L"触发方式"));
+            modeCombo.HorizontalAlignment(HorizontalAlignment::Stretch);
+            modeCombo.Items().Append(box_value(L"每天 (daily)"));
+            modeCombo.Items().Append(box_value(L"工作日 (weekdays)"));
+            modeCombo.Items().Append(box_value(L"每小时 (hourly)"));
+            modeCombo.Items().Append(box_value(L"每周一 (weekly)"));
+            modeCombo.Items().Append(box_value(L"自定义 Cron"));
+            modeCombo.Items().Append(box_value(L"一次性定时 (once)"));
+            modeCombo.SelectedIndex(0);
+            Grid::SetColumn(modeCombo, 0);
+            typeGrid.Children().Append(modeCombo);
+
+            TextBox exprBox;
+            exprBox.Header(box_value(L"时间 / Cron 表达式"));
+            exprBox.PlaceholderText(L"HH:MM 或 5段Cron 或 YYYY-MM-DD HH:MM");
+            exprBox.Text(L"09:00");
+            Grid::SetColumn(exprBox, 1);
+            typeGrid.Children().Append(exprBox);
+            formStack.Children().Append(typeGrid);
+
+            Grid optGrid;
+            optGrid.ColumnSpacing(8);
+            ColumnDefinition og0, og1;
+            og0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            og1.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            optGrid.ColumnDefinitions().Append(og0);
+            optGrid.ColumnDefinitions().Append(og1);
+
+            TextBox graceBox;
+            graceBox.Header(box_value(L"错过宽限期（分钟）"));
+            graceBox.Text(L"30");
+            Grid::SetColumn(graceBox, 0);
+            optGrid.Children().Append(graceBox);
+
+            CheckBox enabledBox;
+            enabledBox.Content(box_value(L"启用该定时任务"));
+            enabledBox.IsChecked(true);
+            enabledBox.VerticalAlignment(VerticalAlignment::Bottom);
+            Grid::SetColumn(enabledBox, 1);
+            optGrid.Children().Append(enabledBox);
+            formStack.Children().Append(optGrid);
+
+            TextBox promptBox;
+            promptBox.Header(box_value(L"执行指令（Prompt）"));
+            promptBox.PlaceholderText(L"输入任务到期后交由「我的助手」执行的自然语言指令");
+            promptBox.AcceptsReturn(true);
+            promptBox.TextWrapping(TextWrapping::Wrap);
+            promptBox.MinHeight(72);
+            promptBox.MaxHeight(140);
+            formStack.Children().Append(promptBox);
+
+            TextBlock formError;
+            formError.Foreground(Media::SolidColorBrush{ Windows::UI::Colors::OrangeRed() });
+            formError.FontSize(12);
+            formError.Visibility(Visibility::Collapsed);
+            formStack.Children().Append(formError);
+
+            StackPanel formBtns;
+            formBtns.Orientation(Orientation::Horizontal);
+            formBtns.Spacing(8);
+            Button saveTaskBtn;
+            saveTaskBtn.Content(box_value(L"保存任务"));
+            Button cancelTaskBtn;
+            cancelTaskBtn.Content(box_value(L"取消"));
+            formBtns.Children().Append(saveTaskBtn);
+            formBtns.Children().Append(cancelTaskBtn);
+            formStack.Children().Append(formBtns);
+
+            formCard.Child(formStack);
+            schedPanel.Children().Append(formCard);
+
+            ListView schedList;
+            schedList.SelectionMode(ListViewSelectionMode::None);
+            schedList.MaxHeight(360);
+            schedPanel.Children().Append(schedList);
+
+            // ================= Tab 2: 消息队列 =================
+            StackPanel queuePanel;
+            queuePanel.Spacing(8);
+
+            Grid queueToolbar;
+            ColumnDefinition qt0, qt1, qt2, qt3;
+            qt0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+            qt1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+            qt2.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+            qt3.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+            queueToolbar.ColumnDefinitions().Append(qt0);
+            queueToolbar.ColumnDefinitions().Append(qt1);
+            queueToolbar.ColumnDefinitions().Append(qt2);
+            queueToolbar.ColumnDefinitions().Append(qt3);
+
+            TextBlock queueSummary;
+            queueSummary.VerticalAlignment(VerticalAlignment::Center);
+            queueSummary.Opacity(0.8);
+            queueSummary.FontSize(12);
+            Grid::SetColumn(queueSummary, 0);
+            queueToolbar.Children().Append(queueSummary);
+
+            Button clearDoneBtn;
+            clearDoneBtn.Content(box_value(L"清理已完成"));
+            clearDoneBtn.Margin(Windows::UI::Xaml::Thickness{ 6, 0, 0, 0 });
+            Grid::SetColumn(clearDoneBtn, 1);
+            queueToolbar.Children().Append(clearDoneBtn);
+
+            Button forceClearBtn;
+            forceClearBtn.Content(box_value(L"强制清空"));
+            forceClearBtn.Margin(Windows::UI::Xaml::Thickness{ 6, 0, 0, 0 });
+            Grid::SetColumn(forceClearBtn, 2);
+            queueToolbar.Children().Append(forceClearBtn);
+
+            Button refreshQueueBtn;
+            refreshQueueBtn.Content(box_value(L"刷新"));
+            refreshQueueBtn.Margin(Windows::UI::Xaml::Thickness{ 6, 0, 0, 0 });
+            Grid::SetColumn(refreshQueueBtn, 3);
+            queueToolbar.Children().Append(refreshQueueBtn);
+            queuePanel.Children().Append(queueToolbar);
+
+            ListView queueList;
+            queueList.SelectionMode(ListViewSelectionMode::None);
+            queueList.MaxHeight(360);
+            queuePanel.Children().Append(queueList);
+
+            root.Children().Append(schedPanel);
+            root.Children().Append(queuePanel);
+
+            auto switchTab = [schedPanel, queuePanel, schedTabBtn, queueTabBtn](bool showQueue) {
+                schedPanel.Visibility(showQueue ? Visibility::Collapsed : Visibility::Visible);
+                queuePanel.Visibility(showQueue ? Visibility::Visible : Visibility::Collapsed);
+                schedTabBtn.FontWeight(showQueue ? Windows::UI::Text::FontWeights::Normal() : Windows::UI::Text::FontWeights::SemiBold());
+                queueTabBtn.FontWeight(showQueue ? Windows::UI::Text::FontWeights::SemiBold() : Windows::UI::Text::FontWeights::Normal());
+            };
+            switchTab(initialQueueTab);
+
+            // 使用独立刷新回调指针，弹窗关闭时置空防引用环泄漏。
+            auto refreshSchedules = std::make_shared<std::function<void()>>();
+            auto refreshQueue = std::make_shared<std::function<void()>>();
+            std::weak_ptr<std::function<void()>> weakRefreshSched = refreshSchedules;
+            std::weak_ptr<std::function<void()>> weakRefreshQueue = refreshQueue;
+
+            auto openForm = [state, formCard, formHeader, titleBox, modeCombo, exprBox, graceBox, enabledBox, promptBox, formError](const Json::Value* existing) {
+                state->editing = true;
+                formError.Visibility(Visibility::Collapsed);
+                if (!existing)
                 {
-                    if (item.status == "pending" || item.status == "dispatched") ++pendingCount;
-                    else if (item.status == "reviewed") ++reviewedCount;
-                    else if (item.status == "delivered") ++deliveredCount;
+                    state->editingTaskId.clear();
+                    formHeader.Text(L"新建定时任务");
+                    titleBox.Text(L"");
+                    modeCombo.SelectedIndex(0);
+                    exprBox.Text(L"09:00");
+                    graceBox.Text(L"30");
+                    enabledBox.IsChecked(true);
+                    promptBox.Text(L"");
                 }
-                summary.Text(hstring{
-                    L"共 " + std::to_wstring(items.size()) +
-                    L" 条 | 待处理 " + std::to_wstring(pendingCount) +
-                    L" | 待回推 " + std::to_wstring(reviewedCount) +
-                    L" | 已完成 " + std::to_wstring(deliveredCount) });
-                dialog.IsPrimaryButtonEnabled(!items.empty());
-                if (items.empty())
+                else
                 {
-                    TextBlock empty;
-                    empty.Text(L"当前消息队列为空。");
-                    empty.Opacity(0.7);
-                    empty.Margin(Windows::UI::Xaml::Thickness{ 0, 12, 0, 12 });
-                    listPanel.Children().Append(empty);
-                    return;
+                    state->editingTaskId = existing->get("id", "").asString();
+                    formHeader.Text(L"编辑定时任务");
+                    titleBox.Text(hstring{ agent_dock::review_detail::Utf8ToWide(existing->get("title", "").asString()) });
+                    const auto stype = existing->get("scheduleType", "cron").asString();
+                    const auto preset = existing->isMember("preset") && (*existing)["preset"].isString() ? (*existing)["preset"].asString() : "";
+                    if (stype == "once")
+                    {
+                        modeCombo.SelectedIndex(5);
+                        const auto nextLocal = existing->get("nextRunAtLocal", "").asString();
+                        exprBox.Text(hstring{ agent_dock::review_detail::Utf8ToWide(nextLocal) });
+                    }
+                    else if (preset == "daily")
+                    {
+                        modeCombo.SelectedIndex(0);
+                        exprBox.Text(L"09:00");
+                    }
+                    else if (preset == "weekdays")
+                    {
+                        modeCombo.SelectedIndex(1);
+                        exprBox.Text(L"09:00");
+                    }
+                    else if (preset == "hourly")
+                    {
+                        modeCombo.SelectedIndex(2);
+                        exprBox.Text(L"00:00");
+                    }
+                    else if (preset == "weekly")
+                    {
+                        modeCombo.SelectedIndex(3);
+                        exprBox.Text(L"09:00");
+                    }
+                    else
+                    {
+                        modeCombo.SelectedIndex(4);
+                        exprBox.Text(hstring{ agent_dock::review_detail::Utf8ToWide(existing->get("cronExpr", "").asString()) });
+                    }
+                    graceBox.Text(hstring{ std::to_wstring(existing->get("missedRunGraceMinutes", 30).asUInt64()) });
+                    enabledBox.IsChecked(existing->get("enabled", true).asBool());
+                    promptBox.Text(hstring{ agent_dock::review_detail::Utf8ToWide(existing->get("prompt", "").asString()) });
                 }
-                for (const auto& item : items)
-                {
-                    Border card;
-                    card.Padding(Windows::UI::Xaml::Thickness{ 10, 8, 10, 8 });
-                    card.CornerRadius(Windows::UI::Xaml::CornerRadius{ 6, 6, 6, 6 });
-                    card.BorderThickness(Windows::UI::Xaml::Thickness{ 1, 1, 1, 1 });
-                    card.BorderBrush(Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).as<Windows::UI::Xaml::Media::Brush>());
+                formCard.Visibility(Visibility::Visible);
+            };
 
-                    Grid row;
-                    ColumnDefinition col0, col1;
-                    col0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
-                    col1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
-                    row.ColumnDefinitions().Append(col0);
-                    row.ColumnDefinitions().Append(col1);
+            *refreshSchedules = [weak = get_weak(), state, dispatcher, schedSummary, schedList, weakRefreshSched, weakRefreshQueue, openForm]() {
+                if (state->closed.load(std::memory_order_acquire)) return;
+                const uint64_t gen = ++state->scheduleGen;
+                std::thread([weak, state, dispatcher, schedSummary, schedList, weakRefreshSched, weakRefreshQueue, openForm, gen]() {
+                    const auto res = CallDockScheduleRpc("schedule.list", Json::Value(Json::objectValue));
+                    std::vector<Json::Value> tasks;
+                    if (res.ok() && res.response["result"]["tasks"].isArray())
+                    {
+                        for (const auto& t : res.response["result"]["tasks"]) tasks.push_back(t);
+                    }
+                    dispatcher.TryEnqueue([weak, state, dispatcher, schedSummary, schedList, weakRefreshSched, weakRefreshQueue, openForm, gen, tasks = std::move(tasks)]() mutable {
+                        if (state->closed.load(std::memory_order_acquire) || gen != state->scheduleGen.load()) return;
+                        state->tasks = std::move(tasks);
+                        size_t enabledCount = 0;
+                        for (const auto& t : state->tasks) if (t.get("enabled", false).asBool()) ++enabledCount;
+                        schedSummary.Text(hstring{
+                            L"共 " + std::to_wstring(state->tasks.size()) + L" 条任务 | 已启用 " + std::to_wstring(enabledCount) + L" 条" });
 
-                    StackPanel info;
-                    info.Spacing(3);
-                    const std::wstring kindLabel = item.kind == "message" ? L"[消息] " : L"[Review] ";
-                    const std::wstring titleText = !item.title.empty()
-                        ? agent_dock::review_detail::Utf8ToWide(item.title)
-                        : agent_dock::review_detail::Utf8ToWide(item.requestId);
-                    TextBlock header;
-                    header.Text(hstring{ kindLabel + titleText });
-                    header.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
-                    header.TextTrimming(TextTrimming::CharacterEllipsis);
-                    info.Children().Append(header);
-
-                    TextBlock meta;
-                    meta.FontSize(11);
-                    meta.Opacity(0.75);
-                    meta.Text(hstring{
-                        L"状态: " + agent_dock::review_detail::Utf8ToWide(item.status) +
-                        L"  |  ID: " + agent_dock::review_detail::Utf8ToWide(item.requestId) });
-                    meta.TextTrimming(TextTrimming::CharacterEllipsis);
-                    info.Children().Append(meta);
-
-                    Grid::SetColumn(info, 0);
-                    row.Children().Append(info);
-
-                    Button removeBtn;
-                    removeBtn.Content(box_value(L"删除"));
-                    removeBtn.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
-                    removeBtn.Margin(Windows::UI::Xaml::Thickness{ 8, 0, 0, 0 });
-                    const auto reqId = item.requestId;
-                    removeBtn.Click([weak, queueDir, reqId, populate](auto&&, auto&&) {
-                        if (agent_dock::DeleteReviewQueueItem(queueDir, reqId))
+                        schedList.Items().Clear();
+                        if (state->tasks.empty())
                         {
-                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-item-deleted",
-                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId));
-                            if (const auto self = weak.get())
+                            TextBlock empty;
+                            empty.Text(L"暂无定时任务。可点击「+ 新建任务」或在任意会话用自然语言创建。");
+                            empty.Opacity(0.7);
+                            empty.Margin(Windows::UI::Xaml::Thickness{ 0, 10, 0, 10 });
+                            schedList.Items().Append(empty);
+                            return;
+                        }
+                        for (const auto& task : state->tasks)
+                        {
+                            const auto taskId = task.get("id", "").asString();
+                            const bool isEnabled = task.get("enabled", false).asBool();
+                            Border card;
+                            card.HorizontalAlignment(HorizontalAlignment::Stretch);
+                            card.Padding(Windows::UI::Xaml::Thickness{ 10, 8, 10, 8 });
+                            card.Margin(Windows::UI::Xaml::Thickness{ 0, 0, 0, 6 });
+                            card.CornerRadius(Windows::UI::Xaml::CornerRadius{ 6, 6, 6, 6 });
+                            card.BorderThickness(Windows::UI::Xaml::Thickness{ 1, 1, 1, 1 });
+                            card.BorderBrush(Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).as<Media::Brush>());
+
+                            StackPanel body;
+                            body.Spacing(4);
+
+                            Grid topRow;
+                            ColumnDefinition c0, c1;
+                            c0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+                            c1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+                            topRow.ColumnDefinitions().Append(c0);
+                            topRow.ColumnDefinitions().Append(c1);
+
+                            TextBlock titleText;
+                            const std::wstring prefix = isEnabled ? L"[启用] " : L"[暂停] ";
+                            titleText.Text(hstring{ prefix + agent_dock::review_detail::Utf8ToWide(task.get("title", taskId).asString()) });
+                            titleText.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+                            titleText.TextTrimming(TextTrimming::CharacterEllipsis);
+                            Grid::SetColumn(titleText, 0);
+                            topRow.Children().Append(titleText);
+
+                            StackPanel actions;
+                            actions.Orientation(Orientation::Horizontal);
+                            actions.Spacing(4);
+
+                            Button toggleBtn;
+                            toggleBtn.Content(box_value(isEnabled ? L"暂停" : L"启用"));
+                            toggleBtn.Click([state, taskId, isEnabled, dispatcher, weakRefreshSched](auto&&, auto&&) {
+                                std::thread([state, taskId, isEnabled, dispatcher, weakRefreshSched]() {
+                                    Json::Value p(Json::objectValue);
+                                    p["task_id"] = taskId;
+                                    p["enabled"] = !isEnabled;
+                                    CallDockScheduleRpc("schedule.update", p);
+                                    dispatcher.TryEnqueue([state, weakRefreshSched]() {
+                                        if (!state->closed.load()) if (auto fn = weakRefreshSched.lock()) (*fn)();
+                                    });
+                                }).detach();
+                            });
+                            actions.Children().Append(toggleBtn);
+
+                            Button runNowBtn;
+                            runNowBtn.Content(box_value(L"立即执行"));
+                            runNowBtn.Click([weak, state, taskId, dispatcher, weakRefreshSched, weakRefreshQueue](auto&&, auto&&) {
+                                std::thread([weak, state, taskId, dispatcher, weakRefreshSched, weakRefreshQueue]() {
+                                    Json::Value p(Json::objectValue);
+                                    p["task_id"] = taskId;
+                                    const auto r = CallDockScheduleRpc("schedule.run_now", p);
+                                    dispatcher.TryEnqueue([weak, state, ok = r.ok(), weakRefreshSched, weakRefreshQueue]() {
+                                        if (state->closed.load()) return;
+                                        if (const auto page = weak.get())
+                                        {
+                                            if (ok) page->_DockPollReviewQueue();
+                                            get_self<implementation::DockSidebar>(page->DockNavigation())->StatusText().Text(
+                                                ok ? L"已将定时任务加入执行队列" : L"立即执行失败（可能已有同任务在途）");
+                                        }
+                                        if (auto fn = weakRefreshSched.lock()) (*fn)();
+                                        if (auto qfn = weakRefreshQueue.lock()) (*qfn)();
+                                    });
+                                }).detach();
+                            });
+                            actions.Children().Append(runNowBtn);
+
+                            Button editBtn;
+                            editBtn.Content(box_value(L"编辑"));
+                            editBtn.Click([task, openForm](auto&&, auto&&) { openForm(&task); });
+                            actions.Children().Append(editBtn);
+
+                            Button delBtn;
+                            delBtn.Content(box_value(L"删除"));
+                            delBtn.Click([state, taskId, dispatcher, weakRefreshSched](auto&&, auto&&) {
+                                std::thread([state, taskId, dispatcher, weakRefreshSched]() {
+                                    Json::Value p(Json::objectValue);
+                                    p["task_id"] = taskId;
+                                    CallDockScheduleRpc("schedule.delete", p);
+                                    dispatcher.TryEnqueue([state, weakRefreshSched]() {
+                                        if (!state->closed.load()) if (auto fn = weakRefreshSched.lock()) (*fn)();
+                                    });
+                                }).detach();
+                            });
+                            actions.Children().Append(delBtn);
+
+                            Grid::SetColumn(actions, 1);
+                            topRow.Children().Append(actions);
+                            body.Children().Append(topRow);
+
+                            const auto stype = task.get("scheduleType", "cron").asString();
+                            const auto ruleText = stype == "once"
+                                ? std::string("一次性")
+                                : ("Cron: " + task.get("cronExpr", "").asString());
+                            const auto nextText = task.isMember("nextRunAtLocal") && task["nextRunAtLocal"].isString()
+                                ? task["nextRunAtLocal"].asString()
+                                : std::string("无");
+                            const auto lastStatus = task.get("lastStatus", "idle").asString();
+                            TextBlock meta;
+                            meta.FontSize(11);
+                            meta.Opacity(0.8);
+                            meta.Text(hstring{
+                                agent_dock::review_detail::Utf8ToWide(ruleText + "  |  下次: " + nextText + "  |  上次状态: " + lastStatus) });
+                            body.Children().Append(meta);
+
+                            const auto lastSummary = task.get("lastSummary", "").asString();
+                            if (!lastSummary.empty())
                             {
-                                self->_dockReviewWakePendingId.clear();
-                                self->_dockLastReviewDeferKey.clear();
+                                TextBlock sumBlock;
+                                sumBlock.FontSize(11);
+                                sumBlock.Opacity(0.75);
+                                sumBlock.TextTrimming(TextTrimming::CharacterEllipsis);
+                                sumBlock.Text(hstring{ L"摘要: " + agent_dock::review_detail::Utf8ToWide(lastSummary) });
+                                body.Children().Append(sumBlock);
                             }
-                            (*populate)();
+
+                            if (task.isMember("recentRuns") && task["recentRuns"].isArray() && !task["recentRuns"].empty())
+                            {
+                                const bool expanded = state->expandedTaskIds.contains(taskId);
+                                Button histBtn;
+                                histBtn.Content(box_value(hstring{
+                                    (expanded ? L"收起执行历史 (" : L"展开执行历史 (") +
+                                    std::to_wstring(task["recentRuns"].size()) + L")" }));
+                                histBtn.FontSize(11);
+                                histBtn.Padding(Windows::UI::Xaml::Thickness{ 6, 2, 6, 2 });
+                                histBtn.Click([state, taskId, weakRefreshSched](auto&&, auto&&) {
+                                    if (state->expandedTaskIds.contains(taskId)) state->expandedTaskIds.erase(taskId);
+                                    else state->expandedTaskIds.insert(taskId);
+                                    if (auto fn = weakRefreshSched.lock()) (*fn)();
+                                });
+                                body.Children().Append(histBtn);
+
+                                if (expanded)
+                                {
+                                    StackPanel histStack;
+                                    histStack.Spacing(2);
+                                    histStack.Margin(Windows::UI::Xaml::Thickness{ 8, 2, 0, 2 });
+                                    for (const auto& run : task["recentRuns"])
+                                    {
+                                        TextBlock rLine;
+                                        rLine.FontSize(11);
+                                        rLine.Opacity(0.75);
+                                        rLine.TextTrimming(TextTrimming::CharacterEllipsis);
+                                        rLine.Text(hstring{ agent_dock::review_detail::Utf8ToWide(
+                                            "• [" + run.get("trigger", "scheduled").asString() + "] " +
+                                            run.get("status", "").asString() + " — " +
+                                            run.get("summary", "").asString()) });
+                                        histStack.Children().Append(rLine);
+                                    }
+                                    body.Children().Append(histStack);
+                                }
+                            }
+
+                            card.Child(body);
+                            schedList.Items().Append(card);
                         }
                     });
-                    Grid::SetColumn(removeBtn, 1);
-                    row.Children().Append(removeBtn);
-
-                    card.Child(row);
-                    listPanel.Children().Append(card);
-                }
+                }).detach();
             };
-            (*populate)();
+
+            *refreshQueue = [weak = get_weak(), state, queueDir, dispatcher, queueSummary, queueList, clearDoneBtn, forceClearBtn, weakRefreshQueue]() {
+                if (state->closed.load(std::memory_order_acquire)) return;
+                const uint64_t gen = ++state->queueGen;
+                std::thread([weak, state, queueDir, dispatcher, queueSummary, queueList, clearDoneBtn, forceClearBtn, weakRefreshQueue, gen]() {
+                    auto items = agent_dock::LoadReviewQueue(queueDir);
+                    std::reverse(items.begin(), items.end());
+                    dispatcher.TryEnqueue([weak, state, queueDir, queueSummary, queueList, clearDoneBtn, forceClearBtn, weakRefreshQueue, gen, items = std::move(items)]() mutable {
+                        if (state->closed.load(std::memory_order_acquire) || gen != state->queueGen.load()) return;
+                        state->queueItems = std::move(items);
+                        size_t activeCount = 0, reviewedCount = 0, doneCount = 0;
+                        for (const auto& item : state->queueItems)
+                        {
+                            if (item.status == "pending" || item.status == "dispatched") ++activeCount;
+                            else if (item.status == "reviewed") ++reviewedCount;
+                            else ++doneCount;
+                        }
+                        queueSummary.Text(hstring{
+                            L"共 " + std::to_wstring(state->queueItems.size()) +
+                            L" 条 | 待处理/处理中 " + std::to_wstring(activeCount) +
+                            L" | 待回推 " + std::to_wstring(reviewedCount) +
+                            L" | 已完成/失败 " + std::to_wstring(doneCount) });
+                        clearDoneBtn.IsEnabled(doneCount > 0);
+                        forceClearBtn.IsEnabled(!state->queueItems.empty());
+
+                        queueList.Items().Clear();
+                        if (state->queueItems.empty())
+                        {
+                            TextBlock empty;
+                            empty.Text(L"当前消息队列为空。");
+                            empty.Opacity(0.7);
+                            empty.Margin(Windows::UI::Xaml::Thickness{ 0, 10, 0, 10 });
+                            queueList.Items().Append(empty);
+                            return;
+                        }
+                        for (const auto& item : state->queueItems)
+                        {
+                            Border card;
+                            card.HorizontalAlignment(HorizontalAlignment::Stretch);
+                            card.Padding(Windows::UI::Xaml::Thickness{ 10, 8, 10, 8 });
+                            card.Margin(Windows::UI::Xaml::Thickness{ 0, 0, 0, 6 });
+                            card.CornerRadius(Windows::UI::Xaml::CornerRadius{ 6, 6, 6, 6 });
+                            card.BorderThickness(Windows::UI::Xaml::Thickness{ 1, 1, 1, 1 });
+                            card.BorderBrush(Application::Current().Resources().Lookup(box_value(L"CardStrokeColorDefaultBrush")).as<Media::Brush>());
+
+                            Grid row;
+                            ColumnDefinition col0, col1;
+                            col0.Width(Windows::UI::Xaml::GridLength{ 1, Windows::UI::Xaml::GridUnitType::Star });
+                            col1.Width(Windows::UI::Xaml::GridLength{ 0, Windows::UI::Xaml::GridUnitType::Auto });
+                            row.ColumnDefinitions().Append(col0);
+                            row.ColumnDefinitions().Append(col1);
+
+                            StackPanel info;
+                            info.Spacing(3);
+                            const std::wstring kindLabel = item.kind == "message"
+                                ? L"[消息] "
+                                : (item.kind == "scheduled_task" ? L"[定时任务] " : L"[Review] ");
+                            const std::wstring titleText = !item.title.empty()
+                                ? agent_dock::review_detail::Utf8ToWide(item.title)
+                                : agent_dock::review_detail::Utf8ToWide(item.requestId);
+                            TextBlock header;
+                            header.Text(hstring{ kindLabel + titleText });
+                            header.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+                            header.TextTrimming(TextTrimming::CharacterEllipsis);
+                            info.Children().Append(header);
+
+                            TextBlock meta;
+                            meta.FontSize(11);
+                            meta.Opacity(0.75);
+                            meta.Text(hstring{
+                                L"状态: " + agent_dock::review_detail::Utf8ToWide(item.status) +
+                                L"  |  ID: " + agent_dock::review_detail::Utf8ToWide(item.requestId) });
+                            meta.TextTrimming(TextTrimming::CharacterEllipsis);
+                            info.Children().Append(meta);
+
+                            const std::string& preview = !item.reply.empty() ? item.reply : (!item.message.empty() ? item.message : item.comments);
+                            if (!preview.empty())
+                            {
+                                TextBlock bodyPreview;
+                                bodyPreview.FontSize(11);
+                                bodyPreview.Opacity(0.7);
+                                bodyPreview.TextTrimming(TextTrimming::CharacterEllipsis);
+                                bodyPreview.Text(hstring{ agent_dock::review_detail::Utf8ToWide(agent_dock::review_detail::FlattenLine(preview.substr(0, 160))) });
+                                info.Children().Append(bodyPreview);
+                            }
+
+                            Grid::SetColumn(info, 0);
+                            row.Children().Append(info);
+
+                            Button removeBtn;
+                            removeBtn.Content(box_value(item.status == "pending" ? L"取消" : L"删除"));
+                            removeBtn.VerticalAlignment(VerticalAlignment::Center);
+                            removeBtn.Margin(Windows::UI::Xaml::Thickness{ 8, 0, 0, 0 });
+                            const auto reqId = item.requestId;
+                            removeBtn.Click([weak, queueDir, reqId, weakRefreshQueue](auto&&, auto&&) {
+                                if (agent_dock::DeleteReviewQueueItem(queueDir, reqId))
+                                {
+                                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-item-deleted",
+                                        L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId));
+                                    if (const auto self = weak.get())
+                                    {
+                                        self->_dockReviewWakePendingId.clear();
+                                        self->_dockLastReviewDeferKey.clear();
+                                    }
+                                    if (auto fn = weakRefreshQueue.lock()) (*fn)();
+                                }
+                            });
+                            Grid::SetColumn(removeBtn, 1);
+                            row.Children().Append(removeBtn);
+
+                            card.Child(row);
+                            queueList.Items().Append(card);
+                        }
+                    });
+                }).detach();
+            };
+
+            schedTabBtn.Click([switchTab, weakRefreshSched](auto&&, auto&&) {
+                switchTab(false);
+                if (auto fn = weakRefreshSched.lock()) (*fn)();
+            });
+            queueTabBtn.Click([switchTab, weakRefreshQueue](auto&&, auto&&) {
+                switchTab(true);
+                if (auto fn = weakRefreshQueue.lock()) (*fn)();
+            });
+            newTaskBtn.Click([openForm](auto&&, auto&&) { openForm(nullptr); });
+            refreshSchedBtn.Click([weakRefreshSched](auto&&, auto&&) { if (auto fn = weakRefreshSched.lock()) (*fn)(); });
+            refreshQueueBtn.Click([weakRefreshQueue](auto&&, auto&&) { if (auto fn = weakRefreshQueue.lock()) (*fn)(); });
+            cancelTaskBtn.Click([state, formCard](auto&&, auto&&) {
+                state->editing = false;
+                formCard.Visibility(Visibility::Collapsed);
+            });
+            saveTaskBtn.Click([state, formCard, titleBox, modeCombo, exprBox, graceBox, enabledBox, promptBox, formError, dispatcher, weakRefreshSched](auto&&, auto&&) {
+                const auto promptText = agent_dock::review_detail::WideToUtf8(std::wstring{ promptBox.Text() });
+                const auto exprText = agent_dock::review_detail::WideToUtf8(std::wstring{ exprBox.Text() });
+                const auto titleText = agent_dock::review_detail::WideToUtf8(std::wstring{ titleBox.Text() });
+                const int modeIdx = modeCombo.SelectedIndex();
+                uint64_t graceVal = 30;
+                try { graceVal = std::stoull(std::wstring{ graceBox.Text() }); } catch (...) { graceVal = 30; }
+                const bool isEnabled = enabledBox.IsChecked() ? enabledBox.IsChecked().GetBoolean() : true;
+
+                Json::Value params(Json::objectValue);
+                const bool isEdit = !state->editingTaskId.empty();
+                if (isEdit) params["task_id"] = state->editingTaskId;
+                if (!titleText.empty()) params["title"] = titleText;
+                params["prompt"] = promptText;
+                params["missed_run_grace_minutes"] = Json::UInt64(graceVal);
+                params["enabled"] = isEnabled;
+                if (modeIdx == 0) { params["schedule_type"] = "cron"; params["preset"] = "daily"; params["time"] = exprText; }
+                else if (modeIdx == 1) { params["schedule_type"] = "cron"; params["preset"] = "weekdays"; params["time"] = exprText; }
+                else if (modeIdx == 2) { params["schedule_type"] = "cron"; params["preset"] = "hourly"; params["time"] = exprText; }
+                else if (modeIdx == 3) { params["schedule_type"] = "cron"; params["preset"] = "weekly"; params["weekday"] = 1; params["time"] = exprText; }
+                else if (modeIdx == 4) { params["schedule_type"] = "cron"; params["cron_expr"] = exprText; }
+                else { params["schedule_type"] = "once"; params["run_at"] = exprText; }
+
+                formError.Visibility(Visibility::Collapsed);
+                std::thread([state, isEdit, params, dispatcher, formCard, formError, weakRefreshSched]() {
+                    const auto res = CallDockScheduleRpc(isEdit ? "schedule.update" : "schedule.create", params);
+                    const bool ok = res.ok() && res.response.isMember("result") && !res.response.isMember("error");
+                    dispatcher.TryEnqueue([state, ok, formCard, formError, weakRefreshSched]() {
+                        if (state->closed.load()) return;
+                        if (ok)
+                        {
+                            state->editing = false;
+                            formCard.Visibility(Visibility::Collapsed);
+                            if (auto fn = weakRefreshSched.lock()) (*fn)();
+                        }
+                        else
+                        {
+                            formError.Text(L"保存失败：请检查指令非空、时间/Cron 表达式合法且一次性时间晚于当前时间。");
+                            formError.Visibility(Visibility::Visible);
+                        }
+                    });
+                }).detach();
+            });
+
+            clearDoneBtn.Click([queueDir, weakRefreshQueue](auto&&, auto&&) {
+                const auto removed = agent_dock::ClearCompletedReviewQueue(queueDir);
+                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-completed-cleared",
+                    L"removed=" + std::to_wstring(removed));
+                if (auto fn = weakRefreshQueue.lock()) (*fn)();
+            });
+
+            forceClearBtn.Click([weak = get_weak(), state, queueDir, weakRefreshQueue](auto&&, auto&&) {
+                // 仅按当前快照 ID 删除，不误删确认期间新入队的任务。
+                std::vector<std::string> snapshotIds;
+                snapshotIds.reserve(state->queueItems.size());
+                for (const auto& item : state->queueItems) snapshotIds.push_back(item.requestId);
+                if (snapshotIds.empty()) return;
+                const auto removed = agent_dock::DeleteReviewQueueItemsByIds(queueDir, snapshotIds);
+                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-force-cleared",
+                    L"removed=" + std::to_wstring(removed));
+                if (const auto self = weak.get())
+                {
+                    self->_dockReviewWakePendingId.clear();
+                    self->_dockLastReviewDeferKey.clear();
+                    self->_dockLastReviewDeliverDeferKey.clear();
+                }
+                if (auto fn = weakRefreshQueue.lock()) (*fn)();
+            });
+
+            (*refreshSchedules)();
+            (*refreshQueue)();
 
             dialog.Content(root);
-            const auto result = co_await presenter.ShowDialog(dialog);
-            if (result == ContentDialogResult::Primary)
-            {
-                _DockClearBotQueueDialog();
-            }
+            co_await presenter.ShowDialog(dialog);
+
+            // 弹窗关闭后立即断环与取消在途刷新，防止内存泄漏。
+            state->closed.store(true, std::memory_order_release);
+            *refreshSchedules = nullptr;
+            *refreshQueue = nullptr;
+            _DockPollReviewQueue();
         }
         catch (...)
         {
-            sidebar->StatusText().Text(L"无法打开助手消息队列");
+            sidebar->StatusText().Text(L"无法打开自动化管理窗口");
         }
     }
 
-    // 二次确认后清空「我的助手」全部消息队列任务单。
+    safe_void_coroutine TerminalPage::_DockShowBotQueueDialog()
+    {
+        _DockShowAutomationDialog(true);
+        co_return;
+    }
+
+    // 清理「我的助手」已完成/失败的历史队列任务单（保护 pending / dispatched / reviewed 在途项）。
     // Args: 无。
     // Returns: 异步协程。
     // Raises: 无；异常记录至侧栏状态。
@@ -2875,33 +3688,39 @@ namespace winrt::TerminalApp::implementation
             const auto presenter = _dialogPresenter.get();
             if (!presenter) co_return;
             const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
-            const auto count = agent_dock::LoadReviewQueue(queueDir).size();
-            if (count == 0)
+            const auto items = agent_dock::LoadReviewQueue(queueDir);
+            std::vector<std::string> doneIds;
+            for (const auto& item : items)
             {
-                sidebar->StatusText().Text(L"助手消息队列已为空");
+                if (item.status == "delivered" || item.status == "failed" || item.status == "deliver_failed")
+                {
+                    doneIds.push_back(item.requestId);
+                }
+            }
+            if (doneIds.empty())
+            {
+                sidebar->StatusText().Text(L"没有可清理的已完成队列记录（在途任务请在「自动化」弹窗处理）");
                 co_return;
             }
             ContentDialog confirm;
-            confirm.Title(box_value(L"确认清空消息队列"));
-            confirm.Content(box_value(hstring{ L"将移除当前助手队列中的全部 " + std::to_wstring(count) + L" 条任务单（包含未处理和已完成记录），操作不可撤销。是否继续？" }));
-            confirm.PrimaryButtonText(L"确认清空");
+            confirm.Title(box_value(L"确认清理已完成队列"));
+            confirm.Content(box_value(hstring{ L"将清理 " + std::to_wstring(doneIds.size()) + L" 条已完成/失败记录（不会影响待投递或处理中的在途任务）。是否继续？" }));
+            confirm.PrimaryButtonText(L"确认清理");
             confirm.CloseButtonText(L"取消");
             confirm.DefaultButton(ContentDialogButton::Close);
             if (co_await presenter.ShowDialog(confirm) != ContentDialogResult::Primary)
             {
                 co_return;
             }
-            const auto removed = agent_dock::ClearReviewQueue(queueDir);
-            _dockReviewWakePendingId.clear();
-            _dockLastReviewDeferKey.clear();
-            _dockLastReviewDeliverDeferKey.clear();
-            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-cleared",
+            const auto removed = agent_dock::DeleteReviewQueueItemsByIds(queueDir, doneIds);
+            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-completed-cleared",
                 L"removed=" + std::to_wstring(removed));
-            sidebar->StatusText().Text(hstring{ L"已清空助手消息队列（移除 " + std::to_wstring(removed) + L" 条）" });
+            sidebar->StatusText().Text(hstring{ L"已清理已完成队列记录（移除 " + std::to_wstring(removed) + L" 条）" });
+            _DockPollReviewQueue();
         }
         catch (...)
         {
-            sidebar->StatusText().Text(L"清空助手消息队列失败");
+            sidebar->StatusText().Text(L"清理助手消息队列失败");
         }
     }
     // 将设置表单与保存的连接绑定，并在菜单展开时读取最新配置。

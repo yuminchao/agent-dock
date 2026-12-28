@@ -38,7 +38,23 @@ namespace agent_dock
         std::string comments;
         std::string reply;
         uint64_t deliveredAtMs{};
+        std::string scheduleId;
+        uint64_t scheduledForMs{};
+        std::string trigger;
     };
+
+    inline constexpr std::chrono::milliseconds kDockSubmitEnterDelay{ 200 };
+
+    // 剥离字符串末尾连续的 CR/LF 换行符，供两阶段终端投递发送纯正文。
+    // Args: text 为原始文本。Returns: 去除末尾换行后的文本。Raises: 无。
+    inline std::wstring StripTrailingLineBreaks(std::wstring_view text)
+    {
+        while (!text.empty() && (text.back() == L'\r' || text.back() == L'\n'))
+        {
+            text.remove_suffix(1);
+        }
+        return std::wstring{ text };
+    }
 
     namespace review_detail
     {
@@ -125,12 +141,58 @@ namespace agent_dock
             if (root.isMember("comments") && root["comments"].isString()) item.comments = root["comments"].asString();
             if (root.isMember("reply") && root["reply"].isString()) item.reply = root["reply"].asString();
             if (root.isMember("deliveredAtMs") && root["deliveredAtMs"].isUInt64()) item.deliveredAtMs = root["deliveredAtMs"].asUInt64();
+            if (root.isMember("scheduleId") && root["scheduleId"].isString()) item.scheduleId = root["scheduleId"].asString();
+            if (root.isMember("scheduledForMs") && root["scheduledForMs"].isUInt64()) item.scheduledForMs = root["scheduledForMs"].asUInt64();
+            if (root.isMember("trigger") && root["trigger"].isString()) item.trigger = root["trigger"].asString();
             items.push_back(std::move(item));
         }
         std::sort(items.begin(), items.end(), [](const ReviewQueueItem& a, const ReviewQueueItem& b) {
             return a.createdAtMs < b.createdAtMs;
         });
         return items;
+    }
+
+    // 读取单条队列任务单（用于投递前二次校验状态与存在性）。
+    inline std::optional<ReviewQueueItem> LoadReviewQueueItem(const std::filesystem::path& queueDir, const std::string& requestId)
+    {
+        if (requestId.empty() || requestId.size() > 96) return std::nullopt;
+        for (const unsigned char ch : requestId)
+        {
+            if (!std::isalnum(ch) && ch != '_' && ch != '-') return std::nullopt;
+        }
+        const auto target = queueDir / (review_detail::Utf8ToWide(requestId) + L".json");
+        std::ifstream input(target, std::ios::binary);
+        if (!input.is_open()) return std::nullopt;
+        Json::Value root;
+        Json::CharReaderBuilder builder;
+        std::string errs;
+        if (!Json::parseFromStream(builder, input, &root, &errs) || !root.isObject()) return std::nullopt;
+        ReviewQueueItem item;
+        item.requestId = root.get("requestId", "").asString();
+        if (item.requestId.empty()) return std::nullopt;
+        item.kind = root.get("kind", "review").asString();
+        if (item.kind.empty()) item.kind = "review";
+        item.title = root.get("title", "").asString();
+        item.docType = root.get("docType", "design").asString();
+        item.docPath = root.get("docPath", "").asString();
+        item.workspaceId = root.get("workspaceId", "").asString();
+        item.workspacePath = root.get("workspacePath", "").asString();
+        item.sourceSessionId = root.get("sourceSessionId", "").asString();
+        item.sourceAgent = root.get("sourceAgent", "").asString();
+        item.summary = root.get("summary", "").asString();
+        item.focus = root.get("focus", "").asString();
+        item.message = root.get("message", "").asString();
+        item.status = root.get("status", "pending").asString();
+        item.createdAtMs = root.get("createdAtMs", 0).asUInt64();
+        item.updatedAtMs = root.get("updatedAtMs", 0).asUInt64();
+        if (root.isMember("verdict") && root["verdict"].isString()) item.verdict = root["verdict"].asString();
+        if (root.isMember("comments") && root["comments"].isString()) item.comments = root["comments"].asString();
+        if (root.isMember("reply") && root["reply"].isString()) item.reply = root["reply"].asString();
+        if (root.isMember("deliveredAtMs") && root["deliveredAtMs"].isUInt64()) item.deliveredAtMs = root["deliveredAtMs"].asUInt64();
+        if (root.isMember("scheduleId") && root["scheduleId"].isString()) item.scheduleId = root["scheduleId"].asString();
+        if (root.isMember("scheduledForMs") && root["scheduledForMs"].isUInt64()) item.scheduledForMs = root["scheduledForMs"].asUInt64();
+        if (root.isMember("trigger") && root["trigger"].isString()) item.trigger = root["trigger"].asString();
+        return item;
     }
 
     // 原子写入单条 Review 任务单（临时文件 + 替换重命名）。
@@ -165,6 +227,10 @@ namespace agent_dock
         else root["reply"] = item.reply;
         if (item.deliveredAtMs == 0) root["deliveredAtMs"] = Json::nullValue;
         else root["deliveredAtMs"] = Json::UInt64(item.deliveredAtMs);
+        root["scheduleId"] = item.scheduleId;
+        if (item.scheduledForMs == 0) root["scheduledForMs"] = Json::nullValue;
+        else root["scheduledForMs"] = Json::UInt64(item.scheduledForMs);
+        root["trigger"] = item.trigger;
 
         Json::StreamWriterBuilder writer;
         writer["indentation"] = "  ";
@@ -230,6 +296,32 @@ namespace agent_dock
         return std::filesystem::remove(target, ec) && !ec;
     }
 
+    // 仅清理已完成或失败的历史任务单（不破坏 pending / dispatched / reviewed 在途项）。
+    inline size_t ClearCompletedReviewQueue(const std::filesystem::path& queueDir)
+    {
+        size_t removed = 0;
+        for (const auto& item : LoadReviewQueue(queueDir))
+        {
+            if ((item.status == "delivered" || item.status == "failed" || item.status == "deliver_failed") &&
+                DeleteReviewQueueItem(queueDir, item.requestId))
+            {
+                ++removed;
+            }
+        }
+        return removed;
+    }
+
+    // 仅删除确认快照中指定的 requestId 列表（保护确认期间新入队的任务）。
+    inline size_t DeleteReviewQueueItemsByIds(const std::filesystem::path& queueDir, const std::vector<std::string>& requestIds)
+    {
+        size_t removed = 0;
+        for (const auto& id : requestIds)
+        {
+            if (DeleteReviewQueueItem(queueDir, id)) ++removed;
+        }
+        return removed;
+    }
+
     // 清空队列目录内的全部 .json 任务单。
     // Args: queueDir 为队列目录。
     // Returns: 实际删除的任务单数量。
@@ -255,6 +347,21 @@ namespace agent_dock
     // Raises: 无。
     inline std::wstring FormatBotReviewPrompt(const ReviewQueueItem& item)
     {
+        if (item.kind == "scheduled_task")
+        {
+            constexpr size_t MaxInlineMessageBytes = 4000;
+            std::string body = review_detail::FlattenLine(item.message);
+            if (body.size() > MaxInlineMessageBytes)
+            {
+                body = body.substr(0, MaxInlineMessageBytes) + "...（完整内容请调用 get_review_result(request_id=\"" + item.requestId + "\") 查看）";
+            }
+            std::string text = "[Agent Dock 定时任务 request_id=" + item.requestId;
+            if (!item.title.empty()) text += " 任务=" + review_detail::FlattenLine(item.title);
+            if (!item.trigger.empty()) text += " 触发=" + review_detail::FlattenLine(item.trigger);
+            text += "] 这是由用户预设定时触发的自动化任务。请在你的权限与工作范围内执行，并在完成后调用 MCP 工具 reply_bot_message(request_id=\"" +
+                item.requestId + "\", reply=\"...\") 记录执行结果摘要。任务内容: " + body;
+            return review_detail::Utf8ToWide(text);
+        }
         if (item.kind == "message")
         {
             constexpr size_t MaxInlineMessageBytes = 4000;
