@@ -4537,23 +4537,7 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
-                nav->DesktopTokenBox().Password(L"");
                 nav->AllowDesktopBox().IsChecked(false);
-            }
-        });
-        sidebar->ClearDesktopToken().Click([weak](auto&&, auto&&) {
-            if (const auto self = weak.get())
-            {
-                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
-                try
-                {
-                    const auto target = agent_dock::remote_sync::DesktopTarget(nav->RemoteSyncUrlBox().Text());
-                    if (target.empty()) return nav->RemoteSyncStatusText().Text(L"请填写 HTTPS 或 WSS 地址");
-                    agent_dock::remote_sync::RemoveToken(target);
-                    nav->DesktopTokenBox().Password(L"");
-                    self->_DockApplyRemoteSyncSettings(nav->Settings());
-                }
-                catch (...) { nav->RemoteSyncStatusText().Text(L"无法清除桌面访问密钥"); }
             }
         });
         sidebar->RemoteSyncSaveButton().Click([weak](auto&&, auto&&) {
@@ -4564,10 +4548,8 @@ namespace winrt::TerminalApp::implementation
                 const std::wstring serverUrl{ nav->RemoteSyncUrlBox().Text() };
                 const std::wstring deviceName{ nav->RemoteSyncDeviceNameBox().Text() };
                 std::wstring newToken{ nav->RemoteSyncTokenBox().Password() };
-                std::wstring desktopToken{ nav->DesktopTokenBox().Password() };
                 const bool allowDesktop = nav->AllowDesktopBox().IsChecked().Value();
                 const auto wipeToken = wil::scope_exit([&] {
-                    SecureZeroMemory(desktopToken.data(), desktopToken.size() * sizeof(wchar_t));
                     if (!newToken.empty())
                     {
                         SecureZeroMemory(newToken.data(), newToken.size() * sizeof(wchar_t));
@@ -4577,13 +4559,8 @@ namespace winrt::TerminalApp::implementation
                 try
                 {
                     const auto target = agent_dock::remote_sync::DesktopTarget(serverUrl);
-                    if ((allowDesktop || !desktopToken.empty()) && target.empty())
+                    if (allowDesktop && target.empty())
                         return nav->RemoteSyncStatusText().Text(L"桌面访问需要 HTTPS 或 WSS 地址");
-                    if (!desktopToken.empty())
-                    {
-                        agent_dock::remote_sync::SaveToken(desktopToken, target);
-                        nav->DesktopTokenBox().Password(L"");
-                    }
                     if (!newToken.empty())
                     {
                         agent_dock::remote_sync::SaveToken(newToken);

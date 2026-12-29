@@ -546,7 +546,6 @@ namespace winrt::TerminalApp::implementation
         RemoteSyncUrlBox().Text(hstring{ settings.serverUrl });
         RemoteSyncDeviceNameBox().Text(hstring{ settings.deviceName });
         RemoteSyncTokenBox().Password(L"");
-        DesktopTokenBox().Password(L"");
         AllowDesktopBox().IsChecked(settings.allowDesktop);
         RemoteSyncAutoUploadLogsBox().IsChecked(settings.autoUploadLogs);
         RemoteSyncTokenBox().PlaceholderText(

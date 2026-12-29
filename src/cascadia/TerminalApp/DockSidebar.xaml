@@ -527,15 +527,7 @@
                         <Border Style="{StaticResource DockSettingsCardStyle}">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="桌面远程控制" FontSize="14" FontWeight="SemiBold" />
-                                <CheckBox x:Name="AllowDesktopBox" Content="允许已授权的桌面查看并回复本机终端" />
-                                <Grid ColumnSpacing="10">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <PasswordBox x:Name="DesktopTokenBox" Header="桌面访问密钥（可选，仅 HTTPS 或 WSS）" PlaceholderText="留空保留当前服务器的密钥" />
-                                    <Button Grid.Column="1" x:Name="ClearDesktopToken" Content="清除桌面密钥" VerticalAlignment="Bottom" />
-                                </Grid>
+                                <CheckBox x:Name="AllowDesktopBox" Content="允许其他已授权设备查看并回复本机终端" />
                             </StackPanel>
                         </Border>
                         <Border Style="{StaticResource DockSettingsCardStyle}">
