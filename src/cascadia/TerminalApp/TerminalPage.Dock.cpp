@@ -654,15 +654,17 @@ namespace winrt::TerminalApp::implementation
                     if (const auto kind = agentKindForId(state.agent))
                     {
                         nav->BotAgentIconHost().Content(agent_dock::CreateDockAgentHeaderIcon(*kind));
-                        nav->BotAgentIconHost().Visibility(Visibility::Visible);
+                        nav->BotAgentSwitchButton().Visibility(Visibility::Visible);
                         nav->BotAgentLabel().Visibility(Visibility::Collapsed);
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->BotAgentSwitchButton(), box_value(hstring{ L"切换助手 Agent（当前：" + std::wstring{ name } + L"）" }));
+                        Windows::UI::Xaml::Automation::AutomationProperties::SetName(nav->BotAgentSwitchButton(), hstring{ L"切换助手 Agent，" + std::wstring{ name } });
                         Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->BotButton(), box_value(hstring{ L"我的助手 · " + std::wstring{ name } }));
                         Windows::UI::Xaml::Automation::AutomationProperties::SetName(nav->BotButton(), hstring{ L"我的助手，" + std::wstring{ name } });
                     }
                     else
                     {
                         nav->BotAgentIconHost().Content(nullptr);
-                        nav->BotAgentIconHost().Visibility(Visibility::Collapsed);
+                        nav->BotAgentSwitchButton().Visibility(Visibility::Collapsed);
                         nav->BotAgentLabel().Text(name);
                         nav->BotAgentLabel().Visibility(Visibility::Visible);
                         Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->BotButton(), box_value(hstring{ L"我的助手" }));
@@ -676,7 +678,7 @@ namespace winrt::TerminalApp::implementation
                 {
                     nav->BotButton().IsEnabled(false);
                     nav->BotAgentIconHost().Content(nullptr);
-                    nav->BotAgentIconHost().Visibility(Visibility::Collapsed);
+                    nav->BotAgentSwitchButton().Visibility(Visibility::Collapsed);
                     nav->BotAgentLabel().Text(L"配置错误");
                     nav->BotAgentLabel().Visibility(Visibility::Visible);
                     message = L"无法读取助手配置，请检查 bot.json 和目录权限后从助手设置重试。";
@@ -685,6 +687,13 @@ namespace winrt::TerminalApp::implementation
             }
         };
         notify({});
+        sidebar->BotAgentSwitchButton().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                nav->BotSettingsFlyout().ShowAt(nav->BotAgentSwitchButton());
+            }
+        });
         sidebar->BotButton().Click([weak, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
