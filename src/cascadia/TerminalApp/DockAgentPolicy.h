@@ -15,6 +15,7 @@ namespace agent_dock
 
     inline constexpr DockAgentOption EnabledDockAgents[]{
         { AgentKind::Codex, L"codex", L"Codex", L"bootstrap-codex.bat" },
+        { AgentKind::ClaudeCode, L"claude-code", L"Claude Code", L"bootstrap-claude-code.bat" },
         { AgentKind::Dsh, L"dsh", L"DeepSeek Harness", L"bootstrap-dsh.bat" },
         { AgentKind::Antigravity, L"antigravity", L"Antigravity", L"bootstrap-antigravity.bat" },
     };

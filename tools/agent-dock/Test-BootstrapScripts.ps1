@@ -50,6 +50,7 @@ try {
     $sysDir = [Environment]::SystemDirectory
     $cases = @(
         @{ Script = 'bootstrap-codex.bat'; MockCmd = 'codex.cmd'; Version = '0.99.0' },
+        @{ Script = 'bootstrap-claude-code.bat'; MockCmd = 'claude.cmd'; Version = '1.0.50' },
         @{ Script = 'bootstrap-dsh.bat'; MockCmd = 'dsh.cmd'; Version = '0.0.1' },
         @{ Script = 'bootstrap-antigravity.bat'; MockCmd = 'agy.cmd'; Version = '1.5.24' }
     )
@@ -94,6 +95,7 @@ try {
     # 场景 3：upgrade 模式（Codex / dsh 走 npm @latest，Antigravity 走 agy update）
     $upgradeCases = @(
         @{ Script = 'bootstrap-codex.bat'; MockCmd = 'codex.cmd'; UpgradedVersion = '0.100.0'; Kind = 'npm'; ExpectedNpmArgs = 'install -g @openai/codex@latest' },
+        @{ Script = 'bootstrap-claude-code.bat'; MockCmd = 'claude.cmd'; UpgradedVersion = '1.0.51'; Kind = 'npm'; ExpectedNpmArgs = 'install -g @anthropic-ai/claude-code@latest' },
         @{ Script = 'bootstrap-dsh.bat'; MockCmd = 'dsh.cmd'; UpgradedVersion = '0.0.2'; Kind = 'npm'; ExpectedNpmArgs = 'install -g @deepseek-ai/dsh@latest' },
         @{ Script = 'bootstrap-antigravity.bat'; MockCmd = 'agy.cmd'; UpgradedVersion = '1.6.0'; Kind = 'self'; ExpectedArg = 'update' }
     )

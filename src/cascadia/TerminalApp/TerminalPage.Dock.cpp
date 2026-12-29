@@ -635,14 +635,39 @@ namespace winrt::TerminalApp::implementation
             if (id == L"dsh") return L"DSH";
             return L"选择 Agent";
         };
-        const auto notify = [weak, label](std::wstring message) {
+        const auto agentKindForId = [](const std::wstring& id) -> std::optional<AgentKind> {
+            if (id == L"codex") return AgentKind::Codex;
+            if (id == L"claude-code") return AgentKind::ClaudeCode;
+            if (id == L"antigravity") return AgentKind::Antigravity;
+            if (id == L"opencode") return AgentKind::OpenCode;
+            if (id == L"dsh") return AgentKind::Dsh;
+            return std::nullopt;
+        };
+        const auto notify = [weak, label, agentKindForId](std::wstring message) {
             if (const auto page = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
                 try
                 {
                     const auto state = LoadBotState();
-                    nav->BotAgentLabel().Text(label(state.agent));
+                    const auto name = label(state.agent);
+                    if (const auto kind = agentKindForId(state.agent))
+                    {
+                        nav->BotAgentIconHost().Content(agent_dock::CreateDockAgentHeaderIcon(*kind));
+                        nav->BotAgentIconHost().Visibility(Visibility::Visible);
+                        nav->BotAgentLabel().Visibility(Visibility::Collapsed);
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->BotButton(), box_value(hstring{ L"我的助手 · " + std::wstring{ name } }));
+                        Windows::UI::Xaml::Automation::AutomationProperties::SetName(nav->BotButton(), hstring{ L"我的助手，" + std::wstring{ name } });
+                    }
+                    else
+                    {
+                        nav->BotAgentIconHost().Content(nullptr);
+                        nav->BotAgentIconHost().Visibility(Visibility::Collapsed);
+                        nav->BotAgentLabel().Text(name);
+                        nav->BotAgentLabel().Visibility(Visibility::Visible);
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->BotButton(), box_value(hstring{ L"我的助手" }));
+                        Windows::UI::Xaml::Automation::AutomationProperties::SetName(nav->BotButton(), L"我的助手");
+                    }
                     nav->BotButton().IsEnabled(true);
                     if (!state.pendingAgent.empty() && message.empty())
                         message = L"请先恢复原助手，再从设置确认交接。";
@@ -650,7 +675,10 @@ namespace winrt::TerminalApp::implementation
                 catch (...)
                 {
                     nav->BotButton().IsEnabled(false);
+                    nav->BotAgentIconHost().Content(nullptr);
+                    nav->BotAgentIconHost().Visibility(Visibility::Collapsed);
                     nav->BotAgentLabel().Text(L"配置错误");
+                    nav->BotAgentLabel().Visibility(Visibility::Visible);
                     message = L"无法读取助手配置，请检查 bot.json 和目录权限后从助手设置重试。";
                 }
                 if (!message.empty()) nav->StatusText().Text(message);

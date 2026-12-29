@@ -139,7 +139,10 @@
                             </Canvas>
                         </Viewbox>
                         <TextBlock Grid.Column="1" Text="我的助手" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Grid.Column="2" x:Name="BotAgentLabel" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                        <Grid Grid.Column="2" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center">
+                            <ContentControl x:Name="BotAgentIconHost" HorizontalAlignment="Right" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" Visibility="Collapsed" />
+                            <TextBlock x:Name="BotAgentLabel" HorizontalAlignment="Right" VerticalAlignment="Center" Opacity="0.75" TextTrimming="CharacterEllipsis" />
+                        </Grid>
                     </Grid>
                 </Button>
                 <Button x:Name="AutomationButton" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Background="Transparent" BorderThickness="0" Padding="0,5,6,5" Margin="0,0,0,6" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
