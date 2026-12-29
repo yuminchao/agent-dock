@@ -76,12 +76,16 @@ namespace agent_dock
             else if (method == "memory.edit") keys = {"scope", "name", "action", "expected_version", "content"};
             else if (method == "memory.write") keys = {"scope", "name", "expected", "content"};
             else if (method == "memory.delete") keys = {"scope", "name", "expected"};
-            else if (method == "review.create") keys = {"doc_path", "title", "doc_type", "summary", "focus"};
+            else if (method == "review.create") keys = {"doc_path", "title", "doc_type", "summary", "focus", "source_session_id"};
             else if (method == "review.list") keys = {"status", "limit"};
             else if (method == "review.get") keys = {"request_id"};
             else if (method == "review.submit_result") keys = {"request_id", "verdict", "comments"};
-            else if (method == "review.send_message") keys = {"message", "title"};
+            else if (method == "review.send_message") keys = {"message", "title", "source_session_id"};
             else if (method == "review.reply_message") keys = {"request_id", "reply", "status"};
+            else if (method == "schedule.create") keys = {"title", "prompt", "schedule_type", "preset", "time", "weekday", "cron_expr", "run_at", "missed_run_grace_minutes", "creation_key", "enabled", "source_session_id"};
+            else if (method == "schedule.list") keys = {"enabled_only"};
+            else if (method == "schedule.update") keys = {"task_id", "title", "prompt", "schedule_type", "preset", "time", "weekday", "cron_expr", "run_at", "missed_run_grace_minutes", "enabled"};
+            else if (method == "schedule.delete") keys = {"task_id"};
             else return false;
             for (const auto& key : request["params"].getMemberNames()) if (!keys.contains(key)) return false;
             return true;
@@ -190,7 +194,11 @@ namespace agent_dock
                 std::string errors;
                 Json::Value response;
                 std::string promptTurn;
-                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !snapshotCapture && !Allowed(envelope))) response = Failure(Json::nullValue, "InvalidRequest");
+                if (!parser->parse(line.data(), line.data() + line.size(), &envelope, &errors) || (!capture && !snapshotCapture && !Allowed(envelope)))
+                {
+                    const auto failId = (envelope.isObject() && envelope.isMember("id")) ? envelope["id"] : Json::nullValue;
+                    response = Failure(failId, "InvalidRequest");
+                }
                 else
                 {
                     const auto now = GetTickCount64();
