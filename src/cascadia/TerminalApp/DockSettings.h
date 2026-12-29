@@ -49,6 +49,7 @@ namespace agent_dock
         std::wstring deviceName;
         std::wstring deviceId;
         bool allowDesktop{};
+        bool autoUploadLogs{ false };
     };
 
     struct DockSettings
@@ -219,6 +220,8 @@ namespace agent_dock
             << "    // 是否启用远程会话同步（true 开启，false 关闭）\n"
             << "    \"enabled\": " << (settings.remoteSync.enabled ? "true" : "false") << ",\n"
             << "    \"allowDesktop\": " << (settings.remoteSync.allowDesktop ? "true" : "false") << ",\n"
+            << "    // 是否在连接远程同步服务端后每小时自动上传日志\n"
+            << "    \"autoUploadLogs\": " << (settings.remoteSync.autoUploadLogs ? "true" : "false") << ",\n"
             << "    // 中转服务端地址（支持 https://、http://、wss://、ws://）\n"
             << "    \"serverUrl\": " << detail::EscapeJsonString(winrt::to_string(settings.remoteSync.serverUrl)) << ",\n"
             << "    // 当前设备在远端展示的名称\n"
@@ -325,6 +328,8 @@ namespace agent_dock
                 result.remoteSync.enabled = remoteSync["enabled"].asBool();
             if (remoteSync["allowDesktop"].isBool())
                 result.remoteSync.allowDesktop = remoteSync["allowDesktop"].asBool();
+            if (remoteSync["autoUploadLogs"].isBool())
+                result.remoteSync.autoUploadLogs = remoteSync["autoUploadLogs"].asBool();
             if (remoteSync["serverUrl"].isString())
                 result.remoteSync.serverUrl = std::wstring{ winrt::to_hstring(remoteSync["serverUrl"].asString()) };
             if (remoteSync["deviceName"].isString())

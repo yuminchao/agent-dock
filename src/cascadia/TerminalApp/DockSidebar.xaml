@@ -541,6 +541,7 @@
                         <Border Style="{StaticResource DockSettingsCardStyle}">
                             <StackPanel Spacing="12">
                                 <TextBlock x:Name="RemoteSyncStatusText" Text="状态：未启用" FontSize="13" TextWrapping="Wrap" Opacity="0.88" AutomationProperties.AutomationId="DockRemoteSyncStatusText" />
+                                <CheckBox x:Name="RemoteSyncAutoUploadLogsBox" Content="每小时自动上传日志（连接 agent-dock-server 时生效）" IsEnabled="False" AutomationProperties.AutomationId="DockRemoteSyncAutoUploadLogsBox" />
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="RemoteSyncSaveButton" Content="保存并应用" Style="{ThemeResource AccentButtonStyle}" AutomationProperties.AutomationId="DockRemoteSyncSaveButton" />
                                     <Button x:Name="RemoteSyncReconnectButton" Content="重新连接" AutomationProperties.AutomationId="DockRemoteSyncReconnectButton" />

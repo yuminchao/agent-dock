@@ -432,7 +432,8 @@ namespace winrt::TerminalApp::implementation
             std::string requestId = {},
             std::function<void(DockSubmitOutcome)> onComplete = {});
         void _DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept;
-        void _DockUploadLogs();
+        void _DockUploadLogs(bool silent = false);
+        void _DockSyncAutoLogUploadTimer();
         safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
         safe_void_coroutine _DockShowAutomationDialog(bool initialQueueTab = false);
         safe_void_coroutine _DockShowBotQueueDialog();
@@ -678,6 +679,7 @@ namespace winrt::TerminalApp::implementation
         };
         std::shared_ptr<agent_dock::remote_sync::DockRemoteSync> _dockRemoteSync;
         std::shared_ptr<uint64_t> _dockRemoteSyncRegistration;
+        Windows::UI::Xaml::DispatcherTimer _dockAutoLogUploadTimer{ nullptr };
         std::function<void()> _dockHideRemote;
         uint64_t _dockRemoteSyncRegisteredWindow{};
         std::map<std::wstring, DockRemoteOutputSubscription> _dockRemoteOutputRevokers;

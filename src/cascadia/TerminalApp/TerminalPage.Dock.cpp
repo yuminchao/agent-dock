@@ -4101,6 +4101,7 @@ namespace winrt::TerminalApp::implementation
                                         {
                                             const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
                                             nav->UpdateRemoteSyncStatus(state, syncedSessions, detail);
+                                            self->_DockSyncAutoLogUploadTimer();
                                         }
                                     });
             });
@@ -4110,6 +4111,11 @@ namespace winrt::TerminalApp::implementation
     {
         try
         {
+            if (_dockAutoLogUploadTimer)
+            {
+                _dockAutoLogUploadTimer.Stop();
+                _dockAutoLogUploadTimer = nullptr;
+            }
             _dockRemoteOutputRevokers.clear();
             _dockRemoteSyncRegistration.reset();
             _dockRemoteSyncRegisteredWindow = 0;
@@ -4159,6 +4165,7 @@ namespace winrt::TerminalApp::implementation
             const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
             const auto syncStatus = _dockRemoteSync->CurrentStatus();
             sidebar->UpdateRemoteSyncStatus(syncStatus.state, syncStatus.syncedSessions, syncStatus.detail);
+            _DockSyncAutoLogUploadTimer();
         }
         catch (...)
         {
@@ -4595,6 +4602,7 @@ namespace winrt::TerminalApp::implementation
                     nav->UpdateSettings([&](agent_dock::DockSettings& s) {
                         s.remoteSync.enabled = enabled;
                         s.remoteSync.allowDesktop = allowDesktop;
+                        s.remoteSync.autoUploadLogs = nav->RemoteSyncAutoUploadLogsBox().IsChecked().Value();
                         s.remoteSync.serverUrl = serverUrl;
                         s.remoteSync.deviceName = deviceName;
                         s.remoteSync.deviceId = deviceId;
@@ -4624,10 +4632,29 @@ namespace winrt::TerminalApp::implementation
             }
         });
 
+        sidebar->RemoteSyncAutoUploadLogsBox().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
+                const bool autoUpload = nav->RemoteSyncAutoUploadLogsBox().IsChecked().Value();
+                try
+                {
+                    nav->UpdateSettings([autoUpload](agent_dock::DockSettings& s) {
+                        s.remoteSync.autoUploadLogs = autoUpload;
+                    });
+                }
+                catch (...)
+                {
+                    nav->RemoteSyncStatusText().Text(L"状态：无法保存自动上传日志设置");
+                }
+                self->_DockSyncAutoLogUploadTimer();
+            }
+        });
+
         sidebar->UploadLogButton().Click([weak](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
-                self->_DockUploadLogs();
+                self->_DockUploadLogs(false);
             }
         });
 
@@ -4657,10 +4684,62 @@ namespace winrt::TerminalApp::implementation
         _DockApplyRemoteSyncSettings(sidebar->Settings());
     }
 
+    // 根据远程同步连接状态与勾选配置，启停每小时自动上传日志定时器。
+    void TerminalPage::_DockSyncAutoLogUploadTimer()
+    {
+        try
+        {
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            const auto& remote = sidebar->Settings().remoteSync;
+            const bool connected = _dockRemoteSync &&
+                _dockRemoteSync->CurrentState() == agent_dock::remote_sync::RemoteSyncState::Connected;
+            const bool shouldRun = remote.enabled && remote.autoUploadLogs && connected;
+            if (!shouldRun)
+            {
+                if (_dockAutoLogUploadTimer && _dockAutoLogUploadTimer.IsEnabled())
+                {
+                    _dockAutoLogUploadTimer.Stop();
+                }
+                return;
+            }
+            if (!_dockAutoLogUploadTimer)
+            {
+                _dockAutoLogUploadTimer = Windows::UI::Xaml::DispatcherTimer{};
+                _dockAutoLogUploadTimer.Interval(std::chrono::hours(1));
+                const auto weak = get_weak();
+                _dockAutoLogUploadTimer.Tick([weak](auto&&, auto&&) {
+                    if (const auto self = weak.get())
+                    {
+                        self->_DockUploadLogs(true);
+                    }
+                });
+            }
+            if (!_dockAutoLogUploadTimer.IsEnabled())
+            {
+                _dockAutoLogUploadTimer.Start();
+            }
+        }
+        catch (...)
+        {
+            LOG_CAUGHT_EXCEPTION();
+        }
+    }
+
     // 在后台线程将当前程序目录下的 logs/agent-dock.log 上传至已配置的 agent-dock-server。
-    void TerminalPage::_DockUploadLogs()
+    // Args: silent 为 true 时表示每小时定时静默上传，不覆盖界面状态栏文案。
+    void TerminalPage::_DockUploadLogs(bool silent)
     {
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+        if (silent)
+        {
+            const auto& remote = sidebar->Settings().remoteSync;
+            const bool connected = _dockRemoteSync &&
+                _dockRemoteSync->CurrentState() == agent_dock::remote_sync::RemoteSyncState::Connected;
+            if (!remote.enabled || !remote.autoUploadLogs || !connected)
+            {
+                return;
+            }
+        }
         bool expected = false;
         if (!_dockLogUploadInFlight.compare_exchange_strong(expected, true))
         {
@@ -4668,22 +4747,40 @@ namespace winrt::TerminalApp::implementation
         }
         auto releaseGuard = wil::scope_exit([&] {
             _dockLogUploadInFlight.store(false, std::memory_order_release);
-            sidebar->UploadLogButton().IsEnabled(true);
+            if (!silent)
+            {
+                sidebar->UploadLogButton().IsEnabled(true);
+            }
         });
 
-        std::wstring serverUrl{ sidebar->RemoteSyncUrlBox().Text() };
-        if (serverUrl.empty())
+        std::wstring serverUrl;
+        if (silent)
         {
             serverUrl = sidebar->Settings().remoteSync.serverUrl;
+        }
+        else
+        {
+            serverUrl = std::wstring{ sidebar->RemoteSyncUrlBox().Text() };
+            if (serverUrl.empty())
+            {
+                serverUrl = sidebar->Settings().remoteSync.serverUrl;
+            }
         }
         const auto endpoint = agent_dock::BuildLogUploadEndpoint(serverUrl);
         if (endpoint.empty())
         {
-            sidebar->RemoteSyncStatusText().Text(L"状态：请先填写并保存有效的远程同步服务端地址");
+            if (!silent)
+            {
+                sidebar->RemoteSyncStatusText().Text(L"状态：请先填写并保存有效的远程同步服务端地址");
+            }
             return;
         }
 
-        std::wstring token{ sidebar->RemoteSyncTokenBox().Password() };
+        std::wstring token;
+        if (!silent)
+        {
+            token = std::wstring{ sidebar->RemoteSyncTokenBox().Password() };
+        }
         if (token.empty())
         {
             if (const auto savedToken = agent_dock::remote_sync::ReadToken(); savedToken && !savedToken->empty())
@@ -4693,14 +4790,25 @@ namespace winrt::TerminalApp::implementation
         }
         if (token.empty())
         {
-            sidebar->RemoteSyncStatusText().Text(L"状态：请先配置远程同步接入密钥");
+            if (!silent)
+            {
+                sidebar->RemoteSyncStatusText().Text(L"状态：请先配置远程同步接入密钥");
+            }
             return;
         }
 
-        std::wstring deviceName{ sidebar->RemoteSyncDeviceNameBox().Text() };
-        if (deviceName.empty())
+        std::wstring deviceName;
+        if (silent)
         {
             deviceName = sidebar->Settings().remoteSync.deviceName;
+        }
+        else
+        {
+            deviceName = std::wstring{ sidebar->RemoteSyncDeviceNameBox().Text() };
+            if (deviceName.empty())
+            {
+                deviceName = sidebar->Settings().remoteSync.deviceName;
+            }
         }
         if (deviceName.empty())
         {
@@ -4729,17 +4837,24 @@ namespace winrt::TerminalApp::implementation
         }
         catch (...)
         {
-            sidebar->RemoteSyncStatusText().Text(L"状态：无法定位当前日志文件路径");
+            if (!silent)
+            {
+                sidebar->RemoteSyncStatusText().Text(L"状态：无法定位当前日志文件路径");
+            }
             return;
         }
 
         releaseGuard.release();
-        sidebar->UploadLogButton().IsEnabled(false);
-        sidebar->RemoteSyncStatusText().Text(L"状态：正在上传日志…");
+        if (!silent)
+        {
+            sidebar->UploadLogButton().IsEnabled(false);
+            sidebar->RemoteSyncStatusText().Text(L"状态：正在上传日志…");
+        }
 
         const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
-        std::thread([weak = get_weak(), queue, endpoint, token, deviceName, version, logDate, logPath]() mutable {
+        std::thread([weak = get_weak(), queue, silent, endpoint, token, deviceName, version, logDate, logPath]() mutable {
             std::wstring statusMessage;
+            bool ok = false;
             try
             {
                 const auto read = agent_dock::ReadLogTailForUpload(logPath);
@@ -4757,6 +4872,7 @@ namespace winrt::TerminalApp::implementation
                     }
                     else
                     {
+                        ok = true;
                         std::wstring savedPath;
                         try
                         {
@@ -4788,19 +4904,31 @@ namespace winrt::TerminalApp::implementation
                 statusMessage = L"状态：上传日志时发生异常";
             }
 
+            if (silent)
+            {
+                agent_dock::diagnostics::Log(
+                    ok ? agent_dock::diagnostics::Level::Info : agent_dock::diagnostics::Level::Warn,
+                    "log-upload",
+                    ok ? "auto-upload-complete" : "auto-upload-failed",
+                    statusMessage);
+            }
+
             if (const auto dispatcher = queue.get())
             {
-                dispatcher.TryEnqueue([weak, statusMessage = std::move(statusMessage)] {
+                dispatcher.TryEnqueue([weak, silent, statusMessage = std::move(statusMessage)] {
                     const auto page = weak.get();
                     if (!page) return;
                     page->_dockLogUploadInFlight.store(false, std::memory_order_release);
-                    try
+                    if (!silent)
                     {
-                        const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                        nav->UploadLogButton().IsEnabled(true);
-                        nav->RemoteSyncStatusText().Text(hstring{ statusMessage });
+                        try
+                        {
+                            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+                            nav->UploadLogButton().IsEnabled(true);
+                            nav->RemoteSyncStatusText().Text(hstring{ statusMessage });
+                        }
+                        catch (...) {}
                     }
-                    catch (...) {}
                 });
             }
             else if (const auto page = weak.get())

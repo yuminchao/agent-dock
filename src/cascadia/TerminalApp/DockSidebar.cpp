@@ -548,6 +548,7 @@ namespace winrt::TerminalApp::implementation
         RemoteSyncTokenBox().Password(L"");
         DesktopTokenBox().Password(L"");
         AllowDesktopBox().IsChecked(settings.allowDesktop);
+        RemoteSyncAutoUploadLogsBox().IsChecked(settings.autoUploadLogs);
         RemoteSyncTokenBox().PlaceholderText(
             hasToken ? L"已保存密钥（留空保持不变）" : L"输入与服务端 AGENT_SYNC_TOKEN 一致的密钥");
         RemoteSyncClearTokenButton().IsEnabled(hasToken);
@@ -593,6 +594,7 @@ namespace winrt::TerminalApp::implementation
             text += L"（" + detail + L"）";
         }
         RemoteSyncStatusText().Text(hstring{ text });
+        RemoteSyncAutoUploadLogsBox().IsEnabled(state == RemoteSyncState::Connected);
     }
 
     bool DockSidebar::ReloadSettingsFromDisk(bool reportError)
