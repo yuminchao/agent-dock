@@ -1,4 +1,4 @@
-#Requires -Version 7.4
+﻿#Requires -Version 7.4
 <#
 .SYNOPSIS
 把已验收的发行包上传到 GitHub，并在附件核验通过后公开。
@@ -8,7 +8,10 @@ Returns: 发布版本和下载页。
 Raises: 源码不可追溯、附件校验失败、版本倒退或 GitHub 请求失败时抛错。
 #>
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$PackageDirectory)
+param(
+    [Parameter(Mandatory)][string]$PackageDirectory,
+    [string]$ReleaseNotes
+)
 $ErrorActionPreference = 'Stop'
 if (!$env:GITLAB_TOKEN) { throw '未设置 GitHub 发布凭据 GITLAB_TOKEN' }
 $directory = (Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -50,6 +53,8 @@ if ($latestStatus -eq 200 -and $latest.tag_name -match '^v(\d+\.\d+\.\d+)$' -and
     throw 'GitHub 已有更高版本'
 }
 
+$defaultBody = 'Windows x64 便携版。解压完整 ZIP 后运行 WindowsTerminal.exe。本次打包和更新链路的实现使用了 AI 协助。'
+$finalBody = if ([string]::IsNullOrWhiteSpace($ReleaseNotes)) { $defaultBody } else { "$($ReleaseNotes.Trim())`n`n---`n$defaultBody" }
 $releases = Invoke-RestMethod "$api/releases?per_page=100" -Headers $headers -TimeoutSec 30
 $release = $releases | Where-Object tag_name -CEQ $tag | Select-Object -First 1
 if ($release -and ($release.target_commitish -ne $commit.sha -or !$release.draft)) { throw "发行 $tag 已存在" }
@@ -58,7 +63,7 @@ if (!$release) {
         tag_name = $tag
         target_commitish = $commit.sha
         name = "Agent Dock $tag"
-        body = 'Windows x64 便携版。解压完整 ZIP 后运行 WindowsTerminal.exe。本次打包和更新链路的实现使用了 AI 协助。'
+        body = $finalBody
         draft = $true
     }
     $release = Invoke-RestMethod "$api/releases" -Method Post -Headers $headers -ContentType 'application/json; charset=utf-8' -Body ($releaseBody | ConvertTo-Json) -TimeoutSec 30
@@ -81,5 +86,6 @@ foreach ($path in @($zip, $checksum, $manifestPath, $updateScript)) {
     }
     if ($asset.state -ne 'uploaded' -or $asset.digest -cne $digest) { throw "GitHub 附件校验失败：$assetName" }
 }
-$published = Invoke-RestMethod "$api/releases/$($release.id)" -Method Patch -Headers $headers -ContentType 'application/json' -Body '{"draft":false,"make_latest":"true"}' -TimeoutSec 30
+$patchBody = @{ draft = $false; make_latest = 'true'; body = $finalBody } | ConvertTo-Json
+$published = Invoke-RestMethod "$api/releases/$($release.id)" -Method Patch -Headers $headers -ContentType 'application/json; charset=utf-8' -Body $patchBody -TimeoutSec 30
 [pscustomobject]@{ Version = $version.ToString(); ReleaseUrl = $published.html_url }
