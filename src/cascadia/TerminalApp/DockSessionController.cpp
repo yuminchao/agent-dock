@@ -212,7 +212,10 @@ namespace agent_dock
                     if (botExecutables && c.distribution.empty() && !c.executable.empty())
                     {
                         if (c.kind == AgentKind::Codex) botExecutables->try_emplace(L"codex", c.executable);
-                        if (c.kind == AgentKind::ClaudeCode) botExecutables->try_emplace(L"claude-code", c.executable);
+                        else if (c.kind == AgentKind::ClaudeCode) botExecutables->try_emplace(L"claude-code", c.executable);
+                        else if (c.kind == AgentKind::Antigravity) botExecutables->try_emplace(L"antigravity", c.executable);
+                        else if (c.kind == AgentKind::OpenCode) botExecutables->try_emplace(L"opencode", c.executable);
+                        else if (c.kind == AgentKind::Dsh) botExecutables->try_emplace(L"dsh", c.executable);
                     }
                     AgentView agent{ w.id, c.id, AgentName(c.kind), {}, c.kind };
                     // 等待原生身份回报期间，暂缓展示同期扫描导入的候选，保留登记供精确合并。

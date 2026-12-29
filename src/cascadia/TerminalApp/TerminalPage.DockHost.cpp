@@ -217,6 +217,29 @@ namespace winrt::TerminalApp::implementation
         return true;
     }
 
+    // 直接切换运行中的助手 Agent：持久化新选择、关闭旧助手终端并以新 Agent 重新打开。
+    void TerminalPage::_DockSwitchBotAgent(std::wstring executable, std::wstring targetAgent, std::function<void(std::wstring)> notify)
+    {
+        using namespace agent_dock;
+        if (_dockBot && _dockBot->context && _dockBot->context->client.id == targetAgent)
+        {
+            notify(L"当前助手已使用所选 Agent。");
+            return;
+        }
+        UpdateBotState(DefaultBotDirectory(), [&](BotState& state) {
+            state.SwitchDirectly(targetAgent);
+            return true;
+        });
+        const auto oldBot = std::exchange(_dockBot, nullptr);
+        ++_dockBotGeneration;
+        if (oldBot && oldBot->control)
+        {
+            try { oldBot->control.Connection().Close(); } catch (...) {}
+        }
+        _DockOpenBot(std::move(executable), notify, {}, std::move(targetAgent));
+        notify(L"已切换助手 Agent，正在重新打开…");
+    }
+
     // 在后台准备独立启动计划，仅在原生来源完成身份校验后写入绑定。
     // Args: executable 为 CLI 路径，notify 在窗口线程提示异常。
     safe_void_coroutine TerminalPage::_DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
@@ -303,9 +326,13 @@ namespace winrt::TerminalApp::implementation
                 throw winrt::hresult_error(E_FAIL, L"助手选择已改变，请重新打开。");
             bot->sourceAgent = state.agent;
             const auto agent = switching ? targetAgent : state.agent;
-            if (agent != L"codex" && agent != L"claude-code")
-                throw winrt::hresult_error(E_FAIL, L"请先为助手配置 Agent。");
-            const auto kind = agent == L"codex" ? AgentKind::Codex : AgentKind::ClaudeCode;
+            AgentKind kind{};
+            if (agent == L"codex") kind = AgentKind::Codex;
+            else if (agent == L"claude-code") kind = AgentKind::ClaudeCode;
+            else if (agent == L"antigravity") kind = AgentKind::Antigravity;
+            else if (agent == L"opencode") kind = AgentKind::OpenCode;
+            else if (agent == L"dsh") kind = AgentKind::Dsh;
+            else throw winrt::hresult_error(E_FAIL, L"请先为助手配置 Agent。");
             const Workspace workspace{std::wstring{to_hstring(BotWorkspace)}, L"我的助手", directory.wstring()};
             const Client client{agent, workspace.id, executable, {}, kind};
             GUID guid{};
@@ -545,6 +572,15 @@ namespace winrt::TerminalApp::implementation
                         }
                         if (const auto active = owner.lock()) active->activity.Pasted(args.Text());
                     });
+                    // 非 Codex/ClaudeCode 助手不依赖 JSONL rollout 回调，终端就绪即标记已绑定与空闲，允许跨会话消息与定时任务直接投递。
+                    if (bot->context && bot->context->client.kind != AgentKind::Codex && bot->context->client.kind != AgentKind::ClaudeCode)
+                    {
+                        {
+                            std::lock_guard lock{ bot->gate };
+                            bot->bound = true;
+                        }
+                        bot->activity.Stored();
+                    }
                     if (switching)
                     {
                         notify(L"等待目标助手确认交接。可在新标签页发送第一条消息，或取消交接。");

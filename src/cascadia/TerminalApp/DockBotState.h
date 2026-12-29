@@ -72,6 +72,14 @@ namespace agent_dock
             if (bindings.empty()) agent = target;
             pendingAgent = target == agent ? L"" : target;
         }
+
+        // 直接切换当前默认助手 Agent，保留各 Agent 各自的会话绑定以便切回恢复。
+        // Args: target 为目标 Agent 标识。Returns: 无。Raises: 无。
+        void SwitchDirectly(std::wstring target)
+        {
+            agent = std::move(target);
+            pendingAgent.clear();
+        }
     };
 
     namespace bot_detail

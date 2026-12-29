@@ -630,6 +630,9 @@ namespace winrt::TerminalApp::implementation
         const auto label = [](const std::wstring& id) -> hstring {
             if (id == L"codex") return L"Codex";
             if (id == L"claude-code") return L"Claude Code";
+            if (id == L"antigravity") return L"Antigravity";
+            if (id == L"opencode") return L"OpenCode";
+            if (id == L"dsh") return L"DSH";
             return L"选择 Agent";
         };
         const auto notify = [weak, label](std::wstring message) {
@@ -723,9 +726,9 @@ namespace winrt::TerminalApp::implementation
                 nav->BotReplaceText().Text(L"确认替换恢复失败的 " + std::wstring{label(page->_dockFailedAgent)} + L" 会话 " + page->_dockFailedNative);
                 nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
                 nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :
-                    paths.empty() ? L"请先在本机项目配置 Codex 或 Claude Code。" :
-                    page->_dockBot ? L"请先处理未提交的草稿。目标 Agent 将收到本助手已完成的对话和最终回复，不含草稿、工具输出和授权。" :
-                    !state.bindings.empty() ? L"直接接续会恢复所选 Agent 的原生会话。目标收到已保存的助手对话并确认后才更新绑定。草稿、工具输出与授权不会传递。" : L"保存后点击我的助手打开终端。");
+                    paths.empty() ? L"请先在本机项目配置至少一个 Agent CLI。" :
+                    page->_dockBot ? L"切换后将关闭当前助手终端并以所选 Agent 重新打开，原有各 Agent 会话绑定会保留。" :
+                    L"保存后点击我的助手即可使用所选 Agent 打开终端。");
             }
             catch (...) { nav->BotHint().Text(L"助手配置不可用，请检查 bot.json。"); }
         });
@@ -741,32 +744,30 @@ namespace winrt::TerminalApp::implementation
                 const auto executable = page->_dockWorkbenchSnapshot.botExecutables.at(target);
                 if (page->_dockBot)
                 {
-                    if (nav->BotApply().Content().as<hstring>() != L"确认切换")
-                        return nav->BotHint().Text(L"助手已启动，请重新打开设置。");
                     nav->BotSettingsFlyout().Hide();
-                    page->_DockOpenBot(executable, notify, target);
+                    page->_DockSwitchBotAgent(executable, target, notify);
                     return;
                 }
                 const bool replace = nav->BotReplace().Visibility() == Visibility::Visible && nav->BotReplace().IsChecked().Value();
                 if (replace && (target != page->_dockFailedAgent || unbox_value<hstring>(nav->BotReplace().Tag()) != page->_dockFailedNative))
                     return nav->BotHint().Text(L"所选 Agent 与待替换的会话不符。");
-                if (replace || (nav->BotRebuild().Visibility() == Visibility::Visible && nav->BotRebuild().IsChecked().Value()))
+                if (replace)
                 {
                     const std::wstring source{unbox_value<hstring>(nav->BotRebuild().Tag())};
                     nav->BotSettingsFlyout().Hide();
-                    page->_DockOpenBot(executable, notify, target, source, true, replace ? page->_dockFailedNative : L"");
+                    page->_DockOpenBot(executable, notify, target, source, true, page->_dockFailedNative);
                     return;
                 }
                 bool occupied{};
                 UpdateBotState(DefaultBotDirectory(), [&](BotState& state) {
                     occupied = BotWindowOwned();
                     if (occupied) return false;
-                    state.Select(target);
+                    state.SwitchDirectly(target);
                     return true;
                 });
                 if (occupied) return nav->BotHint().Text(L"请在运行助手的窗口切换 Agent。");
                 nav->BotSettingsFlyout().Hide();
-                notify({});
+                notify(L"已保存助手 Agent。");
             }
             catch (...) { nav->BotHint().Text(L"保存失败，请检查 CLI 和助手目录权限。"); }
         });
