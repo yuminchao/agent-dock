@@ -192,6 +192,37 @@ namespace agent_dock
             </Grid>)").as<Controls::Grid>();
         const auto spinner = slot.Children().GetAt(0).as<Controls::Grid>();
         spinner.Visibility(active ? Visibility::Visible : Visibility::Collapsed);
+        const auto syncLoadingBrush = [](const FrameworkElement& host) {
+            try
+            {
+                if (winrt::Windows::UI::ViewManagement::AccessibilitySettings{}.HighContrast()) return;
+            }
+            catch (...) {}
+            const auto grid = host.try_as<Controls::Grid>();
+            if (!grid || grid.Children().Size() == 0) return;
+            const auto inner = grid.Children().GetAt(0).try_as<Controls::Grid>();
+            if (!inner || inner.Children().Size() == 0) return;
+            const auto rotor = inner.Children().GetAt(0).try_as<Controls::Grid>();
+            if (!rotor || rotor.Children().Size() == 0) return;
+            const auto vb = rotor.Children().GetAt(0).try_as<Controls::Viewbox>();
+            if (!vb) return;
+            const auto canvas = vb.Child().try_as<Controls::Canvas>();
+            if (!canvas) return;
+            const bool light = host.ActualTheme() == ElementTheme::Light;
+            const Media::SolidColorBrush brush{ light
+                ? winrt::Windows::UI::Color{ 0xFF, 0x33, 0x33, 0x33 }
+                : winrt::Windows::UI::Color{ 0xFF, 0xFF, 0xFF, 0xFF } };
+            for (const auto& child : canvas.Children())
+            {
+                if (const auto path = child.try_as<Shapes::Path>()) path.Fill(brush);
+            }
+        };
+        slot.Loaded([syncLoadingBrush](const winrt::Windows::Foundation::IInspectable& sender, auto&&) {
+            if (const auto live = sender.try_as<FrameworkElement>()) syncLoadingBrush(live);
+        });
+        slot.ActualThemeChanged([syncLoadingBrush](const FrameworkElement& sender, auto&&) {
+            syncLoadingBrush(sender);
+        });
         auto animation = std::make_shared<DockIconAnimation>();
         animation->icon = winrt::make_weak(spinner);
         animation->host = std::move(host);
@@ -262,6 +293,31 @@ namespace agent_dock
                 </Button>)").as<Controls::Button>();
             Controls::ToolTipService::SetToolTip(closeButton, winrt::box_value(L"结束此会话"));
             closeButton.IsEnabled(session.status.phase != InstancePhase::Closing);
+            const auto syncCloseBrush = [](const Controls::Button& btn) {
+                try
+                {
+                    if (winrt::Windows::UI::ViewManagement::AccessibilitySettings{}.HighContrast()) return;
+                }
+                catch (...) {}
+                const auto vb = btn.Content().try_as<Controls::Viewbox>();
+                if (!vb) return;
+                const auto canvas = vb.Child().try_as<Controls::Canvas>();
+                if (!canvas) return;
+                const bool light = btn.ActualTheme() == ElementTheme::Light;
+                const Media::SolidColorBrush brush{ light
+                    ? winrt::Windows::UI::Color{ 0xFF, 0x1A, 0x1A, 0x1A }
+                    : winrt::Windows::UI::Color{ 0xFF, 0xF2, 0xF2, 0xF2 } };
+                for (const auto& child : canvas.Children())
+                {
+                    if (const auto path = child.try_as<Shapes::Path>()) path.Fill(brush);
+                }
+            };
+            closeButton.Loaded([syncCloseBrush](const winrt::Windows::Foundation::IInspectable& sender, auto&&) {
+                if (const auto live = sender.try_as<Controls::Button>()) syncCloseBrush(live);
+            });
+            closeButton.ActualThemeChanged([syncCloseBrush](const FrameworkElement& sender, auto&&) {
+                if (const auto live = sender.try_as<Controls::Button>()) syncCloseBrush(live);
+            });
             const auto setVisible = [weakButton = winrt::make_weak(closeButton)](bool visible) {
                 if (const auto button = weakButton.get())
                 {
