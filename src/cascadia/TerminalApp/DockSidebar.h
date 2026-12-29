@@ -55,6 +55,8 @@ namespace winrt::TerminalApp::implementation
         void ShowRemoteSyncPanel();
         // 隐藏远程同步面板。
         void HideRemoteSyncPanel();
+        // 高亮左侧设置导航当前选中项及 3px 主题色指示条。
+        void SelectSettingsNav(const winrt::Windows::UI::Xaml::Controls::Button& active);
         // 将远程同步配置和密钥存在状态同步至表单控件（不回显明文密钥）。
         void SyncRemoteSyncFields(const agent_dock::DockRemoteSyncSettings& settings, bool hasToken);
         // 根据远程同步状态更新中文状态提示文本。

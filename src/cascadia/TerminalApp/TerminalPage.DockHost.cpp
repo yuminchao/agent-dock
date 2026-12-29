@@ -282,9 +282,7 @@ namespace winrt::TerminalApp::implementation
         {
             _dockBot = bot;
             ++_dockBotGeneration;
-            _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
         }
-        const uint64_t botGeneration = _dockBotGeneration;
         winrt::apartment_context ui;
         co_await winrt::resume_background();
         std::wstring error;
@@ -393,40 +391,13 @@ namespace winrt::TerminalApp::implementation
                 };
             }
             TerminalCaptureCallbacks callbacks;
-            callbacks.status = [owner = std::weak_ptr{bot}, weak, queue, botGeneration](const std::string& status) {
+            callbacks.status = [owner = std::weak_ptr{bot}](const std::string& status) {
                 if (const auto active = owner.lock())
                 {
                     if (status == "BotStored") active->activity.Stored();
-                    else if (status == "BotStarted")
-                    {
-                        active->activity.Started();
-                        if (const auto dq = queue.get())
-                        {
-                            dq.TryEnqueue([weak, botGeneration] {
-                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(true, botGeneration);
-                            });
-                        }
-                    }
-                    else if (status.starts_with("BotAborted:"))
-                    {
-                        active->activity.Aborted(std::stoull(status.substr(11)));
-                        if (const auto dq = queue.get())
-                        {
-                            dq.TryEnqueue([weak, botGeneration] {
-                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(false, botGeneration);
-                            });
-                        }
-                    }
-                    else if (status.starts_with("BotCompleted:"))
-                    {
-                        active->activity.Completed(std::stoull(status.substr(13)));
-                        if (const auto dq = queue.get())
-                        {
-                            dq.TryEnqueue([weak, botGeneration] {
-                                if (const auto page = weak.get()) page->_DockUpdateBotExecutingBadge(false, botGeneration);
-                            });
-                        }
-                    }
+                    else if (status == "BotStarted") active->activity.Started();
+                    else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
+                    else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
                     else if (status == "BotBusy")
                         active->activity.Busy();
                 }
@@ -604,7 +575,6 @@ namespace winrt::TerminalApp::implementation
         {
             self->_dockBot.reset();
             ++self->_dockBotGeneration;
-            self->_DockUpdateBotExecutingBadge(false, self->_dockBotGeneration);
         }
         notify(error);
     }
@@ -692,7 +662,6 @@ namespace winrt::TerminalApp::implementation
         }
         _dockBot = std::exchange(_dockCandidate, nullptr);
         ++_dockBotGeneration;
-        _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
         _DockOpenBot({}, notify);
         if (old) old->control.Connection().Close();
         notify(L"已切换助手。");
@@ -731,7 +700,6 @@ namespace winrt::TerminalApp::implementation
         {
             _dockBot.reset();
             ++_dockBotGeneration;
-            _DockUpdateBotExecutingBadge(false, _dockBotGeneration);
             try { _DockCancelBotTransfer(); } catch (...) { LOG_CAUGHT_EXCEPTION(); }
         }
     }

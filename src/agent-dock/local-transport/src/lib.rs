@@ -127,11 +127,19 @@ pub fn dispatch_authenticated_request(
         serde_json::Value::Number(_) => "number_id",
         _ => "no_id",
     };
-    logging::event(
-        logging::Level::Debug,
-        "request_received",
-        &format!("method={method} id={id_kind}"),
-    );
+    let silent_tick = method == "host.dispatch"
+        && request_meta
+            .get("request")
+            .and_then(|r| r.get("method"))
+            .and_then(|m| m.as_str())
+            == Some("schedule.tick");
+    if !silent_tick {
+        logging::event(
+            logging::Level::Debug,
+            "request_received",
+            &format!("method={method} id={id_kind}"),
+        );
+    }
     let envelope = parsed.get("transport_version").is_some()
         || parsed.get("cancel_event").is_some()
         || parsed.get("body").is_some();
@@ -229,15 +237,17 @@ pub fn dispatch_authenticated_request(
     } else {
         "ok".to_string()
     };
-    logging::event(
-        if response.get("error").is_some() {
-            logging::Level::Warn
-        } else {
-            logging::Level::Debug
-        },
-        "request_completed",
-        &result_label,
-    );
+    if !silent_tick || response.get("error").is_some() {
+        logging::event(
+            if response.get("error").is_some() {
+                logging::Level::Warn
+            } else {
+                logging::Level::Debug
+            },
+            "request_completed",
+            &result_label,
+        );
+    }
     state.complete();
     let _ = done_tx.send(());
     let _ = timer.join();

@@ -10,14 +10,26 @@
             <ResourceDictionary x:Key="Light">
                 <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="#FFF3F3F3" />
                 <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="#FF1A1A1A" />
+                <SolidColorBrush x:Key="DockSettingsNavBackgroundBrush" Color="#FFF6F6F6" />
+                <SolidColorBrush x:Key="DockSettingsCardBackgroundBrush" Color="#FFFFFFFF" />
+                <SolidColorBrush x:Key="DockSettingsCardBorderBrush" Color="#18000000" />
+                <SolidColorBrush x:Key="DockSettingsNavSelectedBrush" Color="#12000000" />
             </ResourceDictionary>
             <ResourceDictionary x:Key="Dark">
                 <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="#FF202020" />
                 <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="#FFF2F2F2" />
+                <SolidColorBrush x:Key="DockSettingsNavBackgroundBrush" Color="#FF1B1B1B" />
+                <SolidColorBrush x:Key="DockSettingsCardBackgroundBrush" Color="#FF2A2A2A" />
+                <SolidColorBrush x:Key="DockSettingsCardBorderBrush" Color="#1CFFFFFF" />
+                <SolidColorBrush x:Key="DockSettingsNavSelectedBrush" Color="#18FFFFFF" />
             </ResourceDictionary>
             <ResourceDictionary x:Key="HighContrast">
                 <SolidColorBrush x:Key="DockSidebarBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
                 <SolidColorBrush x:Key="DockSidebarForegroundBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                <SolidColorBrush x:Key="DockSettingsNavBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                <SolidColorBrush x:Key="DockSettingsCardBackgroundBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                <SolidColorBrush x:Key="DockSettingsCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                <SolidColorBrush x:Key="DockSettingsNavSelectedBrush" Color="{ThemeResource SystemColorHighlightColor}" />
             </ResourceDictionary>
         </ResourceDictionary.ThemeDictionaries>
         <FontFamily x:Key="ContentControlThemeFontFamily">ms-appx:///NotoSansSC.ttf#Noto Sans SC</FontFamily>
@@ -29,10 +41,24 @@
         <Style x:Key="DockSettingsMenuItemStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
             <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="CornerRadius" Value="4" />
+            <Setter Property="CornerRadius" Value="6" />
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Left" />
-            <Setter Property="Padding" Value="8,6" />
+            <Setter Property="Padding" Value="8,7" />
+            <Setter Property="MinHeight" Value="34" />
+        </Style>
+        <Style x:Key="DockSettingsGroupHeaderStyle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="Opacity" Value="0.58" />
+            <Setter Property="Margin" Value="10,12,0,4" />
+        </Style>
+        <Style x:Key="DockSettingsCardStyle" TargetType="Border">
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="16,14" />
+            <Setter Property="Background" Value="{ThemeResource DockSettingsCardBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource DockSettingsCardBorderBrush}" />
         </Style>
         <DataTemplate x:Key="DockAddIconTemplate"><Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M469.333333 469.333333V64h85.333334v405.333333h405.333333v85.333334h-405.333333v405.333333h-85.333334v-405.333333H64v-85.333334h405.333333z"/></Canvas></Viewbox></DataTemplate>
         <DataTemplate x:Key="DockEditIconTemplate"><Viewbox Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M894.077526 903.008784c0 31.839794-25.471835 57.311629-63.679588 57.311629L123.554516 960.320412C91.714722 960.320412 66.242887 934.848577 66.242887 903.008784L66.242887 196.165361c0-31.839794 25.471835-63.679588 57.311629-63.679588L639.359175 132.485773 639.359175 68.806186 123.554516 68.806186C59.874928 68.806186 2.563299 126.117815 2.563299 196.165361l0 706.843422C2.563299 966.688371 59.874928 1024 123.554516 1024L830.397938 1024c70.047546 0 127.359175-57.311629 127.359175-120.991216L957.757113 387.204124l-63.679588 0L894.077526 903.008784z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M1002.332825 68.806186l-44.575711-44.575711C938.653237 5.126598 925.917319-7.609319 913.181402 5.126598L894.077526 30.598433 995.964866 132.485773l19.103876-19.103876C1027.80466 94.278021 1015.068742 81.542103 1002.332825 68.806186z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M378.272866 540.035134 365.536948 552.771052 333.697155 692.866144 467.424289 661.026351 480.160206 641.922474 964.125072 164.325567 855.869773 62.438227Z"/></Canvas></Viewbox></DataTemplate>
@@ -106,7 +132,6 @@
                             <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Orientation="Horizontal" Spacing="7" VerticalAlignment="Center">
-                            <Grid x:Name="BotLoadingSlot" Width="16" Height="16" Visibility="Collapsed" VerticalAlignment="Center" />
                             <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8BD;" FontSize="14" VerticalAlignment="Center" />
                             <TextBlock Text="我的助手" VerticalAlignment="Center" />
                         </StackPanel>
@@ -250,100 +275,285 @@
             <x:Double x:Key="ContentDialogMaxWidth">4096</x:Double>
             <x:Double x:Key="ContentDialogMaxHeight">950</x:Double>
         </ContentDialog.Resources>
-        <Grid x:Name="SettingsPanel" Width="1200" Height="800"
+        <Grid x:Name="SettingsPanel" Width="960" Height="680"
               Background="{ThemeResource ContentDialogBackground}" AutomationProperties.AutomationId="DockSettingsPanel">
+            <Grid.Resources>
+                <Style TargetType="Button">
+                    <Setter Property="CornerRadius" Value="4" />
+                    <Setter Property="MinHeight" Value="32" />
+                    <Setter Property="Padding" Value="14,6" />
+                </Style>
+            </Grid.Resources>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="104" />
+                <ColumnDefinition Width="210" />
                 <ColumnDefinition Width="*" />
             </Grid.ColumnDefinitions>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Margin="0,0,8,0">
-                <StackPanel x:Name="SettingsMenu" Spacing="2">
-                    <Button x:Name="AppearanceButton" Content="外观" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAppearanceButton" />
-                    <Button x:Name="MemoryButton" Content="长期记忆" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockMemoryButton" AutomationProperties.Name="管理个人及当前项目长期记忆" />
-                    <Button x:Name="AgentExtensionsButton" Content="Agent 扩展" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAgentExtensionsButton" />
-                    <Button x:Name="HistoryButton" Content="聊天历史" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockHistoryButton" AutomationProperties.Name="浏览和搜索聊天历史" />
-                    <Button x:Name="UpdateButton" Content="更新" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockUpdateButton" />
-                    <Button x:Name="NativeMenuButton" Content="终端菜单" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="原生终端菜单与设置" />
-                    <Button x:Name="WindowLayoutButton" Content="窗口布局" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="WindowLayoutButton" AutomationProperties.Name="命名窗口工作区菜单" />
-                    <Button x:Name="SshSettingsButton" Content="SSH" Style="{StaticResource DockSettingsMenuItemStyle}" />
-                    <Button x:Name="RemoteSyncButton" Content="远程同步" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockRemoteSyncButton" />
-                    <Button x:Name="OpenSettingsFileButton" Content="打开配置文件" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockOpenSettingsFile" />
-                </StackPanel>
-            </ScrollViewer>
-            <Border Grid.Column="1" BorderThickness="1,0,0,0" BorderBrush="{ThemeResource SystemControlForegroundBaseLowBrush}" Padding="12,0,0,0">
+            <Border Background="{ThemeResource DockSettingsNavBackgroundBrush}" CornerRadius="6" Padding="8,6,8,8" Margin="0,0,12,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel x:Name="SettingsMenu" Spacing="2">
+                        <TextBlock Text="常规" Style="{StaticResource DockSettingsGroupHeaderStyle}" Margin="10,4,0,4" />
+                        <Button x:Name="AppearanceButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAppearanceButton" AutomationProperties.Name="外观与启动">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE790;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="外观与启动" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="UpdateButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockUpdateButton" AutomationProperties.Name="更新与代理">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE895;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="更新与代理" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Text="AI 与数据" Style="{StaticResource DockSettingsGroupHeaderStyle}" />
+                        <Button x:Name="MemoryButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockMemoryButton" AutomationProperties.Name="管理个人及当前项目长期记忆">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE82D;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="长期记忆" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="AgentExtensionsButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockAgentExtensionsButton" AutomationProperties.Name="Agent 扩展">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xEA86;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="Agent 扩展" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="HistoryButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockHistoryButton" AutomationProperties.Name="浏览和搜索聊天历史">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE81C;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="聊天历史" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Text="连接与同步" Style="{StaticResource DockSettingsGroupHeaderStyle}" />
+                        <Button x:Name="SshSettingsButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.Name="SSH 连接">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE701;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="SSH 连接" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="RemoteSyncButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="DockRemoteSyncButton" AutomationProperties.Name="远程同步">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE753;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="远程同步" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+
+                        <TextBlock Text="高级与工具" Style="{StaticResource DockSettingsGroupHeaderStyle}" />
+                        <Button x:Name="NativeMenuButton" Style="{StaticResource DockSettingsMenuItemStyle}" AutomationProperties.AutomationId="NativeMenuButton" AutomationProperties.Name="终端与窗口">
+                            <StackPanel Orientation="Horizontal" Spacing="10" VerticalAlignment="Center">
+                                <Border Tag="NavIndicator" Width="3" Height="16" CornerRadius="2" Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE756;" FontSize="14" VerticalAlignment="Center" />
+                                <TextBlock Text="终端与窗口" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <Border Grid.Column="1" Padding="12,4,12,8">
                 <ScrollViewer x:Name="SettingsScroll" HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
                               VerticalScrollBarVisibility="Auto" ZoomMode="Disabled">
                   <Grid x:Name="SettingsPreview">
                     <ContentControl x:Name="SettingsContent" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" AutomationProperties.AutomationId="DockSettingsContent">
-                        <StackPanel x:Name="AppearancePanel" Spacing="16">
-                            <TextBlock Text="外观" FontSize="24" />
-                            <StackPanel Orientation="Horizontal" Spacing="12">
-                                <RadioButton x:Name="DarkThemeButton" Content="黑色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockDarkTheme" />
-                                <RadioButton x:Name="LightThemeButton" Content="白色" GroupName="DockAppearance" AutomationProperties.AutomationId="DockLightTheme" />
+                        <StackPanel x:Name="AppearancePanel" Spacing="16" MaxWidth="720" HorizontalAlignment="Left">
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="外观与启动" FontSize="22" FontWeight="SemiBold" />
+                                <TextBlock Text="自定义界面配色、侧栏默认折叠条数及应用启动后的默认视图" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
                             </StackPanel>
-                            <StackPanel Spacing="6" MaxWidth="360" HorizontalAlignment="Left">
-                                <TextBlock Text="每个项目 默认显示会话数" FontSize="15" />
-                                <TextBlock Text="超出部分将折叠，点击展开按钮可查看全部（范围 1~50）" Opacity="0.7" TextWrapping="Wrap" />
-                                <mux:NumberBox x:Name="SessionPreviewLimitBox"
-                                               AutomationProperties.AutomationId="DockSessionPreviewLimit"
-                                               AutomationProperties.Name="每个项目 默认显示会话数"
-                                               Minimum="1" Maximum="50" Value="5" SmallChange="1" LargeChange="5"
-                                               SpinButtonPlacementMode="Compact" Width="140" HorizontalAlignment="Left" />
-                            </StackPanel>
-                            <StackPanel Spacing="6" MaxWidth="360" HorizontalAlignment="Left">
-                                <TextBlock Text="启动行为" FontSize="15" />
-                                <TextBlock Text="每次打开 Agent Dock 时默认展示首页或恢复上次活跃会话" Opacity="0.7" TextWrapping="Wrap" />
-                                <ComboBox x:Name="StartupBehaviorBox"
-                                          AutomationProperties.AutomationId="DockStartupBehavior"
-                                          AutomationProperties.Name="启动行为"
-                                          SelectedIndex="0" Width="220" HorizontalAlignment="Left">
-                                    <ComboBoxItem Content="展示首页" Tag="home" />
-                                    <ComboBoxItem Content="恢复活跃会话" Tag="restoreActiveSessions" />
-                                </ComboBox>
-                            </StackPanel>
+                            <Border Style="{StaticResource DockSettingsCardStyle}">
+                                <StackPanel Spacing="10">
+                                    <TextBlock Text="主题配色" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="切换侧栏、设置弹窗与终端的深浅主题风格" FontSize="12" Opacity="0.68" />
+                                    <StackPanel Orientation="Horizontal" Spacing="20" Margin="0,2,0,0">
+                                        <RadioButton x:Name="DarkThemeButton" Content="深色主题" GroupName="DockAppearance" AutomationProperties.AutomationId="DockDarkTheme" />
+                                        <RadioButton x:Name="LightThemeButton" Content="浅色主题" GroupName="DockAppearance" AutomationProperties.AutomationId="DockLightTheme" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Style="{StaticResource DockSettingsCardStyle}">
+                                <StackPanel Spacing="14">
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock Text="每项目默认显示会话数" FontSize="14" FontWeight="SemiBold" />
+                                            <TextBlock Text="超出部分自动折叠，点击展开可查看全部（范围 1~50）" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <mux:NumberBox Grid.Column="1" x:Name="SessionPreviewLimitBox"
+                                                       AutomationProperties.AutomationId="DockSessionPreviewLimit"
+                                                       AutomationProperties.Name="每个项目 默认显示会话数"
+                                                       Minimum="1" Maximum="50" Value="5" SmallChange="1" LargeChange="5"
+                                                       SpinButtonPlacementMode="Compact" Width="136" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <Border Height="1" Background="{ThemeResource DockSettingsCardBorderBrush}" />
+                                    <Grid ColumnSpacing="16">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Spacing="3" VerticalAlignment="Center">
+                                            <TextBlock Text="启动行为" FontSize="14" FontWeight="SemiBold" />
+                                            <TextBlock Text="每次打开 Agent Dock 时默认展示首页或自动恢复上次活跃会话" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                                        </StackPanel>
+                                        <ComboBox Grid.Column="1" x:Name="StartupBehaviorBox"
+                                                  AutomationProperties.AutomationId="DockStartupBehavior"
+                                                  AutomationProperties.Name="启动行为"
+                                                  SelectedIndex="0" Width="180" VerticalAlignment="Center">
+                                            <ComboBoxItem Content="展示首页" Tag="home" />
+                                            <ComboBoxItem Content="恢复活跃会话" Tag="restoreActiveSessions" />
+                                        </ComboBox>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
                     </ContentControl>
-                        <StackPanel x:Name="SshSettingsPanel" Spacing="10" MaxWidth="640" HorizontalAlignment="Stretch" Visibility="Collapsed">
-                            <TextBlock Text="SSH 连接" FontSize="24" />
-                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                <ComboBox x:Name="SshProfiles" PlaceholderText="已保存的连接" MinWidth="160" />
-                                <Button x:Name="SshNewButton" Content="新建" />
-                            </StackPanel>
-                            <TextBox x:Name="SshName" Header="连接名称" MaxLength="100" />
-                            <TextBox x:Name="SshHost" Header="主机" PlaceholderText="主机名或 IP 地址" MaxLength="253" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
-                            <TextBox x:Name="SshPort" Header="端口" Text="22" MaxLength="5" InputScope="Digits" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
-                            <TextBox x:Name="SshUser" Header="账号" MaxLength="253" />
-                            <ComboBox x:Name="SshAuth" Header="认证方式" SelectedIndex="0">
-                                <x:String>密码</x:String>
-                                <x:String>私钥文件</x:String>
-                            </ComboBox>
-                            <TextBox x:Name="SshKey" Header="私钥文件路径" Visibility="Collapsed" />
-                            <PasswordBox x:Name="SshPassword" Header="密码" PlaceholderText="留空可在连接时输入" MaxLength="256" />
-                            <Button x:Name="SshClearPassword" Content="清除已保存的密码" IsEnabled="False" />
-                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                <Button x:Name="SshSaveButton" Content="保存" />
-                                <Button x:Name="SshDeleteButton" Content="删除" IsEnabled="False" />
-                            </StackPanel>
-                            <TextBlock x:Name="SshStatus" TextWrapping="Wrap" />
+                    <StackPanel x:Name="SshSettingsPanel" Spacing="16" MaxWidth="720" HorizontalAlignment="Left" Visibility="Collapsed">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="SSH 连接" FontSize="22" FontWeight="SemiBold" />
+                            <TextBlock Text="管理常用远程主机连接配置，支持密码或私钥文件认证" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
                         </StackPanel>
-                        <StackPanel x:Name="RemoteSyncPanel" Spacing="12" MaxWidth="640" HorizontalAlignment="Stretch" Visibility="Collapsed">
-                            <TextBlock Text="远程同步" FontSize="24" />
-                            <TextBlock Text="将活跃会话实时同步到 agent-dock-server，供手机浏览器查看与回复" Opacity="0.75" TextWrapping="Wrap" />
-                            <ToggleSwitch x:Name="RemoteSyncToggle" Header="启用远程同步" OnContent="已开启" OffContent="已关闭" AutomationProperties.AutomationId="DockRemoteSyncToggle" />
-                            <TextBox x:Name="RemoteSyncUrlBox" Header="服务端地址" PlaceholderText="例如 https://ymc.pub:8080/dock" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AutomationProperties.AutomationId="DockRemoteSyncUrlBox" />
-                            <PasswordBox x:Name="RemoteSyncTokenBox" Header="接入密钥" PlaceholderText="输入与服务端 AGENT_SYNC_TOKEN 一致的密钥" AutomationProperties.AutomationId="DockRemoteSyncTokenBox" />
-                            <PasswordBox x:Name="DesktopTokenBox" Header="桌面访问密钥（可选，仅 HTTPS 或 WSS）" PlaceholderText="留空保留该服务器的密钥" />
-                            <CheckBox x:Name="AllowDesktopBox" Content="允许已授权的桌面查看并回复本机终端" />
-                            <Button x:Name="ClearDesktopToken" Content="清除该服务器的桌面访问密钥" />
-                            <TextBox x:Name="RemoteSyncDeviceNameBox" Header="设备名称（可选）" PlaceholderText="留空时自动使用 Windows 计算机名" AutomationProperties.AutomationId="DockRemoteSyncDeviceNameBox" />
-                            <TextBlock x:Name="RemoteSyncStatusText" Text="状态：未启用" TextWrapping="Wrap" Opacity="0.85" AutomationProperties.AutomationId="DockRemoteSyncStatusText" />
-                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                <Button x:Name="RemoteSyncSaveButton" Content="保存并应用" AutomationProperties.AutomationId="DockRemoteSyncSaveButton" />
-                                <Button x:Name="RemoteSyncReconnectButton" Content="重新连接" AutomationProperties.AutomationId="DockRemoteSyncReconnectButton" />
-                                <Button x:Name="UploadLogButton" Content="上传日志" AutomationProperties.AutomationId="DockRemoteSyncUploadLogButton" />
-                                <Button x:Name="RemoteSyncClearTokenButton" Content="清除密钥" AutomationProperties.AutomationId="DockRemoteSyncClearTokenButton" />
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <Grid ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <ComboBox x:Name="SshProfiles" PlaceholderText="选择已保存的连接" HorizontalAlignment="Stretch" />
+                                <Button Grid.Column="1" x:Name="SshNewButton" Content="新建连接" />
+                            </Grid>
+                        </Border>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBox x:Name="SshName" Header="连接名称" PlaceholderText="例如：生产跳板机" MaxLength="100" />
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="3*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SshHost" Header="主机地址" PlaceholderText="主机名或 IP 地址" MaxLength="253" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+                                    <TextBox Grid.Column="1" x:Name="SshPort" Header="端口" Text="22" MaxLength="5" InputScope="Digits" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" />
+                                </Grid>
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBox x:Name="SshUser" Header="账号" PlaceholderText="例如：root" MaxLength="253" />
+                                    <ComboBox Grid.Column="1" x:Name="SshAuth" Header="认证方式" SelectedIndex="0" HorizontalAlignment="Stretch">
+                                        <x:String>密码</x:String>
+                                        <x:String>私钥文件</x:String>
+                                    </ComboBox>
+                                </Grid>
+                                <TextBox x:Name="SshKey" Header="私钥文件路径" PlaceholderText="例如：C:\Users\name\.ssh\id_ed25519" Visibility="Collapsed" />
+                                <PasswordBox x:Name="SshPassword" Header="密码" PlaceholderText="留空可在连接时输入" MaxLength="256" />
+                                <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,4,0,0">
+                                    <Button x:Name="SshSaveButton" Content="保存" Style="{ThemeResource AccentButtonStyle}" />
+                                    <Button x:Name="SshClearPassword" Content="清除已保存密码" IsEnabled="False" />
+                                    <Button x:Name="SshDeleteButton" Content="删除连接" IsEnabled="False" />
+                                </StackPanel>
+                                <TextBlock x:Name="SshStatus" FontSize="12" Opacity="0.82" TextWrapping="Wrap" />
                             </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="RemoteSyncPanel" Spacing="16" MaxWidth="720" HorizontalAlignment="Left" Visibility="Collapsed">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="远程同步" FontSize="22" FontWeight="SemiBold" />
+                            <TextBlock Text="将活跃会话实时同步到 agent-dock-server，供手机浏览器或已授权桌面查看与回复" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
                         </StackPanel>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <StackPanel Spacing="12">
+                                <ToggleSwitch x:Name="RemoteSyncToggle" Header="启用远程同步" OnContent="已开启" OffContent="已关闭" AutomationProperties.AutomationId="DockRemoteSyncToggle" />
+                                <TextBox x:Name="RemoteSyncUrlBox" Header="服务端地址" PlaceholderText="例如 https://ymc.pub:8080/dock" InputScope="Url" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False" AutomationProperties.AutomationId="DockRemoteSyncUrlBox" />
+                                <Grid ColumnSpacing="12">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <PasswordBox x:Name="RemoteSyncTokenBox" Header="接入密钥" PlaceholderText="与服务端 AGENT_SYNC_TOKEN 一致" AutomationProperties.AutomationId="DockRemoteSyncTokenBox" />
+                                    <TextBox Grid.Column="1" x:Name="RemoteSyncDeviceNameBox" Header="设备名称（可选）" PlaceholderText="留空使用计算机名" AutomationProperties.AutomationId="DockRemoteSyncDeviceNameBox" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="桌面远程控制" FontSize="14" FontWeight="SemiBold" />
+                                <CheckBox x:Name="AllowDesktopBox" Content="允许已授权的桌面查看并回复本机终端" />
+                                <Grid ColumnSpacing="10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <PasswordBox x:Name="DesktopTokenBox" Header="桌面访问密钥（可选，仅 HTTPS 或 WSS）" PlaceholderText="留空保留当前服务器的密钥" />
+                                    <Button Grid.Column="1" x:Name="ClearDesktopToken" Content="清除桌面密钥" VerticalAlignment="Bottom" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <StackPanel Spacing="12">
+                                <TextBlock x:Name="RemoteSyncStatusText" Text="状态：未启用" FontSize="13" TextWrapping="Wrap" Opacity="0.88" AutomationProperties.AutomationId="DockRemoteSyncStatusText" />
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button x:Name="RemoteSyncSaveButton" Content="保存并应用" Style="{ThemeResource AccentButtonStyle}" AutomationProperties.AutomationId="DockRemoteSyncSaveButton" />
+                                    <Button x:Name="RemoteSyncReconnectButton" Content="重新连接" AutomationProperties.AutomationId="DockRemoteSyncReconnectButton" />
+                                    <Button x:Name="UploadLogButton" Content="上传日志" AutomationProperties.AutomationId="DockRemoteSyncUploadLogButton" />
+                                    <Button x:Name="RemoteSyncClearTokenButton" Content="清除接入密钥" AutomationProperties.AutomationId="DockRemoteSyncClearTokenButton" />
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                    <StackPanel x:Name="TerminalToolsPanel" Spacing="16" MaxWidth="720" HorizontalAlignment="Left" Visibility="Collapsed">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="终端与窗口" FontSize="22" FontWeight="SemiBold" />
+                            <TextBlock Text="快速访问原生 Windows Terminal 菜单、命名窗口工作区及本地配置文件" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                        </StackPanel>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="原生终端菜单" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="打开原生终端下拉菜单，新建自定义终端、切换配置文件或进入底层终端设置" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="OpenNativeMenuButton" Content="打开菜单" VerticalAlignment="Center" AutomationProperties.AutomationId="DockOpenNativeMenu" />
+                            </Grid>
+                        </Border>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="窗口布局工作区" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="管理命名窗口工作区，快速保存或切换多窗格终端布局" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="WindowLayoutButton" Content="打开布局" VerticalAlignment="Center" AutomationProperties.AutomationId="DockOpenWindowLayout" AutomationProperties.Name="命名窗口工作区菜单" />
+                            </Grid>
+                        </Border>
+                        <Border Style="{StaticResource DockSettingsCardStyle}">
+                            <Grid ColumnSpacing="16">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Spacing="3" VerticalAlignment="Center">
+                                    <TextBlock Text="本地配置文件" FontSize="14" FontWeight="SemiBold" />
+                                    <TextBlock Text="使用系统默认编辑器打开 Agent Dock 配置文件（settings.json），保存后自动热加载" FontSize="12" Opacity="0.68" TextWrapping="Wrap" />
+                                </StackPanel>
+                                <Button Grid.Column="1" x:Name="OpenSettingsFileButton" Content="打开文件" VerticalAlignment="Center" AutomationProperties.AutomationId="DockOpenSettingsFile" />
+                            </Grid>
+                        </Border>
+                    </StackPanel>
                   </Grid>
                 </ScrollViewer>
             </Border>

@@ -354,11 +354,19 @@ impl Connection<'_> {
                 _ => Err(MemoryError::InvalidDocument),
             }
         })();
-        crate::diagnostics::event(
-            "memory_request",
-            json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
-            result.is_err(),
-        );
+        let silent_idle_tick = request.method == "schedule.tick"
+            && result.as_ref().is_ok_and(|v| {
+                v["enqueued"].as_array().is_some_and(|a| a.is_empty())
+                    && v["missed"].as_array().is_some_and(|a| a.is_empty())
+                    && v["skippedInflight"].as_array().is_some_and(|a| a.is_empty())
+            });
+        if !silent_idle_tick {
+            crate::diagnostics::event(
+                "memory_request",
+                json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
+                result.is_err(),
+            );
+        }
         match result {
             Ok(value) => json!({"id":request.id,"result":value}),
             Err(e) => error(request.id.clone(), code(&e), None),
@@ -439,11 +447,19 @@ impl Connection<'_> {
                 _ => Err(MemoryError::InvalidDocument),
             }
         })();
-        crate::diagnostics::event(
-            "memory_request",
-            json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
-            result.is_err(),
-        );
+        let silent_idle_tick = request.method == "schedule.tick"
+            && result.as_ref().is_ok_and(|v| {
+                v["enqueued"].as_array().is_some_and(|a| a.is_empty())
+                    && v["missed"].as_array().is_some_and(|a| a.is_empty())
+                    && v["skippedInflight"].as_array().is_some_and(|a| a.is_empty())
+            });
+        if !silent_idle_tick {
+            crate::diagnostics::event(
+                "memory_request",
+                json!({"operation_id":operation_id,"request_id":request.id,"method":request.method,"workspace_id":self.context.workspace_id,"scope":"","name":request.params.name,"action":"","elapsed_ms":started.elapsed().as_millis() as u64,"code":result.as_ref().err().map(code).unwrap_or("ok")}),
+                result.is_err(),
+            );
+        }
         match result {
             Ok(value) => json!({"id":request.id,"result":value}),
             Err(e) => error(request.id.clone(), code(&e), None),

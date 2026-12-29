@@ -418,7 +418,7 @@ namespace winrt::TerminalApp::implementation
         };
         void _DockInitializeStatusBar();
         void _DockRefreshGitBranch() noexcept;
-        void _DockPollReviewQueue() noexcept;
+        void _DockPollReviewQueue(bool forceScheduleTick = false) noexcept;
         safe_void_coroutine _DockSendInputAndSubmitAsync(
             Microsoft::Terminal::Control::TermControl control,
             std::wstring text,
@@ -431,7 +431,6 @@ namespace winrt::TerminalApp::implementation
             std::string* blockReason = nullptr,
             std::string requestId = {},
             std::function<void(DockSubmitOutcome)> onComplete = {});
-        void _DockUpdateBotExecutingBadge(bool executing, uint64_t expectedGeneration = 0) noexcept;
         void _DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept;
         void _DockUploadLogs();
         safe_void_coroutine _DockRequestBotReviewDialog(std::wstring workspaceId, std::wstring sessionId);
@@ -455,8 +454,8 @@ namespace winrt::TerminalApp::implementation
         std::unordered_map<uint64_t, uint64_t> _dockTerminalUserInputSeq;
         std::unordered_map<uint64_t, int> _dockTerminalSelfInputDepth;
         uint64_t _dockBotGeneration{ 0 };
-        bool _dockBotExecuting{ false };
-        winrt::weak_ref<Windows::UI::Xaml::FrameworkElement> _dockBotLoadingBadge;
+        std::atomic<uint64_t> _dockLastScheduleTickMs{ 0 };
+        std::atomic<size_t> _dockCachedEnabledSchedules{ 0 };
         struct DockCachedSessionRow
         {
             agent_dock::SessionRowSignature signature;

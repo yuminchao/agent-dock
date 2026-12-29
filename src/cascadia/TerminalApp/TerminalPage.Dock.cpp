@@ -674,16 +674,6 @@ namespace winrt::TerminalApp::implementation
             }
             catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
         });
-        // 初始化「我的助手」前导动态白色 Loading 槽位（复用动画宿主，仅按真实轮次事件显隐）。
-        {
-            const auto botBadgeSlot = agent_dock::CreateDockSessionLoadingBadge(_dockSidebarPresenter.IconHost, false);
-            sidebar->BotLoadingSlot().Children().Clear();
-            sidebar->BotLoadingSlot().Children().Append(botBadgeSlot);
-            if (botBadgeSlot.Children().Size() > 0)
-            {
-                _dockBotLoadingBadge = make_weak(botBadgeSlot.Children().GetAt(0).as<Windows::UI::Xaml::FrameworkElement>());
-            }
-        }
         sidebar->AutomationButton().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockShowAutomationDialog(false);
         });
@@ -904,28 +894,100 @@ namespace winrt::TerminalApp::implementation
             using namespace Windows::UI::Xaml;
             using namespace Windows::UI::Xaml::Controls;
             StackPanel panel;
-            panel.Spacing(12);
+            panel.Spacing(16);
+            panel.MaxWidth(720);
+            panel.HorizontalAlignment(HorizontalAlignment::Left);
+
+            StackPanel header;
+            header.Spacing(4);
             TextBlock title;
-            title.Text(L"更新");
-            title.FontSize(24);
-            panel.Children().Append(title);
+            title.Text(L"更新与代理");
+            title.FontSize(22);
+            title.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            TextBlock subtitle;
+            subtitle.Text(L"检查 GitHub 最新稳定版或配置更新下载使用的 HTTP 代理");
+            subtitle.FontSize(12);
+            subtitle.Opacity(0.68);
+            subtitle.TextWrapping(TextWrapping::Wrap);
+            header.Children().Append(title);
+            header.Children().Append(subtitle);
+            panel.Children().Append(header);
+
+            const auto cardStyle = sidebar->Resources().Lookup(box_value(L"DockSettingsCardStyle")).as<Windows::UI::Xaml::Style>();
+
+            // 卡片 1：版本与更新操作
+            Border versionCard;
+            versionCard.Style(cardStyle);
+            StackPanel versionStack;
+            versionStack.Spacing(12);
             TextBlock currentVersion;
             currentVersion.Text(hstring{ L"当前版本：" + ReadCurrentDockVersion() });
-            currentVersion.Opacity(0.8);
+            currentVersion.FontSize(14);
+            currentVersion.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
             currentVersion.IsTextSelectionEnabled(true);
             Automation::AutomationProperties::SetAutomationId(currentVersion, L"DockCurrentVersion");
-            panel.Children().Append(currentVersion);
-            StackPanel proxyFields;
-            proxyFields.Orientation(Orientation::Horizontal);
-            proxyFields.Spacing(8);
+            versionStack.Children().Append(currentVersion);
+
+            StackPanel actions;
+            actions.Orientation(Orientation::Horizontal);
+            actions.Spacing(8);
+            Button check, force;
+            check.Content(box_value(L"检测更新"));
+            if (Application::Current().Resources().HasKey(box_value(L"AccentButtonStyle")))
+            {
+                check.Style(Application::Current().Resources().Lookup(box_value(L"AccentButtonStyle")).as<Windows::UI::Xaml::Style>());
+            }
+            force.Content(box_value(L"强制更新"));
+            Automation::AutomationProperties::SetAutomationId(check, L"DockCheckUpdate");
+            Automation::AutomationProperties::SetAutomationId(force, L"DockForceUpdate");
+            actions.Children().Append(check);
+            actions.Children().Append(force);
+            versionStack.Children().Append(actions);
+
+            TextBlock status;
+            status.FontSize(12);
+            status.Opacity(0.85);
+            status.TextWrapping(TextWrapping::Wrap);
+            status.IsTextSelectionEnabled(true);
+            Automation::AutomationProperties::SetLiveSetting(status, Automation::Peers::AutomationLiveSetting::Polite);
+            versionStack.Children().Append(status);
+            versionCard.Child(versionStack);
+            panel.Children().Append(versionCard);
+
+            // 卡片 2：HTTP 更新代理
+            Border proxyCard;
+            proxyCard.Style(cardStyle);
+            StackPanel proxyStack;
+            proxyStack.Spacing(10);
+            TextBlock proxyTitle;
+            proxyTitle.Text(L"HTTP 更新代理");
+            proxyTitle.FontSize(14);
+            proxyTitle.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+            proxyStack.Children().Append(proxyTitle);
+
+            Grid proxyGrid;
+            proxyGrid.ColumnSpacing(12);
+            ColumnDefinition pc0, pc1;
+            pc0.Width(GridLength{ 3, GridUnitType::Star });
+            pc1.Width(GridLength{ 1, GridUnitType::Star });
+            proxyGrid.ColumnDefinitions().Append(pc0);
+            proxyGrid.ColumnDefinitions().Append(pc1);
+
             TextBox proxyAddress, proxyPort;
-            proxyAddress.Header(box_value(L"HTTP 代理 IP"));
+            proxyAddress.Header(box_value(L"代理 IP / 主机"));
             proxyAddress.PlaceholderText(L"留空使用系统设置");
-            proxyAddress.Width(200);
             proxyAddress.MaxLength(45);
-            proxyPort.Header(box_value(L"代理端口"));
-            proxyPort.Width(96);
+            proxyPort.Header(box_value(L"端口"));
+            proxyPort.PlaceholderText(L"例如 7890");
             proxyPort.MaxLength(5);
+            Grid::SetColumn(proxyAddress, 0);
+            Grid::SetColumn(proxyPort, 1);
+            proxyGrid.Children().Append(proxyAddress);
+            proxyGrid.Children().Append(proxyPort);
+            proxyStack.Children().Append(proxyGrid);
+            proxyCard.Child(proxyStack);
+            panel.Children().Append(proxyCard);
+
             const auto syncProxyFields = [proxyAddress, proxyPort](const agent_dock::DockSettings& s) {
                 proxyAddress.Text(hstring{ s.update.proxyHost });
                 proxyPort.Text(hstring{ s.update.proxyPort });
@@ -944,25 +1006,6 @@ namespace winrt::TerminalApp::implementation
                     self->_QueueDockRefresh();
                 }
             };
-            proxyFields.Children().Append(proxyAddress);
-            proxyFields.Children().Append(proxyPort);
-            panel.Children().Append(proxyFields);
-            StackPanel actions;
-            actions.Orientation(Orientation::Horizontal);
-            actions.Spacing(8);
-            Button check, force;
-            check.Content(box_value(L"检测更新"));
-            force.Content(box_value(L"强制更新"));
-            Automation::AutomationProperties::SetAutomationId(check, L"DockCheckUpdate");
-            Automation::AutomationProperties::SetAutomationId(force, L"DockForceUpdate");
-            actions.Children().Append(check);
-            actions.Children().Append(force);
-            panel.Children().Append(actions);
-            TextBlock status;
-            status.TextWrapping(TextWrapping::Wrap);
-            status.IsTextSelectionEnabled(true);
-            Automation::AutomationProperties::SetLiveSetting(status, Automation::Peers::AutomationLiveSetting::Polite);
-            panel.Children().Append(status);
             const auto run = [weak = get_weak(), checkWeak = make_weak(check), forceWeak = make_weak(force),
                               statusWeak = make_weak(status), proxyAddress, proxyPort](bool download) {
                 const auto c = checkWeak.get(), f = forceWeak.get();
@@ -1062,8 +1105,10 @@ namespace winrt::TerminalApp::implementation
                 const auto nav=get_self<implementation::DockSidebar>(self->DockNavigation());
                 nav->SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
                 nav->RemoteSyncPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                nav->TerminalToolsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
                 nav->SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Visible);
                 nav->SettingsContent().Content(nav->AppearancePanel());
+                nav->SelectSettingsNav(nav->AppearanceButton());
                 const auto action=std::exchange(settingsState->pendingMenu,0);
                 if(action) self->Dispatcher().RunAsync(Windows::UI::Core::CoreDispatcherPriority::Normal,[weak,action] {
                     if(auto page=weak.get()) {
@@ -1077,34 +1122,27 @@ namespace winrt::TerminalApp::implementation
         sidebar->AddWorkspaceButton().IsEnabled(false);
         sidebar->AddAgentButton().IsEnabled(false);
         sidebar->NewTerminalButton().IsEnabled(false);
-        // 菜单先切换右侧说明页，只有页内明确操作才离开设置打开原生菜单。
-        // Args: action: 终端或窗口布局入口。Returns: 无。Raises: XAML 错误。
-        const auto showNativePage=[weak=get_weak(),settingsState](int action) {
-            using namespace Windows::UI::Xaml;
-            using namespace Windows::UI::Xaml::Controls;
-            if(auto self=weak.get()) {
-                StackPanel panel;panel.Spacing(16);panel.MaxWidth(500);
-                TextBlock title;title.Text(action==1?L"终端菜单":L"窗口布局");title.FontSize(24);panel.Children().Append(title);
-                TextBlock description;description.TextWrapping(TextWrapping::Wrap);
-                description.Text(action==1?L"打开原生终端菜单，可新建终端、选择配置文件并进入终端设置。":L"打开窗口布局菜单，可管理命名窗口工作区。");
-                panel.Children().Append(description);
-                Button open;open.Content(box_value(action==1?L"打开终端菜单":L"打开窗口布局"));
-                Automation::AutomationProperties::SetAutomationId(open,action==1?L"DockOpenNativeMenu":L"DockOpenWindowLayout");
-                open.Click([weak,settingsState,action](auto&&,auto&&) {
-                    if(auto page=weak.get()) {settingsState->pendingMenu=action;if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();}
-                });
-                panel.Children().Append(open);
-                get_self<implementation::DockSidebar>(self->DockNavigation())->SettingsContent().Content(panel);
+        // 高级与工具页内明确操作才离开设置并打开原生终端/窗口布局菜单。
+        sidebar->OpenNativeMenuButton().Click([weak = get_weak(), settingsState](auto&&, auto&&) {
+            if (auto page = weak.get())
+            {
+                settingsState->pendingMenu = 1;
+                if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();
             }
-        };
-        sidebar->NativeMenuButton().Click([showNativePage](auto&&,auto&&) {showNativePage(1);});
+        });
+        sidebar->WindowLayoutButton().Click([weak = get_weak(), settingsState](auto&&, auto&&) {
+            if (auto page = weak.get())
+            {
+                settingsState->pendingMenu = 2;
+                if (page->_dockCloseSettingsOverlay) page->_dockCloseSettingsOverlay();
+            }
+        });
         sidebar->NativeMenuButton().AllowDrop(true);
         sidebar->NativeMenuButton().DragOver([](auto&&, const Windows::UI::Xaml::DragEventArgs& args) {
             if(args.DataView().Contains(Windows::ApplicationModel::DataTransfer::StandardDataFormats::StorageItems()))
                 args.AcceptedOperation(Windows::ApplicationModel::DataTransfer::DataPackageOperation::Copy);
         });
         sidebar->NativeMenuButton().Drop({get_weak(),&TerminalPage::_NewTerminalByDrop});
-        sidebar->WindowLayoutButton().Click([showNativePage](auto&&,auto&&) {showNativePage(2);});
         const auto expandProjects = [weak = get_weak()](bool expanded) {
             if (const auto self = weak.get())
             {
@@ -2485,28 +2523,6 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    // 按当前助手实例世代更新顶部「我的助手」动态白色 Loading 显隐（不因启动历史同步误亮）。
-    void TerminalPage::_DockUpdateBotExecutingBadge(bool executing, uint64_t expectedGeneration) noexcept
-    {
-        try
-        {
-            if (expectedGeneration != 0 && expectedGeneration != _dockBotGeneration) return;
-            if (_dockBotExecuting == executing) return;
-            _dockBotExecuting = executing;
-            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
-            const auto nextVis = executing ? Windows::UI::Xaml::Visibility::Visible : Windows::UI::Xaml::Visibility::Collapsed;
-            if (sidebar->BotLoadingSlot().Visibility() != nextVis)
-            {
-                sidebar->BotLoadingSlot().Visibility(nextVis);
-            }
-            if (const auto badge = _dockBotLoadingBadge.get())
-            {
-                if (badge.Visibility() != nextVis) badge.Visibility(nextVis);
-            }
-        }
-        catch (...) {}
-    }
-
     // 复用后台轮询统计刷新左侧栏「自动化」轻量角标。
     void TerminalPage::_DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept
     {
@@ -2538,8 +2554,8 @@ namespace winrt::TerminalApp::implementation
         catch (...) {}
     }
 
-    // 轮询定时任务与本地 ~/.agent-dock/review-queue 队列：评估与扫描在后台线程执行，投递/回推按终端串行两阶段提交。
-    void TerminalPage::_DockPollReviewQueue() noexcept
+    // 轮询定时任务与本地 ~/.agent-dock/review-queue 队列：定时任务按 15 秒节流评估，队列每 3 秒扫描。
+    void TerminalPage::_DockPollReviewQueue(bool forceScheduleTick) noexcept
     {
         try
         {
@@ -2551,18 +2567,33 @@ namespace winrt::TerminalApp::implementation
             }
             const auto queueDir = agent_dock::DockServiceHosts::Shared().InstructionsPath().parent_path() / L"review-queue";
             const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
-            std::thread([weak = get_weak(), queue, queueDir]() {
-                size_t enabledSchedules = 0;
+            const uint64_t nowTick = GetTickCount64();
+            const uint64_t lastTick = _dockLastScheduleTickMs.load(std::memory_order_relaxed);
+            const bool shouldRunScheduleTick = forceScheduleTick || lastTick == 0 || (nowTick >= lastTick && (nowTick - lastTick) >= 15000);
+            if (shouldRunScheduleTick)
+            {
+                _dockLastScheduleTickMs.store(nowTick, std::memory_order_relaxed);
+            }
+            const size_t cachedSchedules = _dockCachedEnabledSchedules.load(std::memory_order_relaxed);
+            std::thread([weak = get_weak(), queue, queueDir, shouldRunScheduleTick, cachedSchedules]() {
+                size_t enabledSchedules = cachedSchedules;
                 size_t activeQueueCount = 0;
                 std::optional<agent_dock::ReviewQueueItem> nextPending;
                 std::vector<agent_dock::ReviewQueueItem> reviewedItems;
                 try
                 {
-                    // 1. 后台触发 Rust 单源定时任务 tick（幂等入队并推进计划）。
-                    const auto tickRes = CallDockScheduleRpc("schedule.tick", Json::Value(Json::objectValue));
-                    if (tickRes.ok() && tickRes.response["result"].isObject())
+                    // 1. 按 15 秒节流触发 Rust 单源定时任务 tick（幂等入队并推进计划）。
+                    if (shouldRunScheduleTick)
                     {
-                        enabledSchedules = static_cast<size_t>(tickRes.response["result"].get("enabledCount", 0).asUInt64());
+                        const auto tickRes = CallDockScheduleRpc("schedule.tick", Json::Value(Json::objectValue));
+                        if (tickRes.ok() && tickRes.response["result"].isObject())
+                        {
+                            enabledSchedules = static_cast<size_t>(tickRes.response["result"].get("enabledCount", 0).asUInt64());
+                            if (const auto p = weak.get())
+                            {
+                                p->_dockCachedEnabledSchedules.store(enabledSchedules, std::memory_order_relaxed);
+                            }
+                        }
                     }
 
                     // 2. 扫描本地队列，优先把已完成的定时任务结果幂等回写到 Rust schedules.json 再置 delivered。
@@ -2656,7 +2687,6 @@ namespace winrt::TerminalApp::implementation
                                                     }
                                                     self->_dockReviewWakePendingId.clear();
                                                     self->_dockLastReviewDeferKey.clear();
-                                                    self->_DockUpdateBotExecutingBadge(true, botGen);
                                                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
                                                         L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
                                                         L" kind=" + agent_dock::review_detail::Utf8ToWide(reqKind) +
@@ -3660,7 +3690,7 @@ namespace winrt::TerminalApp::implementation
             state->closed.store(true, std::memory_order_release);
             *refreshSchedules = nullptr;
             *refreshQueue = nullptr;
-            _DockPollReviewQueue();
+            _DockPollReviewQueue(true);
         }
         catch (...)
         {
@@ -3732,18 +3762,6 @@ namespace winrt::TerminalApp::implementation
         using agent_dock::ssh::Connection;
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         const auto weak = get_weak();
-        for (const auto& button : { sidebar->AppearanceButton(), sidebar->MemoryButton(), sidebar->HistoryButton(),
-                                    sidebar->NativeMenuButton(), sidebar->WindowLayoutButton() })
-        {
-            button.Click([weak](auto&&, auto&&) {
-                if (const auto page = weak.get())
-                {
-                    const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                    nav->SshSettingsPanel().Visibility(Visibility::Collapsed);
-                    nav->SettingsContent().Visibility(Visibility::Visible);
-                }
-            });
-        }
         const auto loadMergedSsh = [](implementation::DockSidebar* nav) {
             const auto& sshSettings = nav->Settings().ssh;
             std::vector<Connection> systemProfiles;
@@ -3806,7 +3824,10 @@ namespace winrt::TerminalApp::implementation
             {
                 const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
                 nav->SettingsContent().Visibility(Visibility::Collapsed);
+                nav->TerminalToolsPanel().Visibility(Visibility::Collapsed);
+                nav->RemoteSyncPanel().Visibility(Visibility::Collapsed);
                 nav->SshSettingsPanel().Visibility(Visibility::Visible);
+                nav->SelectSettingsNav(nav->SshSettingsButton());
                 nav->SshStatus().Text(L"");
                 try { refresh({}); }
                 catch (...) { LogSshFailure("profile-load-failed"); nav->SshStatus().Text(L"无法读取 SSH 连接配置"); }
@@ -6161,8 +6182,8 @@ namespace winrt::TerminalApp::implementation
             if (!rootGrid || !root || !panel || !dialog) co_return;
 
             const auto size = root.Size();
-            const auto width = std::clamp(static_cast<double>(size.Width) * 0.72, 480.0, 1280.0);
-            const auto height = std::clamp(static_cast<double>(size.Height) - 96.0, 240.0, 860.0);
+            const auto width = std::clamp(static_cast<double>(size.Width) * 0.72, 640.0, 1040.0);
+            const auto height = std::clamp(static_cast<double>(size.Height) - 96.0, 420.0, 740.0);
             if (width <= 0 || height <= 0) co_return;
 
             panel.Width(std::max(0.0, width - 48.0));

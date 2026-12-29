@@ -491,11 +491,48 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void DockSidebar::SelectSettingsNav(const winrt::Windows::UI::Xaml::Controls::Button& active)
+    {
+        using namespace Windows::UI::Xaml;
+        using namespace Windows::UI::Xaml::Controls;
+        Media::Brush selectedBrush{ nullptr };
+        try
+        {
+            if (Resources().HasKey(box_value(L"DockSettingsNavSelectedBrush")))
+            {
+                selectedBrush = Resources().Lookup(box_value(L"DockSettingsNavSelectedBrush")).as<Media::Brush>();
+            }
+        }
+        catch (...) {}
+        if (!selectedBrush)
+        {
+            selectedBrush = Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(28, 128, 128, 128) };
+        }
+        const auto transparent = Media::SolidColorBrush{ Windows::UI::Colors::Transparent() };
+        for (const auto& btn : { AppearanceButton(), UpdateButton(), MemoryButton(), AgentExtensionsButton(),
+                                 HistoryButton(), SshSettingsButton(), RemoteSyncButton(), NativeMenuButton() })
+        {
+            const bool isSelected = active && btn == active;
+            btn.Background(isSelected ? selectedBrush : transparent);
+            btn.FontWeight(isSelected ? Windows::UI::Text::FontWeights::SemiBold() : Windows::UI::Text::FontWeights::Normal());
+            if (const auto sp = btn.Content().try_as<StackPanel>(); sp && sp.Children().Size() > 0)
+            {
+                if (const auto indicator = sp.Children().GetAt(0).try_as<Border>())
+                {
+                    indicator.Visibility(isSelected ? Visibility::Visible : Visibility::Collapsed);
+                }
+            }
+        }
+    }
+
     void DockSidebar::ShowRemoteSyncPanel()
     {
         SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
         SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+        TerminalToolsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
         RemoteSyncPanel().Visibility(Windows::UI::Xaml::Visibility::Visible);
+        SelectSettingsNav(RemoteSyncButton());
+        SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
     }
 
     void DockSidebar::HideRemoteSyncPanel()
@@ -710,6 +747,20 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get())
             {
                 self->HideRemoteSyncPanel();
+                self->TerminalToolsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                self->SelectSettingsNav(self->SshSettingsButton());
+                self->SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
+            }
+        });
+        NativeMenuButton().Click([weak = get_weak()](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->HideRemoteSyncPanel();
+                self->SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                self->SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                self->TerminalToolsPanel().Visibility(Windows::UI::Xaml::Visibility::Visible);
+                self->SelectSettingsNav(self->NativeMenuButton());
+                self->SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
             }
         });
         AgentExtensionsButton().Click([weak = get_weak()](auto&&, auto&&) {
@@ -719,18 +770,21 @@ namespace winrt::TerminalApp::implementation
                 self->SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
             }
         });
-        for (const auto& button : { AppearanceButton(), MemoryButton(), AgentExtensionsButton(), HistoryButton(),
-                                    UpdateButton(), NativeMenuButton(), WindowLayoutButton() })
+        for (const auto& button : { AppearanceButton(), MemoryButton(), AgentExtensionsButton(), HistoryButton(), UpdateButton() })
         {
-            button.Click([weak = get_weak()](auto&&, auto&&) {
+            button.Click([weak = get_weak(), button](auto&&, auto&&) {
                 if (const auto self = weak.get())
                 {
                     self->HideRemoteSyncPanel();
                     self->SshSettingsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
+                    self->TerminalToolsPanel().Visibility(Windows::UI::Xaml::Visibility::Collapsed);
                     self->SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Visible);
+                    self->SelectSettingsNav(button);
+                    self->SettingsScroll().ChangeView(nullptr, 0.0, nullptr, true);
                 }
             });
         }
+        SelectSettingsNav(AppearanceButton());
         const auto weak = get_weak();
         try
         {
