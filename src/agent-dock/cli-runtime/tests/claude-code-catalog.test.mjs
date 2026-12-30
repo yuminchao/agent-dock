@@ -10,7 +10,7 @@ async function setup(t) {
  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'claude-catalog-')); t.after(()=>fs.rm(root,{recursive:true,force:true}));
  const folder=path.join(root,'projects','project'); await fs.mkdir(folder,{recursive:true});
  const request={protocolVersion:1,requestId:'catalog',operation:'list-sessions',client:{kind:'claude-code',configuredPath:'C:/fixture.exe'},scope:{workspaceId:'w',agentId:'a',projectPath:root}};
- const runtime={env:{CLAUDE_CONFIG_DIR:root},probe:async()=>({version:'2.1.283'})};
+ const runtime={env:{CLAUDE_CONFIG_DIR:root},probe:async()=>({version:'2.1.50'})};
  const write=(i,extra={},suffix='')=>fs.writeFile(path.join(folder,`${id(i)}.jsonl`),JSON.stringify({type:'user',sessionId:id(i),cwd:root,isSidechain:false,...extra})+'\n'+suffix);
  const list=async(req=request)=>{ const result=await listSessions(req,runtime); assert.equal(validateResponse({protocolVersion:1,requestId:req.requestId,operation:req.operation,scope:req.scope,ok:true,result},req).ok,true); return result; };
  return {root,folder,request,runtime,write,list};

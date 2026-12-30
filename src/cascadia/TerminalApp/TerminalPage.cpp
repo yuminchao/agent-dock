@@ -729,8 +729,7 @@ namespace winrt::TerminalApp::implementation
             }
             else if (_dockHomeStartup)
             {
-                DockHome().Visibility(Visibility::Visible);
-                _RefreshDockHome();
+                _ShowDockHome();
             }
 
             _CompleteInitialization();

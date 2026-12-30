@@ -257,21 +257,32 @@ namespace agent_dock
         L"F1 M572.330667 512l265.130666-265.130667a42.666667 42.666667 0 1 0-60.330666-60.330666L512 451.669333 246.869333 186.538667a42.666667 42.666667 0 1 0-60.330666 60.330666L451.669333 512 186.538667 777.130667a42.666667 42.666667 0 1 0 60.330666 60.330666L512 572.330667l265.130667 265.130666a42.666667 42.666667 0 1 0 60.330666-60.330666L572.330667 512z";
 
     // 为通过 XamlReader::Load 离线构建的矢量 Viewbox 挂接 Loaded 与 ActualThemeChanged 主题同步，
-    // 防止在浅色系统主题 + 深色应用皮肤下，{ThemeResource} 滞留在浅色黑色画刷无法恢复。
+    // 彻底避免 {ThemeResource} 在浅色系统主题 + 深色皮肤下于 hover/复用时回写黑色无法恢复。
     // Args: viewbox 为内含 Canvas/Path 的单色矢量图标容器。Returns: 原 viewbox 引用。Raises: WinRT 错误。
     inline winrt::Windows::UI::Xaml::Controls::Viewbox BindDockSvgViewboxTheme(const winrt::Windows::UI::Xaml::Controls::Viewbox& viewbox)
     {
         using namespace winrt::Windows::UI::Xaml;
         const auto sync = [](const Controls::Viewbox& live) {
+            winrt::Windows::UI::Color color{ 0xFF, 0xF2, 0xF2, 0xF2 };
+            bool highContrast = false;
             try
             {
-                if (winrt::Windows::UI::ViewManagement::AccessibilitySettings{}.HighContrast()) return;
+                highContrast = winrt::Windows::UI::ViewManagement::AccessibilitySettings{}.HighContrast();
+                if (highContrast)
+                {
+                    color = winrt::Windows::UI::ViewManagement::UISettings{}.GetColorValue(
+                        winrt::Windows::UI::ViewManagement::UIColorType::Foreground);
+                }
             }
             catch (...) {}
-            const bool light = live.ActualTheme() == ElementTheme::Light;
-            const Media::SolidColorBrush brush{ light
-                ? winrt::Windows::UI::Color{ 0xFF, 0x1A, 0x1A, 0x1A }
-                : winrt::Windows::UI::Color{ 0xFF, 0xF2, 0xF2, 0xF2 } };
+            if (!highContrast)
+            {
+                const bool light = live.ActualTheme() == ElementTheme::Light;
+                color = light
+                    ? winrt::Windows::UI::Color{ 0xFF, 0x1A, 0x1A, 0x1A }
+                    : winrt::Windows::UI::Color{ 0xFF, 0xF2, 0xF2, 0xF2 };
+            }
+            const Media::SolidColorBrush brush{ color };
             if (const auto canvas = live.Child().try_as<Controls::Canvas>())
             {
                 for (const auto& child : canvas.Children())
@@ -283,6 +294,7 @@ namespace agent_dock
                 }
             }
         };
+        sync(viewbox);
         viewbox.Loaded([sync](const winrt::Windows::Foundation::IInspectable& sender, auto&&) {
             if (const auto live = sender.try_as<Controls::Viewbox>()) sync(live);
         });
@@ -305,7 +317,7 @@ namespace agent_dock
             xaml += automationId;
             xaml += L"\"";
         }
-        xaml += LR"(><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data=")";
+        xaml += LR"(><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Data=")";
         xaml += pathData;
         xaml += LR"("/></Canvas></Viewbox>)";
         return BindDockSvgViewboxTheme(Markup::XamlReader::Load(xaml).as<Controls::Viewbox>());
@@ -316,7 +328,7 @@ namespace agent_dock
     inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockFolderIcon()
     {
         using namespace winrt::Windows::UI::Xaml;
-        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M895.8 592.1a32.2 32.1 0 1 0 64.4 0 32.2 32.1 0 1 0-64.4 0Z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M928 687.9c-17.8 0-32.2 14.4-32.2 32.1v80.7c0 35.3-28.7 64-64 64H192.5c-35.3 0-64-28.7-64-64V225c0-35.3 28.7-64 64-64H415l82.7 143.3c6.6 11.4 19.2 17.2 31.5 15.8h302.5c35.3 0 64 28.7 64 64v80c0 17.7 14.4 32.1 32.2 32.1s32.2-14.4 32.2-32.1c0-0.8 0-1.6-0.1-2.4v-77.5C960 329 925.1 282 876.1 264v-1c0-68.2-55.8-124-124-124H476.2l-14.8-25.7c-7.4-12.9-18-16.2-27.3-16l-0.1-0.1H192.1c-70.7 0-128 57.3-128 128v574.1c0 70.7 57.3 128 128 128h640c70.7 0 128-57.3 128-128v-76.9c0.1-0.8 0.1-1.6 0.1-2.4 0-17.7-14.4-32.1-32.2-32.1zM747.1 202.8c31.6 0 58 23.2 63.1 53.4H543.9l-30.8-53.4h234z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
+        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Data="M895.8 592.1a32.2 32.1 0 1 0 64.4 0 32.2 32.1 0 1 0-64.4 0Z"/><Path Data="M928 687.9c-17.8 0-32.2 14.4-32.2 32.1v80.7c0 35.3-28.7 64-64 64H192.5c-35.3 0-64-28.7-64-64V225c0-35.3 28.7-64 64-64H415l82.7 143.3c6.6 11.4 19.2 17.2 31.5 15.8h302.5c35.3 0 64 28.7 64 64v80c0 17.7 14.4 32.1 32.2 32.1s32.2-14.4 32.2-32.1c0-0.8 0-1.6-0.1-2.4v-77.5C960 329 925.1 282 876.1 264v-1c0-68.2-55.8-124-124-124H476.2l-14.8-25.7c-7.4-12.9-18-16.2-27.3-16l-0.1-0.1H192.1c-70.7 0-128 57.3-128 128v574.1c0 70.7 57.3 128 128 128h640c70.7 0 128-57.3 128-128v-76.9c0.1-0.8 0.1-1.6 0.1-2.4 0-17.7-14.4-32.1-32.2-32.1zM747.1 202.8c31.6 0 58 23.2 63.1 53.4H543.9l-30.8-53.4h234z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
     }
 
     // 根据上传 SVG 的路径创建适配主题的 Agent 聊天图标。
@@ -324,7 +336,7 @@ namespace agent_dock
     inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockChatIcon()
     {
         using namespace winrt::Windows::UI::Xaml;
-        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M381.7 985.3c-10.2 0-20.4-3.9-28.3-11.7-15.6-15.6-15.6-40.9 0-56.5L496 774.5c39-39 90.9-60.5 146.1-60.5h136.2c91.4 0 165.7-74.3 165.8-165.7V284.4c0-91.4-74.4-165.8-165.8-165.8H245.7c-91.4 0-165.8 74.4-165.8 165.8v263.9c0 91.4 74.4 165.7 165.8 165.7h74.4c22.1 0 40 17.9 40 40s-17.9 40-40 40h-74.4C110.2 793.9 0 683.7 0 548.3V284.4C0 148.9 110.2 38.7 245.7 38.7h532.6c135.5 0 245.7 110.2 245.7 245.7v263.9C1024 683.8 913.8 794 778.3 794H642.2c-33.8 0-65.7 13.2-89.6 37.1L410 973.6c-7.8 7.8-18 11.7-28.3 11.7z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M322.965 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M512.065 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M701.165 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
+        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Data="M381.7 985.3c-10.2 0-20.4-3.9-28.3-11.7-15.6-15.6-15.6-40.9 0-56.5L496 774.5c39-39 90.9-60.5 146.1-60.5h136.2c91.4 0 165.7-74.3 165.8-165.7V284.4c0-91.4-74.4-165.8-165.8-165.8H245.7c-91.4 0-165.8 74.4-165.8 165.8v263.9c0 91.4 74.4 165.7 165.8 165.7h74.4c22.1 0 40 17.9 40 40s-17.9 40-40 40h-74.4C110.2 793.9 0 683.7 0 548.3V284.4C0 148.9 110.2 38.7 245.7 38.7h532.6c135.5 0 245.7 110.2 245.7 245.7v263.9C1024 683.8 913.8 794 778.3 794H642.2c-33.8 0-65.7 13.2-89.6 37.1L410 973.6c-7.8 7.8-18 11.7-28.3 11.7z"/><Path Data="M322.965 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/><Path Data="M512.065 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/><Path Data="M701.165 425.019m-50.6 0a50.6 50.6 0 1 0 101.2 0 50.6 50.6 0 1 0-101.2 0Z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
     }
 
     // 使用提供的编辑 SVG 路径创建随主题配色的按钮图标。
@@ -332,7 +344,7 @@ namespace agent_dock
     inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockEditIcon()
     {
         using namespace winrt::Windows::UI::Xaml;
-        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M894.077526 903.008784c0 31.839794-25.471835 57.311629-63.679588 57.311629L123.554516 960.320412C91.714722 960.320412 66.242887 934.848577 66.242887 903.008784L66.242887 196.165361c0-31.839794 25.471835-63.679588 57.311629-63.679588L639.359175 132.485773 639.359175 68.806186 123.554516 68.806186C59.874928 68.806186 2.563299 126.117815 2.563299 196.165361l0 706.843422C2.563299 966.688371 59.874928 1024 123.554516 1024L830.397938 1024c70.047546 0 127.359175-57.311629 127.359175-120.991216L957.757113 387.204124l-63.679588 0L894.077526 903.008784z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M1002.332825 68.806186l-44.575711-44.575711C938.653237 5.126598 925.917319-7.609319 913.181402 5.126598L894.077526 30.598433 995.964866 132.485773l19.103876-19.103876C1027.80466 94.278021 1015.068742 81.542103 1002.332825 68.806186z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M378.272866 540.035134 365.536948 552.771052 333.697155 692.866144 467.424289 661.026351 480.160206 641.922474 964.125072 164.325567 855.869773 62.438227Z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
+        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Data="M894.077526 903.008784c0 31.839794-25.471835 57.311629-63.679588 57.311629L123.554516 960.320412C91.714722 960.320412 66.242887 934.848577 66.242887 903.008784L66.242887 196.165361c0-31.839794 25.471835-63.679588 57.311629-63.679588L639.359175 132.485773 639.359175 68.806186 123.554516 68.806186C59.874928 68.806186 2.563299 126.117815 2.563299 196.165361l0 706.843422C2.563299 966.688371 59.874928 1024 123.554516 1024L830.397938 1024c70.047546 0 127.359175-57.311629 127.359175-120.991216L957.757113 387.204124l-63.679588 0L894.077526 903.008784z"/><Path Data="M1002.332825 68.806186l-44.575711-44.575711C938.653237 5.126598 925.917319-7.609319 913.181402 5.126598L894.077526 30.598433 995.964866 132.485773l19.103876-19.103876C1027.80466 94.278021 1015.068742 81.542103 1002.332825 68.806186z"/><Path Data="M378.272866 540.035134 365.536948 552.771052 333.697155 692.866144 467.424289 661.026351 480.160206 641.922474 964.125072 164.325567 855.869773 62.438227Z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
     }
 
     // 使用用户提供的终端 SVG 创建与文件夹等尺寸、等占位的主题图标。
@@ -340,7 +352,7 @@ namespace agent_dock
     inline winrt::Windows::UI::Xaml::Controls::Viewbox CreateDockTerminalIcon()
     {
         using namespace winrt::Windows::UI::Xaml;
-        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False" AutomationProperties.AutomationId="DockTerminalSvg"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M992 832h-960C14.933333 832 0 817.066667 0 800v-704C0 78.933333 14.933333 64 32 64h960c17.066667 0 32 14.933333 32 32v704c0 17.066667-14.933333 32-32 32zM64 768h896V128H64v640zM864 960h-704c-17.066667 0-32-14.933333-32-32S142.933333 896 160 896h704c17.066667 0 32 14.933333 32 32s-14.933333 32-32 32z"/><Path Fill="{ThemeResource SystemControlForegroundBaseHighBrush}" Data="M661.333333 452.266667c-17.066667-6.4-23.466667 0-14.933333 14.933333L746.666667 686.933333c6.4 17.066667 17.066667 14.933333 19.2-2.133333l19.2-91.733333 91.733333-19.2c17.066667-4.266667 19.2-12.8 2.133333-19.2L661.333333 452.266667z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
+        return BindDockSvgViewboxTheme(Markup::XamlReader::Load(LR"(<Viewbox xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" Width="16" Height="16" HorizontalAlignment="Left" IsHitTestVisible="False" AutomationProperties.AutomationId="DockTerminalSvg"><Canvas Width="1024" Height="1024"><Canvas.RenderTransform><CompositeTransform ScaleX="0.875" ScaleY="0.875" TranslateX="64" TranslateY="64"/></Canvas.RenderTransform><Path Data="M992 832h-960C14.933333 832 0 817.066667 0 800v-704C0 78.933333 14.933333 64 32 64h960c17.066667 0 32 14.933333 32 32v704c0 17.066667-14.933333 32-32 32zM64 768h896V128H64v640zM864 960h-704c-17.066667 0-32-14.933333-32-32S142.933333 896 160 896h704c17.066667 0 32 14.933333 32 32s-14.933333 32-32 32z"/><Path Data="M661.333333 452.266667c-17.066667-6.4-23.466667 0-14.933333 14.933333L746.666667 686.933333c6.4 17.066667 17.066667 14.933333 19.2-2.133333l19.2-91.733333 91.733333-19.2c17.066667-4.266667 19.2-12.8 2.133333-19.2L661.333333 452.266667z"/></Canvas></Viewbox>)").as<Controls::Viewbox>());
     }
 
     inline constexpr wchar_t DockPinPath[] = L"M215.210667 465.92l243.968 170.88 209.066666 146.346667a277.376 277.376 0 0 0 7.978667-267.861334l-11.733333-22.912 182.741333-260.992-174.762667-122.368-182.741333 260.992-25.514667-3.157333a277.376 277.376 0 0 0-249.002666 99.114667z m219.52 205.824l-232.533334 332.032a21.333333 21.333333 0 1 1-34.901333-24.448L399.786667 647.253333l-297.088-208.042666a21.333333 21.333333 0 1 1 24.448-34.944l53.034666 37.12a320.042667 320.042667 0 0 1 289.365334-116.906667l167.978666-239.957333-52.394666-36.693334a21.333333 21.333333 0 0 1 24.448-34.986666l349.525333 244.736a21.333333 21.333333 0 1 1-24.490667 34.986666l-52.437333-36.736-167.978667 239.914667a320.042667 320.042667 0 0 1-10.922666 311.893333l52.992 37.12a21.333333 21.333333 0 1 1-24.448 34.986667l-297.088-208.042667z";

@@ -790,6 +790,7 @@ namespace winrt::TerminalApp::implementation
             });
             const auto control = pane ? pane->GetTerminalControl() : Microsoft::Terminal::Control::TermControl{nullptr};
             if (!control || !self->_SelectTab(index) || !root->FocusPane(pane)) { done(false); return; }
+            self->_HideDockHome(false);
             // 只有显式宿主聚焦请求唤起实际 owner；观察焦点事实不经过此路径。
             self->SummonWindowByIdRequested.raise(*self, winrt::make<SummonWindowByIdRequestedArgs>(self->WindowProperties().WindowId()));
             done(control.Focus(Windows::UI::Xaml::FocusState::Programmatic));

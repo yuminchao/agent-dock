@@ -90,3 +90,28 @@ test('Claude failures and schema envelopes; installation is read only and memory
  assert.equal(cleaned.ok,true,JSON.stringify(cleaned));
  assert.equal(validateResponse(cleaned,cleanupRequest).ok,true);
 });
+test('Claude prepare supports npm cli.js shim and non-2.1.283 version', async t => {
+ const root=await fs.mkdtemp(path.join(os.tmpdir(),'claude-npm-'));
+ t.after(()=>fs.rm(root,{recursive:true,force:true}));
+ await fs.mkdir(path.join(root,'adapters/claude-code/.claude-plugin'),{recursive:true});
+ await fs.mkdir(path.join(root,'adapters/claude-code/hooks'),{recursive:true});
+ await fs.writeFile(path.join(root,'adapters/claude-code/.claude-plugin/plugin.json'),'{}');
+ await fs.writeFile(path.join(root,'adapters/claude-code/hooks/forward.cjs'),'//fixture');
+ await fs.mkdir(path.join(root,'adapters/common'),{recursive:true});
+ await fs.writeFile(path.join(root,'adapters/common/memory-context.cjs'),'module.exports={memoryContext:()=>null};');
+ await fs.mkdir(path.join(root,'npm/node_modules/@anthropic-ai/claude-code'),{recursive:true});
+ const shim=path.join(root,'npm/claude.cmd');
+ const cliJs=path.join(root,'npm/node_modules/@anthropic-ai/claude-code/cli.js');
+ await fs.writeFile(shim,'@"%dp0%\\node.exe" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*');
+ await fs.writeFile(cliJs,'// cli');
+ await fs.writeFile(path.join(root,'npm/node_modules/@anthropic-ai/claude-code/package.json'),JSON.stringify({name:'@anthropic-ai/claude-code',version:'2.1.50'}));
+ const request={requestId:'op-npm',operation:'prepare-new',client:{kind:'claude-code',configuredPath:shim},scope:{workspaceId:'w',agentId:'a',projectPath:root},session:{appSessionId:'s'},instance:{id:'i',generation:1},privateResourceDirectory:path.join(root,'private'),hostIntegration:{hostPid:123,eventPipe:'\\\\.\\pipe\\agent-dock-test'}};
+ const runtime={applicationRoot:root,runProcess:async(_exe,args)=>({code:0,stdout:args.includes('--version')?'2.1.50 (Claude Code)':'--resume --session-id',stderr:''})};
+ const result=await prepare(request,runtime);
+ assert.equal(result.version,'2.1.50');
+ assert.equal(result.resolvedExecutable,process.execPath);
+ const plan=await readOwnedPlan({...request,launchPlanId:result.launchPlanId});
+ assert.equal(plan.argv[0],cliJs);
+ assert.ok(plan.argv.includes('--plugin-dir'));
+ assert.ok(plan.argv.includes('--session-id'));
+});

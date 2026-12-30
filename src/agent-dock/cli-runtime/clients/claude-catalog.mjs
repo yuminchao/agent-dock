@@ -31,7 +31,7 @@ async function unlinked(file) {
  * Raises: Cancelled、Timeout、UnsupportedVersion 或游标错误。
  */
 export async function listSessions(request, runtime = {}) {
-  if (runtime.verifiedVersion !== '2.1.283') throw fail('UnsupportedVersion');
+  if (typeof runtime.verifiedVersion !== 'string' || !/^\d+\.\d+\.\d+/.test(runtime.verifiedVersion)) throw fail('UnsupportedVersion');
   const deadline = performance.now() + 5000;
   const check = () => { if ((request.signal ?? runtime.signal)?.aborted) throw fail('Cancelled'); if (performance.now() > deadline) throw fail('Timeout'); };
   check();

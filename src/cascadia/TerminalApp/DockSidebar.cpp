@@ -525,6 +525,28 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    void DockSidebar::SetHomeSelected(bool selected)
+    {
+        using namespace Windows::UI::Xaml;
+        Media::Brush selectedBrush{ nullptr };
+        try
+        {
+            if (Resources().HasKey(box_value(L"DockSettingsNavSelectedBrush")))
+            {
+                selectedBrush = Resources().Lookup(box_value(L"DockSettingsNavSelectedBrush")).as<Media::Brush>();
+            }
+        }
+        catch (...) {}
+        if (!selectedBrush)
+        {
+            selectedBrush = Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(28, 128, 128, 128) };
+        }
+        const auto transparent = Media::SolidColorBrush{ Windows::UI::Colors::Transparent() };
+        HomeButton().Background(selected ? selectedBrush : transparent);
+        HomeButton().FontWeight(selected ? Windows::UI::Text::FontWeights::SemiBold() : Windows::UI::Text::FontWeights::Normal());
+        HomeSelectedIndicator().Visibility(selected ? Visibility::Visible : Visibility::Collapsed);
+    }
+
     void DockSidebar::ShowRemoteSyncPanel()
     {
         SettingsContent().Visibility(Windows::UI::Xaml::Visibility::Collapsed);

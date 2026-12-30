@@ -57,6 +57,9 @@ namespace winrt::TerminalApp::implementation
         void HideRemoteSyncPanel();
         // 高亮左侧设置导航当前选中项及 3px 主题色指示条。
         void SelectSettingsNav(const winrt::Windows::UI::Xaml::Controls::Button& active);
+        // 同步侧栏「首页」入口的选中态高亮与左侧主题色指示条。
+        // Args: selected 为是否处于首页视图。Returns: 无。Raises: WinRT 错误。
+        void SetHomeSelected(bool selected);
         // 将远程同步配置和密钥存在状态同步至表单控件（不回显明文密钥）。
         void SyncRemoteSyncFields(const agent_dock::DockRemoteSyncSettings& settings, bool hasToken);
         // 根据远程同步状态更新中文状态提示文本。
