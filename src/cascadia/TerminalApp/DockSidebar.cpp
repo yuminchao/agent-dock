@@ -153,7 +153,7 @@ namespace winrt::TerminalApp::implementation
             return nullptr;
         }
 
-        // 创建侧栏行。Args: indent 为层级缩进。Returns: 已加入容器的按钮。
+        // 创建无边框侧栏行，样式与本地项目树及导航项一致。Args: indent 为层级缩进。Returns: 已加入容器的按钮。
         ui::Button RemoteRow(const ui::Panel& panel, const std::wstring& text, double indent)
         {
             using namespace Windows::UI::Xaml;
@@ -161,11 +161,45 @@ namespace winrt::TerminalApp::implementation
             button.Content(box_value(hstring{ text }));
             button.HorizontalAlignment(HorizontalAlignment::Stretch);
             button.HorizontalContentAlignment(HorizontalAlignment::Left);
-            button.Padding(Thickness{ indent, 5, 6, 5 });
+            button.VerticalContentAlignment(VerticalAlignment::Center);
+            button.Height(28);
+            button.MinHeight(28);
+            button.BorderThickness(Thickness{ 0, 0, 0, 0 });
+            button.CornerRadius(CornerRadius{ 4, 4, 4, 4 });
+            button.Padding(Thickness{ indent, 0, 6, 0 });
             button.Background(Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
             ui::ToolTipService::SetToolTip(button, box_value(hstring{ text }));
             panel.Children().Append(button);
             return button;
+        }
+
+        // 创建与本地项目树一致的 Segoe MDL2 折叠箭头。
+        ui::FontIcon RemoteChevronIcon(bool expanded)
+        {
+            using namespace Windows::UI::Xaml;
+            ui::FontIcon icon;
+            icon.FontFamily(Media::FontFamily{ L"Segoe MDL2 Assets" });
+            icon.FontSize(10);
+            icon.Width(12);
+            icon.Height(12);
+            icon.Glyph(expanded ? L"\xE70D" : L"\xE76C");
+            icon.VerticalAlignment(VerticalAlignment::Center);
+            icon.Opacity(0.75);
+            return icon;
+        }
+
+        // 大小写不敏感匹配远程会话的 Agent 类型。
+        std::optional<agent_dock::AgentKind> ResolveRemoteAgentKind(std::wstring name)
+        {
+            for (auto& ch : name) ch = static_cast<wchar_t>(::towlower(ch));
+            using agent_dock::AgentKind;
+            if (name == L"codex") return AgentKind::Codex;
+            if (name == L"claude code" || name == L"claude-code" || name == L"claude") return AgentKind::ClaudeCode;
+            if (name == L"opencode") return AgentKind::OpenCode;
+            if (name == L"antigravity" || name == L"agy") return AgentKind::Antigravity;
+            if (name == L"pi") return AgentKind::Pi;
+            if (name == L"dsh" || name == L"deepseek harness") return AgentKind::Dsh;
+            return std::nullopt;
         }
     }
 
@@ -222,6 +256,7 @@ namespace winrt::TerminalApp::implementation
         }
         if (refs != _settings.remoteProjects && SaveRemoteProjects(refs)) return;
         ui::StackPanel footer;
+        footer.Spacing(1);
         const auto weak = get_weak();
         for (const auto& [group, projects] : groups)
         {
@@ -230,11 +265,37 @@ namespace winrt::TerminalApp::implementation
             const auto machine = rp::Label(machines, device);
             auto status = directory.message;
             if (status.empty() && !directory.data.devices.contains(device)) status = L"离线";
+            ui::Border divider;
+            divider.Height(1);
+            divider.Margin({ 2, 8, 2, 4 });
+            divider.Opacity(0.16);
+            divider.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::Colors::Gray() });
+            footer.Children().Append(divider);
             ui::Grid header;
-            header.Margin({ 0, 10, 0, 0 });
             footer.Children().Append(header);
-            auto toggle = RemoteRow(header, (expanded ? L"⌄  " : L"›  ") + machine + L"   " + status, 6);
-            toggle.Margin({ 0, 0, 36, 0 });
+            auto toggle = RemoteRow(header, machine + (status.empty() ? L"" : L"  " + status), 6);
+            toggle.Margin({ 0, 0, 30, 0 });
+            {
+                ui::StackPanel content;
+                content.Orientation(ui::Orientation::Horizontal);
+                content.Spacing(6);
+                content.Children().Append(RemoteChevronIcon(expanded));
+                ui::TextBlock nameText;
+                nameText.Text(machine);
+                nameText.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                nameText.TextTrimming(Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
+                content.Children().Append(nameText);
+                if (!status.empty())
+                {
+                    ui::TextBlock statusText;
+                    statusText.Text(status);
+                    statusText.FontSize(11);
+                    statusText.Opacity(0.6);
+                    statusText.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                    content.Children().Append(statusText);
+                }
+                toggle.Content(content);
+            }
             toggle.Click([weak, device, server = directory.server, expanded](auto&&, auto&&) {
                 if (auto self = weak.get())
                 {
@@ -244,8 +305,24 @@ namespace winrt::TerminalApp::implementation
                     self->SaveRemoteProjects(std::move(next));
                 }
             });
-            auto more = RemoteRow(header, L"⋯", 6);
+            ui::Button more;
+            more.Width(28);
+            more.Height(28);
+            more.MinWidth(28);
+            more.MinHeight(28);
+            more.Padding({ 0, 0, 0, 0 });
+            more.BorderThickness({ 0, 0, 0, 0 });
+            more.CornerRadius({ 4, 4, 4, 4 });
+            more.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::Colors::Transparent() });
             more.HorizontalAlignment(Windows::UI::Xaml::HorizontalAlignment::Right);
+            more.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+            ui::FontIcon moreIcon;
+            moreIcon.FontFamily(Windows::UI::Xaml::Media::FontFamily{ L"Segoe MDL2 Assets" });
+            moreIcon.Glyph(L"\xE712");
+            moreIcon.FontSize(13);
+            more.Content(moreIcon);
+            ui::ToolTipService::SetToolTip(more, box_value(L"远程机器操作"));
+            header.Children().Append(more);
             ui::MenuFlyout menu;
             ui::MenuFlyoutItem add;
             add.Text(L"添加远程项目");
@@ -258,7 +335,22 @@ namespace winrt::TerminalApp::implementation
                 const auto key = projectKey;
                 const auto project = rp::Label(workspaces.at(device), std::get<2>(key));
                 const auto open = refs.at(key).expanded;
-                auto row = RemoteRow(footer, (open ? L"⌄  📁  " : L"›  📁  ") + project, 16);
+                auto row = RemoteRow(footer, project, 14);
+                {
+                    ui::StackPanel content;
+                    content.Orientation(ui::Orientation::Horizontal);
+                    content.Spacing(6);
+                    content.Children().Append(RemoteChevronIcon(open));
+                    const auto folder = agent_dock::CreateDockFolderIcon();
+                    folder.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                    content.Children().Append(folder);
+                    ui::TextBlock nameText;
+                    nameText.Text(project);
+                    nameText.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                    nameText.TextTrimming(Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
+                    content.Children().Append(nameText);
+                    row.Content(content);
+                }
                 row.Click([weak, key](auto&&, auto&&) {
                     if (auto self = weak.get())
                     {
@@ -299,29 +391,33 @@ namespace winrt::TerminalApp::implementation
                 row.ContextFlyout(removeMenu);
                 if (!open || !status.empty()) continue;
                 const auto& sessions = directory.data.sessions[key];
-                if (sessions.empty()) RemoteRow(footer, L"暂无运行中的会话", 44).IsEnabled(false);
+                if (sessions.empty()) RemoteRow(footer, L"暂无运行中的会话", 36).IsEnabled(false);
                 for (const auto& session : sessions)
                 {
                     const auto title = machine + L" / " + project + L" / " + session.name;
-                    auto button = RemoteRow(footer, session.agent + L"  " + session.name, 44);
-                    using agent_dock::AgentKind;
-                    static const std::map<std::wstring, AgentKind> kinds{
-                        { L"Codex", AgentKind::Codex }, { L"Claude Code", AgentKind::ClaudeCode },
-                        { L"OpenCode", AgentKind::OpenCode }, { L"Antigravity", AgentKind::Antigravity },
-                        { L"Pi", AgentKind::Pi }, { L"dsh", AgentKind::Dsh },
-                        { agent_dock::DockAgentName(AgentKind::Pi), AgentKind::Pi }
-                    };
-                    if (const auto kind = kinds.find(session.agent); kind != kinds.end())
+                    auto button = RemoteRow(footer, session.name, 36);
+                    if (const auto kind = ResolveRemoteAgentKind(session.agent))
                     {
                         ui::StackPanel content;
                         content.Orientation(ui::Orientation::Horizontal);
                         content.Spacing(6);
-                        content.Children().Append(agent_dock::CreateDockRecentSessionAgentIcon(kind->second));
+                        const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(*kind);
+                        icon.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                        content.Children().Append(icon);
                         ui::TextBlock name;
                         name.Text(session.name);
                         name.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                        name.TextTrimming(Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
                         content.Children().Append(name);
                         button.Content(content);
+                    }
+                    else
+                    {
+                        ui::TextBlock name;
+                        name.Text(session.agent + L"  " + session.name);
+                        name.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                        name.TextTrimming(Windows::UI::Xaml::TextTrimming::CharacterEllipsis);
+                        button.Content(name);
                     }
                     button.Click([weak, target = session, title](auto&&, auto&&) {
                         const auto self = weak.get();
@@ -447,7 +543,7 @@ namespace winrt::TerminalApp::implementation
                 if (device == id) selected = static_cast<int>(machines.Items().Size());
                 machines.Items().Append(item);
             }
-            if (directory.data.devices.empty()) note.Text(L"暂无可用的远程机器");
+            if (directory.data.devices.empty()) note.Text(L"暂无可用的远程机器（请确认对端设备已在线并在「远程同步」中开启“允许其他已授权设备查看并回复本机终端”）");
             else machines.SelectedIndex(selected);
         }
         flyout.Content(body);

@@ -13,10 +13,7 @@ echo ==================================================
 echo.
 
 :check_agy
-set "FOUND_EXE="
-for /f "delims=" %%I in ('where agy 2^>nul') do (
-    if not defined FOUND_EXE set "FOUND_EXE=%%~fI"
-)
+call :find_cmd agy FOUND_EXE
 if not defined FOUND_EXE (
     if exist "%LOCALAPPDATA%\agy\bin\agy.exe" set "FOUND_EXE=%LOCALAPPDATA%\agy\bin\agy.exe"
 )
@@ -52,10 +49,7 @@ echo ==================================================
 echo  Antigravity CLI (agy) 更新到最新版本
 echo ==================================================
 echo.
-set "FOUND_EXE="
-for /f "delims=" %%I in ('where agy 2^>nul') do (
-    if not defined FOUND_EXE set "FOUND_EXE=%%~fI"
-)
+call :find_cmd agy FOUND_EXE
 if not defined FOUND_EXE (
     if exist "%LOCALAPPDATA%\agy\bin\agy.exe" set "FOUND_EXE=%LOCALAPPDATA%\agy\bin\agy.exe"
 )
@@ -78,6 +72,25 @@ if errorlevel 1 (
 echo.
 echo 更新完成，正在重新检测 Antigravity CLI (agy) 版本...
 goto check_agy
+
+:find_cmd
+set "%~2="
+set "_FC_EXE="
+set "_FC_CMD="
+set "_FC_BAT="
+for /f "delims=" %%I in ('where %~1 2^>nul') do (
+    if /i "%%~xI"==".exe" if not defined _FC_EXE set "_FC_EXE=%%~fI"
+    if /i "%%~xI"==".cmd" if not defined _FC_CMD set "_FC_CMD=%%~fI"
+    if /i "%%~xI"==".bat" if not defined _FC_BAT set "_FC_BAT=%%~fI"
+)
+if defined _FC_EXE (
+    set "%~2=!_FC_EXE!"
+) else if defined _FC_CMD (
+    set "%~2=!_FC_CMD!"
+) else if defined _FC_BAT (
+    set "%~2=!_FC_BAT!"
+)
+exit /b 0
 
 :write_result
 if "%RESULT_FILE%"=="" exit /b 0

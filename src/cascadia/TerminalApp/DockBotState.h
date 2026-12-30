@@ -176,12 +176,22 @@ namespace agent_dock
         return std::filesystem::path{ profile } / L".agent-dock" / L"bots" / L"default";
     }
 
+    // Returns: 自动化独立会话的目录（与默认 Bot 隔离）。Raises: 无法定位用户目录。
+    inline std::filesystem::path AutomationBotDirectory()
+    {
+        PWSTR profile{};
+        THROW_IF_FAILED(SHGetKnownFolderPath(FOLDERID_Profile, 0, nullptr, &profile));
+        const auto freeProfile = wil::scope_exit([&] { CoTaskMemFree(profile); });
+        return std::filesystem::path{ profile } / L".agent-dock" / L"bots" / L"automation";
+    }
+
     // Args: directory 为 Bot 目录，edit 在锁内编辑最新状态并返回是否写入。
     // Returns: 当前状态，缺失时初始化。Raises: 锁、验证或持久化失败。
     template<typename Edit>
     BotState UpdateBotState(const std::filesystem::path& directory, Edit&& edit)
     {
-        const auto name = bot_detail::ObjectName(L"Config");
+        const bool isAutomation = directory.filename() == L"automation";
+        const auto name = bot_detail::ObjectName(isAutomation ? L"AutomationConfig" : L"Config");
         wil::unique_handle mutex{ CreateMutexW(nullptr, FALSE, name.c_str()) };
         THROW_LAST_ERROR_IF_NULL(mutex.get());
         const auto result = WaitForSingleObject(mutex.get(), 5000);
@@ -209,11 +219,46 @@ namespace agent_dock
         return UpdateBotState(directory, [](const BotState&) { return false; });
     }
 
+    // 读取自动化独立会话配置；若尚未单独配置 Agent，默认继承「我的助手」当前 Agent。
+    inline BotState LoadAutomationBotState()
+    {
+        auto state = LoadBotState(AutomationBotDirectory());
+        if (state.agent.empty())
+        {
+            try
+            {
+                const auto fallback = LoadBotState(DefaultBotDirectory());
+                if (!fallback.agent.empty())
+                {
+                    state = UpdateBotState(AutomationBotDirectory(), [&](BotState& draft) {
+                        if (!draft.agent.empty()) return false;
+                        draft.SwitchDirectly(fallback.agent);
+                        return true;
+                    });
+                }
+            }
+            catch (...) {}
+        }
+        return state;
+    }
+
     // Returns: 窗口所有权句柄，已有窗口持有时为空。Raises: 无法登记系统对象。
     // 宿主在终端实际关闭后释放句柄，进程退出时由系统回收。
     inline wil::unique_handle TryClaimDefaultBotWindow()
     {
         const auto name = bot_detail::ObjectName(L"Window");
+        wil::unique_handle claim{ CreateEventW(nullptr, FALSE, FALSE, name.c_str()) };
+        const auto error = GetLastError();
+        THROW_HR_IF(HRESULT_FROM_WIN32(error), !claim.get());
+        if (error == ERROR_ALREADY_EXISTS)
+            return {};
+        return claim;
+    }
+
+    // Returns: 自动化独立会话窗口所有权句柄，已有窗口持有时为空。
+    inline wil::unique_handle TryClaimAutomationBotWindow()
+    {
+        const auto name = bot_detail::ObjectName(L"AutomationWindow");
         wil::unique_handle claim{ CreateEventW(nullptr, FALSE, FALSE, name.c_str()) };
         const auto error = GetLastError();
         THROW_HR_IF(HRESULT_FROM_WIN32(error), !claim.get());
@@ -233,10 +278,29 @@ namespace agent_dock
         return false;
     }
 
+    // Returns: 自动化会话是否已被某窗口持有。
+    inline bool AutomationBotWindowOwned()
+    {
+        const auto name = bot_detail::ObjectName(L"AutomationWindow");
+        wil::unique_handle owner{ OpenEventW(SYNCHRONIZE, FALSE, name.c_str()) };
+        if (owner) return true;
+        const auto error = GetLastError();
+        THROW_HR_IF(HRESULT_FROM_WIN32(error), error != ERROR_FILE_NOT_FOUND);
+        return false;
+    }
+
     // Returns: 是否已通知同一用户的助手窗口。Raises: 无法获取用户身份。
     inline bool RequestBotFocus()
     {
         const auto name = bot_detail::ObjectName(L"Window");
+        wil::unique_handle owner{ OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str()) };
+        return owner && SetEvent(owner.get());
+    }
+
+    // Returns: 是否已通知同一用户的自动化会话窗口。
+    inline bool RequestAutomationBotFocus()
+    {
+        const auto name = bot_detail::ObjectName(L"AutomationWindow");
         wil::unique_handle owner{ OpenEventW(EVENT_MODIFY_STATE, FALSE, name.c_str()) };
         return owner && SetEvent(owner.get());
     }

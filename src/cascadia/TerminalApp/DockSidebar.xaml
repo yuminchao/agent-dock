@@ -170,18 +170,33 @@
                             <ContentControl x:Name="BotAgentIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" />
                         </Button>
                     </Grid>
-                    <Button x:Name="AutomationButton" Style="{StaticResource DockSidebarNavItemStyle}" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="20" />
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon Grid.Column="0" Width="16" Height="16" FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE823;" FontSize="14" HorizontalAlignment="Left" VerticalAlignment="Center" />
-                            <TextBlock Grid.Column="1" Text="自动化" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                            <TextBlock Grid.Column="2" x:Name="AutomationBadgeLabel" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11" Opacity="0.75" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
-                        </Grid>
-                    </Button>
+                    <Grid>
+                        <Button x:Name="AutomationButton" Style="{StaticResource DockSidebarNavItemStyle}" Padding="8,0,30,0" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
+                            <Button.ContextFlyout>
+                                <MenuFlyout x:Name="AutomationContextMenu">
+                                    <MenuFlyoutItem x:Name="AutomationManageMenuItem" Text="管理定时任务" AutomationProperties.AutomationId="AutomationManageMenuItem" />
+                                    <MenuFlyoutItem x:Name="AutomationViewQueueMenuItem" Text="查看任务队列" AutomationProperties.AutomationId="AutomationViewQueueMenuItem" />
+                                    <MenuFlyoutItem x:Name="AutomationClearQueueMenuItem" Text="清理已完成队列" AutomationProperties.AutomationId="AutomationClearQueueMenuItem" />
+                                </MenuFlyout>
+                            </Button.ContextFlyout>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <FontIcon Grid.Column="0" Width="16" Height="16" FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE823;" FontSize="14" HorizontalAlignment="Left" VerticalAlignment="Center" />
+                                <TextBlock Grid.Column="1" Text="自动化" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                                <TextBlock Grid.Column="2" x:Name="AutomationBadgeLabel" Margin="6,0,0,0" HorizontalAlignment="Right" VerticalAlignment="Center" FontSize="11" Opacity="0.75" TextTrimming="CharacterEllipsis" Visibility="Collapsed" />
+                            </Grid>
+                        </Button>
+                        <Button x:Name="AutomationAgentSwitchButton" HorizontalAlignment="Right" VerticalAlignment="Center" Width="24" Height="24" MinWidth="24" MinHeight="24" Padding="0" Margin="0,0,2,0" CornerRadius="4" Background="Transparent" BorderThickness="0" Visibility="Collapsed" AutomationProperties.AutomationId="AutomationAgentSwitchButton" AutomationProperties.Name="切换自动化 Agent" ToolTipService.ToolTip="切换自动化 Agent">
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="AutomationAgentSwitchMenu" Placement="BottomEdgeAlignedRight" />
+                            </Button.Flyout>
+                            <ContentControl x:Name="AutomationAgentIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" />
+                        </Button>
+                    </Grid>
                 </StackPanel>
                 <Border Height="1" Margin="2,6,2,8" Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />
                 <Grid x:Name="WorkspaceHeading" Background="Transparent">

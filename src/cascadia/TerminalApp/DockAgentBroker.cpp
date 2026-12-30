@@ -347,7 +347,7 @@ namespace agent_dock
         if (!state->pipe || state->pipe.get() == INVALID_HANDLE_VALUE) return {HistoryHostError::Unavailable, {}, L"端点创建失败"};
         state->capture = std::move(capture);
         state->botHistory = std::move(botHistory);
-        if (workspace == BotWorkspace) state->botReceiptHandler = botReceiptHandler;
+        if (IsBotLikeWorkspace(workspace)) state->botReceiptHandler = botReceiptHandler;
         state->receiptHandler = receiptHandler;
         state->beginFrame = std::move(beginFrame);
         state->snapshotCapture = std::move(snapshotCapture);

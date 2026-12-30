@@ -83,7 +83,7 @@ namespace agent_dock
             self->_scriptOperation = std::move(operation); self->_scriptInstance = std::move(instance);
             self->_cursorFile = cursor;
             self->_pipe = DockAgentBroker::NewPipeName(); self->_capturePipe = DockAgentBroker::NewPipeName();
-            if (winrt::to_string(self->_scriptOperation.target.workspaceId) == BotWorkspace) self->_pipe += L"-bot";
+            if (IsBotLikeWorkspace(winrt::to_string(self->_scriptOperation.target.workspaceId))) self->_pipe += L"-bot";
             if (!std::filesystem::create_directory(root)) throw std::runtime_error{"Session directory unavailable"};
             self->_directory = root;
             try { Protect(root); }

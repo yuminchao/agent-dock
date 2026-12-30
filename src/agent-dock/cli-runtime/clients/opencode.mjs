@@ -38,15 +38,31 @@ async function resolveEntry(configuredPath, env, readShim) {
   }
   if (!entry || !path.isAbsolute(entry) || !await exists(entry)) throw failure('ClientNotFound');
   if (/\.exe$/i.test(entry)) return entry;
-  if (!/\.(cmd|bat)$/i.test(entry)) throw failure('UnsupportedClientEntry');
-  let template;
-  try {
-    if ((await stat(entry)).size > 65536) throw failure('UnsupportedClientEntry');
-    template = (await readShim(entry, 'utf8')).replaceAll('\\', '/');
-  } catch { throw failure('UnsupportedClientEntry'); }
-  if (!template.includes('opencode-ai/bin/opencode')) throw failure('UnsupportedClientEntry');
-  const candidate = path.join(path.dirname(entry), 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
-  if (await exists(candidate)) return candidate;
+  const resolveShim = async shimPath => {
+    let template;
+    try {
+      if ((await stat(shimPath)).size > 65536) throw failure('UnsupportedClientEntry');
+      template = (await readShim(shimPath, 'utf8')).replaceAll('\\', '/');
+    } catch { throw failure('UnsupportedClientEntry'); }
+    if (!template.includes('opencode-ai/bin/opencode')) throw failure('UnsupportedClientEntry');
+    const candidate = path.join(path.dirname(shimPath), 'node_modules', 'opencode-ai', 'bin', 'opencode.exe');
+    if (await exists(candidate)) return candidate;
+    throw failure('UnsupportedClientEntry');
+  };
+  if (/\.(cmd|bat)$/i.test(entry)) return resolveShim(entry);
+  if (path.extname(entry) === '') {
+    try {
+      return await resolveShim(entry);
+    } catch (directError) {
+      for (const ext of ['.exe', '.cmd', '.bat']) {
+        const sibling = entry + ext;
+        if (!await exists(sibling)) continue;
+        if (ext === '.exe') return sibling;
+        return resolveShim(sibling);
+      }
+      throw directError;
+    }
+  }
   throw failure('UnsupportedClientEntry');
 }
 
