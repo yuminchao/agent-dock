@@ -453,12 +453,40 @@ namespace agent_dock
         }
     }
 
-    // 按 Agent 类型创建保留品牌原色的菜单图标。
+    // 按 Agent 类型创建保留品牌原色的菜单图标（支持多色渐变品牌，高对比度下保留系统前景色）。
     // Args: kind 为 Agent 类型。Returns: 对应品牌的 PathIcon。Raises: XAML 解析错误。
     inline winrt::Windows::UI::Xaml::Controls::PathIcon CreateDockAgentMenuIcon(AgentKind kind)
     {
+        using namespace winrt::Windows::UI::Xaml;
         if (const auto spec = FindDockAgentIconSpec(kind))
         {
+            bool highContrast = false;
+            try { highContrast = winrt::Windows::UI::ViewManagement::AccessibilitySettings{}.HighContrast(); }
+            catch (...) {}
+            if (highContrast)
+            {
+                return CreateDockMenuPathIcon(spec->pathData);
+            }
+            if (spec->multicolorGradient)
+            {
+                auto icon = CreateDockMenuPathIcon(spec->pathData);
+                Media::LinearGradientBrush brush;
+                brush.StartPoint({ 0.25, 0.0 });
+                brush.EndPoint({ 0.75, 1.0 });
+                const auto addStop = [&](double offset, uint8_t r, uint8_t g, uint8_t b) {
+                    Media::GradientStop stop;
+                    stop.Offset(offset);
+                    stop.Color(winrt::Windows::UI::Color{ 0xFF, r, g, b });
+                    brush.GradientStops().Append(stop);
+                };
+                addStop(0.00, 0xFB, 0xBC, 0x04);
+                addStop(0.26, 0xFC, 0x41, 0x3D);
+                addStop(0.56, 0x00, 0xB9, 0x5C);
+                addStop(0.82, 0x31, 0x86, 0xFF);
+                addStop(1.00, 0x31, 0x86, 0xFF);
+                icon.Foreground(brush);
+                return icon;
+            }
             return CreateDockMenuPathIcon(spec->pathData, spec->brandColor);
         }
         return CreateDockMenuPathIcon(DockTerminalMenuPath);

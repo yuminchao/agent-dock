@@ -667,11 +667,11 @@ namespace winrt::TerminalApp::implementation
                                         std::wstring targetAgent = {}, std::wstring expectedAgent = {}, bool rebuild = false,
                                         std::wstring failedNative = {});
         void _DockSwitchBotAgent(std::wstring executable, std::wstring targetAgent, std::function<void(std::wstring)> notify);
+        // 运行中切换助手 Agent 前弹出二次确认框，用户确认后触发交接。
+        // Args: executable 为目标 CLI 路径；targetAgent 为目标标识；targetName 为展示名称；notify 接收状态提示。
+        safe_void_coroutine _DockConfirmSwitchBotAgent(std::wstring executable, std::wstring targetAgent, std::wstring targetName, std::function<void(std::wstring)> notify);
         // Args: agent 为客户端，native 为绑定 ID。Returns: 记录文件是否已确认缺失。
         static bool _DockBotSourceMissing(const std::wstring& agent, const std::wstring& native) noexcept;
-        // Args: generation 为设置打开序号。仅在后台确认旧绑定丢失后显示替换选项。
-        safe_void_coroutine _DockCheckBotReplacement(uint64_t generation);
-        uint64_t _dockBotSettingsGeneration{};
         std::wstring _dockFailedAgent, _dockFailedNative;
         std::shared_ptr<BotWindow> _dockCandidate;
         // 取消本窗口待确认的交接并恢复原输入。

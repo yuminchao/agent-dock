@@ -13,24 +13,24 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
-# 16x16 仿 Codync 像素机器人蓝图（浅银灰机身 + 深色面罩屏幕 + 亮青天线与双眸，深浅背景均有高辨识度）
+# 16x16 方案 A：经典黑终端窗口 + 极简顶栏灰点 + 居中蓝色马赛克机器人头
 $PixelGrid = @(
-    '.......CC.......'
-    '.......MM.......'
-    '...OOOOOOOOOO...'
-    '..OHHHHHHHHHHO..'
-    '..OBSSSSSSSSBO..'
-    '.MOBSWCSSWCSBOM.'
-    '.MOBSCCSSCCSBOM.'
-    '.MOBSSSSSSSSBOM.'
-    '..OBSSSCCSSSBO..'
-    '..OBBBBBBBBBBO..'
-    '...OOOOOOOOOO...'
-    '.....OMMMMO.....'
-    '...OODDDDDDOO...'
-    '..ODDDCCCCDDDO..'
-    '..ODDDDDDDDDDO..'
-    '...OOOOOOOOOO...'
+    '.EEEEEEEEEEEEEE.'
+    'ETTTTTTTTTTTTTTE'
+    'ETG.G.GTTTTTTTTE'
+    'EKKKKKKKKKKKKKKE'
+    'EKKKKKKBBKKKKKKE'
+    'EKKKKKKDDKKKKKKE'
+    'EKKKBBBBBBBBKKKE'
+    'EKKBBBBBBBBBBKKE'
+    'EKDBBKKBBKKBBDKE'
+    'EKDBBKKBBKKBBDKE'
+    'EKKBBBBBBBBBBKKE'
+    'EKKDBBBBBBBBBDKE'
+    'EKKKDDDDDDDDKKKE'
+    'EKKKKKKKKKKKKKKE'
+    'EKKKKKKKKKKKKKKE'
+    '.EEEEEEEEEEEEEE.'
 )
 
 if ($PixelGrid.Count -ne 16) { throw "PixelGrid must have 16 rows." }
@@ -41,35 +41,29 @@ foreach ($row in $PixelGrid) {
 $Palettes = @{
     Standard = @{
         '.' = @(0, 0, 0, 0)
-        'O' = @(30, 41, 59, 255)      # #1E293B 轮廓描边
-        'B' = @(203, 213, 225, 255)   # #CBD5E1 机身主体
-        'H' = @(241, 245, 249, 255)   # #F1F5F9 顶部高光
-        'M' = @(100, 116, 139, 255)   # #64748B 天线杆/耳罩/颈部
-        'S' = @(15, 23, 42, 255)      # #0F172A 面罩屏幕底色
-        'C' = @(56, 189, 248, 255)    # #38BDF8 亮青色双眸/天线/核心条
-        'W' = @(224, 242, 254, 255)   # #E0F2FE 眼睛高光点
-        'D' = @(148, 163, 184, 255)   # #94A3B8 底座/身体
+        'K' = @(11, 15, 23, 255)      # #0B0F17 深黑终端底色
+        'E' = @(36, 48, 68, 255)      # #243044 终端极细边框
+        'T' = @(22, 30, 46, 255)      # #161E2E 终端顶栏底色
+        'G' = @(71, 85, 105, 255)     # #475569 顶栏极简灰点
+        'B' = @(56, 189, 248, 255)    # #38BDF8 主亮蓝（马赛克亮块）
+        'D' = @(2, 132, 199, 255)     # #0284C7 深蓝（马赛克暗部/双耳/底座）
     }
     ContrastBlack = @{
         '.' = @(0, 0, 0, 0)
-        'O' = @(255, 255, 255, 255)
+        'K' = @(0, 0, 0, 255)
+        'E' = @(255, 255, 255, 255)
+        'T' = @(0, 0, 0, 255)
+        'G' = @(255, 255, 255, 255)
         'B' = @(255, 255, 255, 255)
-        'H' = @(255, 255, 255, 255)
-        'M' = @(255, 255, 255, 255)
-        'S' = @(0, 0, 0, 255)
-        'C' = @(255, 255, 255, 255)
-        'W' = @(255, 255, 255, 255)
         'D' = @(255, 255, 255, 255)
     }
     ContrastWhite = @{
         '.' = @(0, 0, 0, 0)
-        'O' = @(0, 0, 0, 255)
+        'K' = @(255, 255, 255, 255)
+        'E' = @(0, 0, 0, 255)
+        'T' = @(255, 255, 255, 255)
+        'G' = @(0, 0, 0, 255)
         'B' = @(0, 0, 0, 255)
-        'H' = @(0, 0, 0, 255)
-        'M' = @(0, 0, 0, 255)
-        'S' = @(255, 255, 255, 255)
-        'C' = @(0, 0, 0, 255)
-        'W' = @(0, 0, 0, 255)
         'D' = @(0, 0, 0, 255)
     }
 }
