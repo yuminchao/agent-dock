@@ -112,18 +112,24 @@
                     </Style>
                 </ResourceDictionary>
             </Grid.Resources>
-            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
-                <Grid MaxWidth="880"
-                      Margin="32,28"
-                      RowSpacing="22"
-                      VerticalAlignment="Center">
+            <ScrollViewer VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          HorizontalContentAlignment="Stretch"
+                          VerticalContentAlignment="Stretch">
+                <Grid HorizontalAlignment="Stretch"
+                      VerticalAlignment="Stretch"
+                      Padding="32,28">
+                    <Grid MaxWidth="880"
+                          HorizontalAlignment="Stretch"
+                          VerticalAlignment="Center"
+                          RowSpacing="22">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
 
-                    <!-- Hero: 仿 Codync 16x16 像素机器人 + 标题 + 轻量概览 -->
+                    <!-- Hero: 方案 A 黑终端 + 蓝色马赛克机器人头 + 标题 + 轻量概览 -->
                     <StackPanel x:Name="DockHomeBrand"
                                 Grid.Row="0"
                                 HorizontalAlignment="Center"
@@ -136,36 +142,28 @@
                                 BorderThickness="1">
                             <Viewbox Width="64" Height="64" Stretch="Uniform" IsHitTestVisible="False">
                                 <Canvas Width="16" Height="16">
-                                    <!-- 天线 -->
-                                    <Rectangle Canvas.Left="7" Canvas.Top="0" Width="2" Height="1" Fill="#FF38BDF8" />
-                                    <Rectangle Canvas.Left="7" Canvas.Top="1" Width="2" Height="1" Fill="#FF64748B" />
-                                    <!-- 头部轮廓 -->
-                                    <Rectangle Canvas.Left="3" Canvas.Top="2" Width="10" Height="9" Fill="#FF1E293B" />
-                                    <Rectangle Canvas.Left="2" Canvas.Top="3" Width="12" Height="7" Fill="#FF1E293B" />
-                                    <!-- 两侧耳罩 -->
-                                    <Rectangle Canvas.Left="1" Canvas.Top="5" Width="1" Height="3" Fill="#FF64748B" />
-                                    <Rectangle Canvas.Left="14" Canvas.Top="5" Width="1" Height="3" Fill="#FF64748B" />
-                                    <!-- 头部机身与顶部高光 -->
-                                    <Rectangle Canvas.Left="3" Canvas.Top="3" Width="10" Height="7" Fill="#FFCBD5E1" />
-                                    <Rectangle Canvas.Left="3" Canvas.Top="3" Width="10" Height="1" Fill="#FFF1F5F9" />
-                                    <!-- 深色面罩屏幕 -->
-                                    <Rectangle Canvas.Left="4" Canvas.Top="4" Width="8" Height="5" Fill="#FF0F172A" />
-                                    <!-- 亮青像素双眸与高光点 -->
-                                    <Rectangle Canvas.Left="5" Canvas.Top="5" Width="2" Height="2" Fill="#FF38BDF8" />
-                                    <Rectangle Canvas.Left="5" Canvas.Top="5" Width="1" Height="1" Fill="#FFE0F2FE" />
-                                    <Rectangle Canvas.Left="9" Canvas.Top="5" Width="2" Height="2" Fill="#FF38BDF8" />
-                                    <Rectangle Canvas.Left="9" Canvas.Top="5" Width="1" Height="1" Fill="#FFE0F2FE" />
-                                    <!-- 面罩微笑/终端指示条 -->
-                                    <Rectangle Canvas.Left="7" Canvas.Top="8" Width="2" Height="1" Fill="#FF38BDF8" />
-                                    <!-- 颈部 -->
-                                    <Rectangle Canvas.Left="5" Canvas.Top="11" Width="6" Height="1" Fill="#FF1E293B" />
-                                    <Rectangle Canvas.Left="6" Canvas.Top="11" Width="4" Height="1" Fill="#FF64748B" />
-                                    <!-- 机身底座与核心状态条 -->
-                                    <Rectangle Canvas.Left="3" Canvas.Top="12" Width="10" Height="4" Fill="#FF1E293B" />
-                                    <Rectangle Canvas.Left="2" Canvas.Top="13" Width="12" Height="2" Fill="#FF1E293B" />
-                                    <Rectangle Canvas.Left="5" Canvas.Top="12" Width="6" Height="1" Fill="#FF94A3B8" />
-                                    <Rectangle Canvas.Left="3" Canvas.Top="13" Width="10" Height="2" Fill="#FF94A3B8" />
-                                    <Rectangle Canvas.Left="6" Canvas.Top="13" Width="4" Height="1" Fill="#FF38BDF8" />
+                                    <!-- 终端外框与深黑屏幕 -->
+                                    <Rectangle Canvas.Left="1" Canvas.Top="0" Width="14" Height="1" Fill="#FF243044" />
+                                    <Rectangle Canvas.Left="0" Canvas.Top="1" Width="16" Height="14" Fill="#FF243044" />
+                                    <Rectangle Canvas.Left="1" Canvas.Top="15" Width="14" Height="1" Fill="#FF243044" />
+                                    <Rectangle Canvas.Left="1" Canvas.Top="1" Width="14" Height="2" Fill="#FF161E2E" />
+                                    <Rectangle Canvas.Left="2" Canvas.Top="2" Width="1" Height="1" Fill="#FF475569" />
+                                    <Rectangle Canvas.Left="4" Canvas.Top="2" Width="1" Height="1" Fill="#FF475569" />
+                                    <Rectangle Canvas.Left="6" Canvas.Top="2" Width="1" Height="1" Fill="#FF475569" />
+                                    <Rectangle Canvas.Left="1" Canvas.Top="3" Width="14" Height="12" Fill="#FF0B0F17" />
+                                    <!-- 蓝色马赛克机器人头：天线 + 主头 + 深蓝双耳/底影 + 镂空黑眼 -->
+                                    <Rectangle Canvas.Left="7" Canvas.Top="4" Width="2" Height="1" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="7" Canvas.Top="5" Width="2" Height="1" Fill="#FF0284C7" />
+                                    <Rectangle Canvas.Left="4" Canvas.Top="6" Width="8" Height="1" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="3" Canvas.Top="7" Width="10" Height="4" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="2" Canvas.Top="8" Width="1" Height="2" Fill="#FF0284C7" />
+                                    <Rectangle Canvas.Left="13" Canvas.Top="8" Width="1" Height="2" Fill="#FF0284C7" />
+                                    <Rectangle Canvas.Left="5" Canvas.Top="8" Width="2" Height="2" Fill="#FF0B0F17" />
+                                    <Rectangle Canvas.Left="9" Canvas.Top="8" Width="2" Height="2" Fill="#FF0B0F17" />
+                                    <Rectangle Canvas.Left="3" Canvas.Top="11" Width="1" Height="1" Fill="#FF0284C7" />
+                                    <Rectangle Canvas.Left="4" Canvas.Top="11" Width="8" Height="1" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="12" Canvas.Top="11" Width="1" Height="1" Fill="#FF0284C7" />
+                                    <Rectangle Canvas.Left="4" Canvas.Top="12" Width="8" Height="1" Fill="#FF0284C7" />
                                 </Canvas>
                             </Viewbox>
                         </Border>
@@ -301,6 +299,7 @@
                                           AutomationProperties.Name="项目" />
                             </Grid>
                         </Border>
+                    </Grid>
                     </Grid>
                 </Grid>
             </ScrollViewer>

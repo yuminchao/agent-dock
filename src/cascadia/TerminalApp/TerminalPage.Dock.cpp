@@ -688,13 +688,6 @@ namespace winrt::TerminalApp::implementation
             }
         };
         notify({});
-        sidebar->BotAgentSwitchButton().Click([weak](auto&&, auto&&) {
-            if (const auto page = weak.get())
-            {
-                const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-                nav->BotSettingsFlyout().ShowAt(nav->BotAgentSwitchButton());
-            }
-        });
         sidebar->BotButton().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockTriggerBot();
         });
@@ -707,120 +700,134 @@ namespace winrt::TerminalApp::implementation
         sidebar->BotClearQueueMenuItem().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockClearBotQueueDialog();
         });
-        sidebar->BotSettingsFlyout().Opening([weak, label, notify](auto&&, auto&&) {
+        // 复用新增 Agent 菜单样式（仅含 Agent，不含终端与 SSH），供「我的助手」切换 Agent。
+        sidebar->BotAgentSwitchMenu().Opening([weak, notify](auto&&, auto&&) {
             const auto page = weak.get();
             if (!page) return;
             const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-            const auto choice = nav->BotChoice();
-            choice.Items().Clear();
-            ++page->_dockBotSettingsGeneration;
-            nav->BotReplace().Visibility(Visibility::Collapsed);
-            nav->BotApply().IsEnabled(false);
-            nav->BotCancel().Visibility(page->_dockCandidate ? Visibility::Visible : Visibility::Collapsed);
+            const auto items = nav->BotAgentSwitchMenu().Items();
+            items.Clear();
             notify({});
             try
             {
                 const auto state = LoadBotState();
                 const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
-                for (const auto& entry : paths)
+                const std::wstring currentAgent = state.pendingAgent.empty() ? state.agent : state.pendingAgent;
+                for (const auto& option : agent_dock::EnabledDockAgents)
                 {
-                    Windows::UI::Xaml::Controls::ComboBoxItem item;
-                    item.Content(box_value(label(entry.first)));
-                    item.Tag(box_value(hstring{entry.first}));
-                    choice.Items().Append(item);
-                    if (entry.first == (state.pendingAgent.empty() ? state.agent : state.pendingAgent))
-                        choice.SelectedItem(item);
+                    const std::wstring targetId{ option.id };
+                    const std::wstring targetName{ option.name };
+                    const auto pathIt = paths.find(targetId);
+                    const bool detected = pathIt != paths.end() && !pathIt->second.empty();
+                    const bool isCurrent = (targetId == currentAgent);
+                    Windows::UI::Xaml::Controls::MenuFlyoutItem item;
+                    std::wstring text = targetName;
+                    if (isCurrent) text += L"（当前）";
+                    else if (!detected) text += L"（未检测到）";
+                    item.Text(hstring{ text });
+                    const bool enabled = detected && !page->_dockCandidate;
+                    item.IsEnabled(enabled);
+                    auto agentIcon = agent_dock::CreateDockAgentMenuIcon(option.kind);
+                    if (!enabled) agentIcon.Opacity(0.45);
+                    item.Icon(agentIcon);
+                    Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockBotSwitchAgent_" } + option.id });
+                    if (enabled && !isCurrent)
+                    {
+                        const std::wstring executable = pathIt->second;
+                        item.Click([weak, executable, targetId, targetName, notify](auto&&, auto&&) {
+                            const auto self = weak.get();
+                            if (!self) return;
+                            try
+                            {
+                                if (self->_dockBot)
+                                {
+                                    self->_DockConfirmSwitchBotAgent(executable, targetId, targetName, notify);
+                                    return;
+                                }
+                                bool occupied{};
+                                UpdateBotState(DefaultBotDirectory(), [&](BotState& st) {
+                                    occupied = BotWindowOwned();
+                                    if (occupied) return false;
+                                    st.SwitchDirectly(targetId);
+                                    return true;
+                                });
+                                if (occupied)
+                                {
+                                    notify(L"请在运行助手的窗口切换 Agent。");
+                                    return;
+                                }
+                                notify(L"已切换助手 Agent 为 " + targetName + L"。");
+                            }
+                            catch (...)
+                            {
+                                notify(L"切换助手 Agent 失败，请检查 CLI 和助手目录权限。");
+                            }
+                        });
+                    }
+                    items.Append(item);
                 }
-                if (paths.size() == 1 && state.agent.empty() && state.pendingAgent.empty())
-                    choice.SelectedIndex(0);
-                choice.PlaceholderText(paths.empty() ? L"暂无可用 Agent" : L"选择 Agent");
-                choice.IsEnabled(!paths.empty() && !page->_dockCandidate);
-                nav->BotApply().IsEnabled(!paths.empty() && !page->_dockCandidate);
-                nav->BotRebuild().IsChecked(false);
-                nav->BotRebuild().Visibility(!page->_dockBot && !page->_dockCandidate && !state.bindings.empty() ?
-                    Visibility::Visible : Visibility::Collapsed);
-                nav->BotRebuild().Tag(box_value(hstring{state.agent}));
-                nav->BotReplace().IsChecked(false);
-                if (nav->BotRebuild().Visibility() == Visibility::Visible &&
-                    state.CanReplace(page->_dockFailedAgent, page->_dockFailedNative))
-                    page->_DockCheckBotReplacement(page->_dockBotSettingsGeneration);
-                nav->BotReplaceText().Text(L"确认替换恢复失败的 " + std::wstring{label(page->_dockFailedAgent)} + L" 会话 " + page->_dockFailedNative);
-                nav->BotApply().Content(box_value(page->_dockBot ? L"确认切换" : L"保存"));
-                nav->BotHint().Text(page->_dockCandidate ? L"等待目标 Agent 确认。可在新标签页发送消息，或取消交接。" :
-                    paths.empty() ? L"请先在本机项目配置至少一个 Agent CLI。" :
-                    page->_dockBot ? L"切换后将关闭当前助手终端并以所选 Agent 重新打开，原有各 Agent 会话绑定会保留。" :
-                    L"保存后点击我的助手即可使用所选 Agent 打开终端。");
-            }
-            catch (...) { nav->BotHint().Text(L"助手配置不可用，请检查 bot.json。"); }
-        });
-        sidebar->BotApply().Click([weak, notify](auto&&, auto&&) {
-            const auto page = weak.get();
-            if (!page) return;
-            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-            try
-            {
-                const auto item = nav->BotChoice().SelectedItem().try_as<Windows::UI::Xaml::Controls::ComboBoxItem>();
-                if (!item) return nav->BotHint().Text(L"请选择 Agent。");
-                const std::wstring target{unbox_value<hstring>(item.Tag())};
-                const auto executable = page->_dockWorkbenchSnapshot.botExecutables.at(target);
-                if (page->_dockBot)
-                {
-                    nav->BotSettingsFlyout().Hide();
-                    page->_DockSwitchBotAgent(executable, target, notify);
-                    return;
-                }
-                const bool replace = nav->BotReplace().Visibility() == Visibility::Visible && nav->BotReplace().IsChecked().Value();
-                if (replace && (target != page->_dockFailedAgent || unbox_value<hstring>(nav->BotReplace().Tag()) != page->_dockFailedNative))
-                    return nav->BotHint().Text(L"所选 Agent 与待替换的会话不符。");
-                if (replace)
-                {
-                    const std::wstring source{unbox_value<hstring>(nav->BotRebuild().Tag())};
-                    nav->BotSettingsFlyout().Hide();
-                    page->_DockOpenBot(executable, notify, target, source, true, page->_dockFailedNative);
-                    return;
-                }
-                bool occupied{};
-                UpdateBotState(DefaultBotDirectory(), [&](BotState& state) {
-                    occupied = BotWindowOwned();
-                    if (occupied) return false;
-                    state.SwitchDirectly(target);
-                    return true;
-                });
-                if (occupied) return nav->BotHint().Text(L"请在运行助手的窗口切换 Agent。");
-                nav->BotSettingsFlyout().Hide();
-                notify(L"已保存助手 Agent。");
-            }
-            catch (...) { nav->BotHint().Text(L"保存失败，请检查 CLI 和助手目录权限。"); }
-        });
-        sidebar->BotCancel().Click([weak, notify](auto&&, auto&&) {
-            if (const auto page = weak.get())
-            {
-                get_self<implementation::DockSidebar>(page->DockNavigation())->BotSettingsFlyout().Hide();
                 if (page->_dockCandidate)
                 {
-                    page->_DockCancelBotTransfer();
-                    notify(L"已取消交接。");
+                    items.Append(Windows::UI::Xaml::Controls::MenuFlyoutSeparator{});
+                    Windows::UI::Xaml::Controls::MenuFlyoutItem cancelItem;
+                    cancelItem.Text(L"取消当前交接");
+                    cancelItem.Click([weak, notify](auto&&, auto&&) {
+                        if (const auto self = weak.get(); self && self->_dockCandidate)
+                        {
+                            self->_DockCancelBotTransfer();
+                            notify(L"已取消交接。");
+                        }
+                    });
+                    items.Append(cancelItem);
                 }
+            }
+            catch (...)
+            {
+                notify(L"助手配置不可用，请检查 bot.json。");
             }
         });
     }
 
-    // Args: generation 为设置打开序号。忽略已过期的目录结果，确认时仍核对本次显示的原生 ID。
-    safe_void_coroutine TerminalPage::_DockCheckBotReplacement(uint64_t generation)
+    // 运行中切换助手 Agent 前弹出二次确认框，用户确认后触发交接。
+    safe_void_coroutine TerminalPage::_DockConfirmSwitchBotAgent(std::wstring executable,
+                                                                 std::wstring targetAgent,
+                                                                 std::wstring targetName,
+                                                                 std::function<void(std::wstring)> notify)
     {
         const auto weak = get_weak();
-        const auto agent = _dockFailedAgent;
-        const auto native = _dockFailedNative;
-        winrt::apartment_context ui;
-        co_await winrt::resume_background();
-        if (!_DockBotSourceMissing(agent, native)) co_return;
-        co_await ui;
-        const auto page = weak.get();
-        if (!page || page->_dockBotSettingsGeneration != generation || page->_dockBot || page->_dockCandidate ||
-            page->_dockFailedAgent != agent || page->_dockFailedNative != native) co_return;
-        const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-        nav->BotReplace().Tag(box_value(hstring{native}));
-        nav->BotReplace().Visibility(Windows::UI::Xaml::Visibility::Visible);
+        Windows::UI::Xaml::Controls::ContentDialog dialog;
+        dialog.Title(box_value(L"切换助手 Agent"));
+        dialog.Content(box_value(hstring{ L"「我的助手」当前正在运行，是否切换到 " + targetName + L" 并接续上下文？" }));
+        dialog.PrimaryButtonText(L"切换");
+        dialog.CloseButtonText(L"取消");
+        dialog.DefaultButton(Windows::UI::Xaml::Controls::ContentDialogButton::Primary);
+        dialog.RequestedTheme(RequestedTheme());
+        dialog.XamlRoot(XamlRoot());
+        try
+        {
+            const auto result = co_await dialog.ShowAsync();
+            const auto self = weak.get();
+            if (!self || result != Windows::UI::Xaml::Controls::ContentDialogResult::Primary) co_return;
+            if (self->_dockBot)
+            {
+                self->_DockSwitchBotAgent(std::move(executable), std::move(targetAgent), std::move(notify));
+            }
+            else
+            {
+                bool occupied{};
+                agent_dock::UpdateBotState(agent_dock::DefaultBotDirectory(), [&](agent_dock::BotState& st) {
+                    occupied = agent_dock::BotWindowOwned();
+                    if (occupied) return false;
+                    st.SwitchDirectly(targetAgent);
+                    return true;
+                });
+                if (notify) notify(occupied ? L"请在运行助手的窗口切换 Agent。" : (L"已切换助手 Agent 为 " + targetName + L"。"));
+            }
+        }
+        catch (...)
+        {
+            if (notify) notify(L"切换助手 Agent 失败，请稍后重试。");
+        }
     }
 
     // 加载用户登记并连接弱引用事件；加载错误仅显示，不保存覆盖原文件。
@@ -5159,7 +5166,7 @@ namespace winrt::TerminalApp::implementation
         {
             if (_dockCandidate)
             {
-                nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                nav->BotAgentSwitchMenu().ShowAt(nav->BotButton());
                 return;
             }
             if (!_dockBot && RequestBotFocus())
@@ -5180,7 +5187,7 @@ namespace winrt::TerminalApp::implementation
                 _DockOpenBot(paths.at(state.agent), notify, {}, state.agent);
                 break;
             case BotAction::Configure:
-                nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                nav->BotAgentSwitchMenu().ShowAt(nav->BotButton());
                 break;
             }
         }
@@ -5466,9 +5473,21 @@ namespace winrt::TerminalApp::implementation
             sessions.Items().Append(item);
         };
 
+        const auto formatDisplayPath = [](std::wstring_view raw) -> std::wstring {
+            if (raw.starts_with(L"\\\\?\\UNC\\") || raw.starts_with(L"\\\\?\\unc\\"))
+            {
+                return L"\\\\" + std::wstring{ raw.substr(8) };
+            }
+            if (raw.starts_with(L"\\\\?\\"))
+            {
+                return std::wstring{ raw.substr(4) };
+            }
+            return std::wstring{ raw };
+        };
+
         for (const auto& project : *startup)
         {
-            appendProject(project.id, project.name, project.path, project.pinned);
+            appendProject(project.id, project.name, formatDisplayPath(project.path), project.pinned);
         }
 
         // 先收集当前运行中的会话，再合并持久化最近活跃会话并去重（上限 10 条）。

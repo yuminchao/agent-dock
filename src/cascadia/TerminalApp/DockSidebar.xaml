@@ -85,7 +85,7 @@
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Padding" Value="0,0,6,0" />
+            <Setter Property="Padding" Value="8,0,6,0" />
         </Style>
         <Style TargetType="Button">
             <Setter Property="CornerRadius" Value="20" />
@@ -110,61 +110,34 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <StackPanel>
-                <StackPanel Margin="0,0,0,6">
+                <StackPanel Spacing="2">
                     <StackPanel.Resources>
                         <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemListLowColor}" />
                         <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemListMediumColor}" />
                         <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
                         <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
                     </StackPanel.Resources>
-                    <Button x:Name="HomeButton" Style="{StaticResource DockSidebarNavItemStyle}" AutomationProperties.Name="首页" AutomationProperties.AutomationId="DockHomeButton">
-                        <Grid>
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="20" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Border x:Name="HomeSelectedIndicator" Grid.Column="0" Width="3" Height="16" CornerRadius="2" Margin="0,0,5,0"
-                                    Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
-                            <Viewbox Grid.Column="1" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
-                                <Canvas Width="24" Height="24">
-                                    <Path Fill="{ThemeResource DockSidebarForegroundBrush}"
-                                          Data="M12,3 L2,12 L5,12 L5,20 C5,20.55 5.45,21 6,21 L10,21 L10,15 L14,15 L14,21 L18,21 C18.55,21 19,20.55 19,20 L19,12 L22,12 L12,3 Z M17,19 L16,19 L16,13 L8,13 L8,19 L7,19 L7,10.19 L12,5.69 L17,10.19 L17,19 Z" />
-                                </Canvas>
-                            </Viewbox>
-                            <TextBlock Grid.Column="2" Text="首页" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
-                        </Grid>
-                    </Button>
-                </StackPanel>
-                <Grid>
-                    <TextBlock Text="Bots" VerticalAlignment="Center" />
-                    <Button x:Name="BotSettingsButton" HorizontalAlignment="Right" Width="28" Height="28" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="助手设置" ToolTipService.ToolTip="助手设置">
-                        <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE713;" FontSize="14" />
-                        <Button.Flyout>
-                            <Flyout x:Name="BotSettingsFlyout">
-                                <StackPanel Width="256" Spacing="10">
-                                    <ComboBox x:Name="BotChoice" Header="我的助手 · Agent" HorizontalAlignment="Stretch" />
-                                    <TextBlock x:Name="BotHint" TextWrapping="Wrap" />
-                                    <CheckBox x:Name="BotRebuild" Visibility="Collapsed" Content="直接接续到所选 Agent" />
-                                    <CheckBox x:Name="BotReplace" Visibility="Collapsed">
-                                        <TextBlock x:Name="BotReplaceText" TextWrapping="Wrap" />
-                                    </CheckBox>
-                                    <Button x:Name="BotApply" Content="保存" />
-                                    <Button x:Name="BotCancel" Content="取消交接" Visibility="Collapsed" />
-                                </StackPanel>
-                            </Flyout>
-                        </Button.Flyout>
-                    </Button>
-                </Grid>
-                <StackPanel>
-                    <StackPanel.Resources>
-                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemListLowColor}" />
-                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemListMediumColor}" />
-                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
-                        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
-                    </StackPanel.Resources>
-                    <Grid Margin="0,0,0,2">
-                        <Button x:Name="BotButton" Style="{StaticResource DockSidebarNavItemStyle}" Padding="0,0,30,0" AutomationProperties.Name="我的助手">
+                    <Grid>
+                        <Button x:Name="HomeButton" Style="{StaticResource DockSidebarNavItemStyle}" AutomationProperties.Name="首页" AutomationProperties.AutomationId="DockHomeButton">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="20" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Viewbox Grid.Column="0" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+                                    <Canvas Width="24" Height="24">
+                                        <Path Fill="{ThemeResource DockSidebarForegroundBrush}"
+                                              Data="M12,3 L2,12 L5,12 L5,20 C5,20.55 5.45,21 6,21 L10,21 L10,15 L14,15 L14,21 L18,21 C18.55,21 19,20.55 19,20 L19,12 L22,12 L12,3 Z M17,19 L16,19 L16,13 L8,13 L8,19 L7,19 L7,10.19 L12,5.69 L17,10.19 L17,19 Z" />
+                                    </Canvas>
+                                </Viewbox>
+                                <TextBlock Grid.Column="1" Text="首页" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                            </Grid>
+                        </Button>
+                        <Border x:Name="HomeSelectedIndicator" HorizontalAlignment="Left" VerticalAlignment="Center" Width="3" Height="16" CornerRadius="2"
+                                Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" IsHitTestVisible="False" />
+                    </Grid>
+                    <Grid>
+                        <Button x:Name="BotButton" Style="{StaticResource DockSidebarNavItemStyle}" Padding="8,0,30,0" AutomationProperties.Name="我的助手">
                             <Button.ContextFlyout>
                                 <MenuFlyout x:Name="BotContextMenu">
                                     <MenuFlyoutItem x:Name="BotViewQueueMenuItem" Text="查看当前消息队列" AutomationProperties.AutomationId="BotViewQueueMenuItem" />
@@ -191,10 +164,13 @@
                             </Grid>
                         </Button>
                         <Button x:Name="BotAgentSwitchButton" HorizontalAlignment="Right" VerticalAlignment="Center" Width="24" Height="24" MinWidth="24" MinHeight="24" Padding="0" Margin="0,0,2,0" CornerRadius="4" Background="Transparent" BorderThickness="0" Visibility="Collapsed" AutomationProperties.AutomationId="BotAgentSwitchButton" AutomationProperties.Name="切换助手 Agent" ToolTipService.ToolTip="切换助手 Agent">
+                            <Button.Flyout>
+                                <MenuFlyout x:Name="BotAgentSwitchMenu" Placement="BottomEdgeAlignedRight" />
+                            </Button.Flyout>
                             <ContentControl x:Name="BotAgentIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" />
                         </Button>
                     </Grid>
-                    <Button x:Name="AutomationButton" Style="{StaticResource DockSidebarNavItemStyle}" Margin="0,0,0,6" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
+                    <Button x:Name="AutomationButton" Style="{StaticResource DockSidebarNavItemStyle}" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="20" />
@@ -207,6 +183,7 @@
                         </Grid>
                     </Button>
                 </StackPanel>
+                <Border Height="1" Margin="2,6,2,8" Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />
                 <Grid x:Name="WorkspaceHeading" Background="Transparent">
                     <TextBlock Text="项目与会话" VerticalAlignment="Center" />
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
@@ -343,7 +320,7 @@
             <Setter Property="HorizontalAlignment" Value="Stretch" />
             <Setter Property="HorizontalContentAlignment" Value="Stretch" />
             <Setter Property="VerticalContentAlignment" Value="Center" />
-            <Setter Property="Padding" Value="0,0,6,0" />
+            <Setter Property="Padding" Value="8,0,6,0" />
         </Style>
         <Style TargetType="Button">
                     <Setter Property="CornerRadius" Value="4" />
