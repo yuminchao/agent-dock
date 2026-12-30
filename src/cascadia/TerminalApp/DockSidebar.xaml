@@ -110,6 +110,32 @@
                 <RowDefinition Height="Auto" />
             </Grid.RowDefinitions>
             <StackPanel>
+                <StackPanel Margin="0,0,0,6">
+                    <StackPanel.Resources>
+                        <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemListLowColor}" />
+                        <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemListMediumColor}" />
+                        <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="Transparent" />
+                        <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="Transparent" />
+                    </StackPanel.Resources>
+                    <Button x:Name="HomeButton" Style="{StaticResource DockSidebarNavItemStyle}" AutomationProperties.Name="首页" AutomationProperties.AutomationId="DockHomeButton">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="20" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Border x:Name="HomeSelectedIndicator" Grid.Column="0" Width="3" Height="16" CornerRadius="2" Margin="0,0,5,0"
+                                    Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" />
+                            <Viewbox Grid.Column="1" Width="16" Height="16" HorizontalAlignment="Left" VerticalAlignment="Center" IsHitTestVisible="False">
+                                <Canvas Width="24" Height="24">
+                                    <Path Fill="{ThemeResource DockSidebarForegroundBrush}"
+                                          Data="M12,3 L2,12 L5,12 L5,20 C5,20.55 5.45,21 6,21 L10,21 L10,15 L14,15 L14,21 L18,21 C18.55,21 19,20.55 19,20 L19,12 L22,12 L12,3 Z M17,19 L16,19 L16,13 L8,13 L8,19 L7,19 L7,10.19 L12,5.69 L17,10.19 L17,19 Z" />
+                                </Canvas>
+                            </Viewbox>
+                            <TextBlock Grid.Column="2" Text="首页" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </Button>
+                </StackPanel>
                 <Grid>
                     <TextBlock Text="Bots" VerticalAlignment="Center" />
                     <Button x:Name="BotSettingsButton" HorizontalAlignment="Right" Width="28" Height="28" Padding="0" Background="Transparent" BorderThickness="0" AutomationProperties.Name="助手设置" ToolTipService.ToolTip="助手设置">

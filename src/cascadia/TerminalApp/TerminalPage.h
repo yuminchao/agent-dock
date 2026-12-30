@@ -501,8 +501,21 @@ namespace winrt::TerminalApp::implementation
         void _InitializeBotSidebar();
         // 刷新项目列表及当前选择。
         void _RefreshDock();
-        // 填充首页的项目与会话。Raises: XAML 控件访问失败。
-        void _RefreshDockHome();
+        // 一次性绑定首页快捷动作与列表点击事件，避免重复刷新叠加处理器。
+        // Raises: XAML 控件访问失败。
+        void _WireDockHomeEvents();
+        // 展示常驻首页并刷新实时项目与会话数据，不关闭后台已打开的标签页。
+        // Raises: XAML 控件访问失败。
+        void _ShowDockHome();
+        // 隐藏首页并清除侧栏「首页」高亮；需要时恢复当前选中标签页的焦点。
+        // Args: focusActiveTab 为 true 时将当前选中标签页切回前景并聚焦。Raises: XAML 控件访问失败。
+        void _HideDockHome(bool focusActiveTab = false);
+        // 填充或刷新首页的概览、快捷按钮状态、项目与最近会话列表。
+        // Args: force 为 true 时忽略首次加载缓存强制重绘。Raises: XAML 控件访问失败。
+        void _RefreshDockHome(bool force = false);
+        // 打开、聚焦或配置「我的助手」，供侧栏与首页快捷动作共用。
+        // Raises: 内部捕获错误并通过侧栏状态栏提示。
+        void _DockTriggerBot();
         // 更新当前项目。
         // 按稳定项目 ID 加载对应行及会话。Args: workspace 为快照，visible 为展开状态。Returns: 项目节点。Raises: XAML 错误。
         Microsoft::UI::Xaml::Controls::TreeViewNode _DockProjectNode(const agent_dock::WorkspaceView& workspace, bool visible);
@@ -591,6 +604,8 @@ namespace winrt::TerminalApp::implementation
         std::vector<Microsoft::Terminal::Settings::Model::ActionAndArgs> _startupActions;
         bool _dockHomeStartup{};
         bool _dockHomeLoaded{};
+        bool _dockHomeEventsWired{};
+        bool _dockKeepingHomeVisible{};
         winrt::Microsoft::Terminal::TerminalConnection::ITerminalConnection _startupConnection{ nullptr };
 
         std::shared_ptr<Toast> _windowIdToast{ nullptr };

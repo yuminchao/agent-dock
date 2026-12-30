@@ -597,6 +597,7 @@ namespace winrt::TerminalApp::implementation
                         if (foreground)
                         {
                             _DockDismissSessionOpening();
+                            _HideDockHome(true);
                             for (const auto& [node, recent] : _dockRecentSessionNodes)
                                 if (recent.appSessionId == key.appSessionId) { _dockSidebarPresenter.Select(node); break; }
                         }
@@ -694,25 +695,8 @@ namespace winrt::TerminalApp::implementation
                 nav->BotSettingsFlyout().ShowAt(nav->BotAgentSwitchButton());
             }
         });
-        sidebar->BotButton().Click([weak, notify](auto&&, auto&&) {
-            const auto page = weak.get();
-            if (!page) return;
-            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
-            try
-            {
-                notify({});
-                if (page->_dockCandidate) return nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
-                if (!page->_dockBot && RequestBotFocus()) return;
-                const auto state = LoadBotState();
-                const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
-                switch (DecideBot(!!page->_dockBot, paths.contains(state.agent)))
-                {
-                case BotAction::Focus: page->_DockOpenBot({}, notify); break;
-                case BotAction::Open: page->_DockOpenBot(paths.at(state.agent), notify, {}, state.agent); break;
-                case BotAction::Configure: nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton()); break;
-                }
-            }
-            catch (...) { notify(L"助手打开失败，请检查 CLI 和助手配置。"); }
+        sidebar->BotButton().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockTriggerBot();
         });
         sidebar->AutomationButton().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockShowAutomationDialog(false);
@@ -1263,7 +1247,14 @@ namespace winrt::TerminalApp::implementation
         });
         try
         {
+            _WireDockHomeEvents();
             _RefreshDock();
+            sidebar->HomeButton().Click([weak = get_weak()](auto&&, auto&&) {
+                if (const auto self = weak.get())
+                {
+                    self->_ShowDockHome();
+                }
+            });
             sidebar->AddWorkspaceButton().Click([weak = get_weak()](auto&&, auto&&) {
                 if (const auto self = weak.get())
                 {
@@ -5152,83 +5143,105 @@ namespace winrt::TerminalApp::implementation
 
 
 
-    // 填充两个启动列表，并把条目点击交给现有项目及会话导航。
-    // Raises: XAML 控件访问失败。
-    void TerminalPage::_RefreshDockHome()
+    // 打开、聚焦或配置「我的助手」，供侧栏与首页快捷动作共用。
+    void TerminalPage::_DockTriggerBot()
+    {
+        using namespace agent_dock::bot;
+        const auto nav = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto notify = [weak = get_weak()](std::wstring message) {
+            if (const auto page = weak.get())
+            {
+                const auto sb = get_self<implementation::DockSidebar>(page->DockNavigation());
+                if (!message.empty()) sb->StatusText().Text(message);
+            }
+        };
+        try
+        {
+            if (_dockCandidate)
+            {
+                nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                return;
+            }
+            if (!_dockBot && RequestBotFocus())
+            {
+                _HideDockHome(false);
+                return;
+            }
+            const auto state = LoadBotState();
+            const auto& paths = _dockWorkbenchSnapshot.botExecutables;
+            switch (DecideBot(!!_dockBot, paths.contains(state.agent)))
+            {
+            case BotAction::Focus:
+                _HideDockHome(false);
+                _DockOpenBot({}, notify);
+                break;
+            case BotAction::Open:
+                _HideDockHome(false);
+                _DockOpenBot(paths.at(state.agent), notify, {}, state.agent);
+                break;
+            case BotAction::Configure:
+                nav->BotSettingsFlyout().ShowAt(nav->BotSettingsButton());
+                break;
+            }
+        }
+        catch (...)
+        {
+            notify(L"助手打开失败，请检查 CLI 和助手配置。");
+        }
+    }
+
+    // 一次性绑定首页快捷动作与列表点击事件，避免重复刷新叠加处理器。
+    void TerminalPage::_WireDockHomeEvents()
     {
         using namespace Windows::UI::Xaml;
         using namespace Windows::UI::Xaml::Controls;
-
-        if (_dockHomeLoaded || DockHome().Visibility() != Visibility::Visible || !_dockWorkbench)
+        if (_dockHomeEventsWired)
         {
             return;
         }
-
-        if (_dockWorkbenchSnapshot.modelPhase != agent_dock::WorkbenchModelPhase::Ready)
-        {
-            if (_dockWorkbenchSnapshot.modelError)
-            {
-                DockHomeProjectsStatus().Text(_dockWorkbenchSnapshot.modelError->message);
-                DockHomeSessionsStatus().Text(L"无法读取会话");
-            }
-            return;
-        }
-
-        const auto startup = _dockWorkbench->StartupWorkspaces();
-        if (!startup)
-        {
-            return;
-        }
-
-        const auto projects = DockHomeProjects();
-        const auto sessions = DockHomeSessions();
-        const auto append = [](const ListView& list, const std::wstring& id, const std::wstring& label, const std::wstring& detail, bool pinned) {
-            ListViewItem item;
-            StackPanel lines;
-            TextBlock title;
-            title.Text(hstring{ label });
-            title.TextTrimming(TextTrimming::CharacterEllipsis);
-            lines.Children().Append(title);
-            TextBlock subtitle;
-            subtitle.Text(hstring{ detail });
-            subtitle.TextTrimming(TextTrimming::CharacterEllipsis);
-            subtitle.FontSize(12);
-            subtitle.Opacity(0.72);
-            lines.Children().Append(subtitle);
-            item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
-            Grid row;
-            row.ColumnDefinitions().Append(ColumnDefinition{});
-            row.Children().Append(lines);
-            if (pinned)
-            {
-                ColumnDefinition pinColumn;
-                pinColumn.Width(GridLengthHelper::FromPixels(24));
-                row.ColumnDefinitions().Append(pinColumn);
-                const auto pin = agent_dock::CreateDockStandardSvgIcon(agent_dock::DockPinPath, L"DockWorkspacePin");
-                pin.HorizontalAlignment(HorizontalAlignment::Right);
-                Grid::SetColumn(pin, 1);
-                row.Children().Append(pin);
-            }
-            item.Content(row);
-            const auto identity = box_value(hstring{ id });
-            item.Tag(identity);
-            row.Tag(identity);
-            ToolTipService::SetToolTip(item, box_value(hstring{ label + L"\n" + detail }));
-            Automation::AutomationProperties::SetName(item, hstring{ label + L"，" + detail + (pinned ? L"，已固定" : L"") });
-            list.Items().Append(item);
-        };
+        _dockHomeEventsWired = true;
+        const auto weak = get_weak();
         const auto clickedId = [](const ItemClickEventArgs& args) {
             const auto element = args.ClickedItem().try_as<FrameworkElement>();
             return element ? unbox_value_or<hstring>(element.Tag(), hstring{}) : hstring{};
         };
-        projects.ItemClick([weak = get_weak(), clickedId](auto&&, const ItemClickEventArgs& args) {
+
+        DockHomeAddWorkspaceButton().Click([weak](auto&&, auto&&) {
             if (const auto self = weak.get())
             {
-                if (const auto id = clickedId(args); !id.empty())
-                    self->_dockWorkbench->SelectWorkspaceView(self->WindowProperties().WindowId(), std::wstring{ id });
+                self->_DockAddWorkspace();
             }
         });
-        sessions.ItemClick([weak = get_weak(), clickedId](auto&&, const ItemClickEventArgs& args) {
+        DockHomeBotButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->_DockTriggerBot();
+            }
+        });
+        DockHomeSshButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->_DockChooseSsh();
+            }
+        });
+        DockHomeAutomationButton().Click([weak](auto&&, auto&&) {
+            if (const auto self = weak.get())
+            {
+                self->_DockShowAutomationDialog(false);
+            }
+        });
+
+        DockHomeProjects().ItemClick([weak, clickedId](auto&&, const ItemClickEventArgs& args) {
+            if (const auto self = weak.get())
+            {
+                if (const auto id = clickedId(args); !id.empty() && self->_dockWorkbench)
+                {
+                    self->_dockProjectExpansion[std::wstring{ id }] = true;
+                    self->_dockWorkbench->SelectWorkspaceView(self->WindowProperties().WindowId(), std::wstring{ id });
+                }
+            }
+        });
+        DockHomeSessions().ItemClick([weak, clickedId](auto&&, const ItemClickEventArgs& args) {
             if (const auto self = weak.get())
             {
                 const auto id = clickedId(args);
@@ -5243,23 +5256,286 @@ namespace winrt::TerminalApp::implementation
                             }
             }
         });
+    }
+
+    // 展示常驻首页并刷新实时项目与会话数据，不关闭后台已打开的标签页。
+    void TerminalPage::_ShowDockHome()
+    {
+        using namespace Windows::UI::Xaml;
+        _WireDockHomeEvents();
+        _DockDismissSessionOpening();
+        DockHome().Visibility(Visibility::Visible);
+        if (const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation()))
+        {
+            sidebar->SetHomeSelected(true);
+        }
+        _RefreshDockHome(true);
+    }
+
+    // 隐藏首页并清除侧栏「首页」高亮；需要时恢复当前选中标签页的焦点。
+    void TerminalPage::_HideDockHome(bool focusActiveTab)
+    {
+        using namespace Windows::UI::Xaml;
+        const bool wasVisible = DockHome().Visibility() == Visibility::Visible;
+        DockHome().Visibility(Visibility::Collapsed);
+        if (const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation()))
+        {
+            sidebar->SetHomeSelected(false);
+        }
+        if (focusActiveTab && wasVisible)
+        {
+            if (const auto tab = _GetFocusedTab())
+            {
+                if (_tabContent.Children().Size() == 0 && tab.Content())
+                {
+                    _tabContent.Children().Append(tab.Content());
+                }
+                if (!_dockSettingsOpen && !_dockPendingSession)
+                {
+                    tab.Focus(FocusState::Programmatic);
+                }
+            }
+        }
+    }
+
+    // 填充或刷新首页的概览、快捷按钮状态、项目与最近会话列表。
+    // Raises: XAML 控件访问失败。
+    void TerminalPage::_RefreshDockHome(bool force)
+    {
+        using namespace Windows::UI::Xaml;
+        using namespace Windows::UI::Xaml::Controls;
+
+        if ((!force && _dockHomeLoaded) || DockHome().Visibility() != Visibility::Visible || !_dockWorkbench)
+        {
+            return;
+        }
+        _WireDockHomeEvents();
+
+        const bool ready = _dockWorkbenchSnapshot.modelPhase == agent_dock::WorkbenchModelPhase::Ready;
+        DockHomeAddWorkspaceButton().IsEnabled(ready);
+        if (!ready)
+        {
+            if (_dockWorkbenchSnapshot.modelError)
+            {
+                DockHomeSummary().Text(L"工作台加载失败");
+                DockHomeProjectsStatus().Text(_dockWorkbenchSnapshot.modelError->message);
+                DockHomeSessionsStatus().Text(L"无法读取会话");
+            }
+            return;
+        }
+
+        const auto startup = _dockWorkbench->StartupWorkspaces();
+        if (!startup)
+        {
+            return;
+        }
+
+        const auto projects = DockHomeProjects();
+        const auto sessions = DockHomeSessions();
+        projects.Items().Clear();
+        sessions.Items().Clear();
+
+        const auto lookupBrush = [home = DockHome()](const wchar_t* key, Windows::UI::Color fallback) -> Media::Brush {
+            try
+            {
+                if (home.Resources().HasKey(box_value(key)))
+                {
+                    return home.Resources().Lookup(box_value(key)).as<Media::Brush>();
+                }
+            }
+            catch (...) {}
+            return Media::SolidColorBrush{ fallback };
+        };
+        const auto runningBg = lookupBrush(L"DockHomeRunningBgBrush", Windows::UI::Color{ 0x29, 0x38, 0xBD, 0xF8 });
+        const auto runningFg = lookupBrush(L"DockHomeRunningFgBrush", Windows::UI::Color{ 0xFF, 0x38, 0xBD, 0xF8 });
+
+        const auto appendProject = [&](const std::wstring& id, const std::wstring& label, const std::wstring& detail, bool pinned) {
+            ListViewItem item;
+            item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            item.Padding({ 8, 6, 8, 6 });
+
+            Grid row;
+            row.ColumnSpacing(10);
+            ColumnDefinition iconCol;
+            iconCol.Width(GridLengthHelper::FromPixels(20));
+            row.ColumnDefinitions().Append(iconCol);
+            row.ColumnDefinitions().Append(ColumnDefinition{});
+
+            const auto folder = agent_dock::CreateDockFolderIcon();
+            folder.VerticalAlignment(VerticalAlignment::Center);
+            row.Children().Append(folder);
+
+            StackPanel lines;
+            lines.VerticalAlignment(VerticalAlignment::Center);
+            TextBlock title;
+            title.Text(hstring{ label });
+            title.FontWeight(Windows::UI::Text::FontWeights::Medium());
+            title.TextTrimming(TextTrimming::CharacterEllipsis);
+            lines.Children().Append(title);
+            TextBlock subtitle;
+            subtitle.Text(hstring{ detail });
+            subtitle.TextTrimming(TextTrimming::CharacterEllipsis);
+            subtitle.FontSize(12);
+            subtitle.Opacity(0.68);
+            lines.Children().Append(subtitle);
+            Grid::SetColumn(lines, 1);
+            row.Children().Append(lines);
+
+            if (pinned)
+            {
+                ColumnDefinition pinColumn;
+                pinColumn.Width(GridLengthHelper::FromPixels(20));
+                row.ColumnDefinitions().Append(pinColumn);
+                const auto pin = agent_dock::CreateDockStandardSvgIcon(agent_dock::DockPinPath, L"DockWorkspacePin");
+                pin.HorizontalAlignment(HorizontalAlignment::Right);
+                pin.VerticalAlignment(VerticalAlignment::Center);
+                Grid::SetColumn(pin, 2);
+                row.Children().Append(pin);
+            }
+
+            item.Content(row);
+            const auto identity = box_value(hstring{ id });
+            item.Tag(identity);
+            row.Tag(identity);
+            ToolTipService::SetToolTip(item, box_value(hstring{ label + L"\n" + detail }));
+            Automation::AutomationProperties::SetName(item, hstring{ label + L"，" + detail + (pinned ? L"，已固定" : L"") });
+            projects.Items().Append(item);
+        };
+
+        const auto appendSession = [&](const std::wstring& id,
+                                       const std::wstring& label,
+                                       const std::wstring& detail,
+                                       agent_dock::AgentKind agentKind,
+                                       bool running) {
+            ListViewItem item;
+            item.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+            item.Padding({ 8, 6, 8, 6 });
+
+            Grid row;
+            row.ColumnSpacing(10);
+            ColumnDefinition iconCol;
+            iconCol.Width(GridLengthHelper::FromPixels(24));
+            row.ColumnDefinitions().Append(iconCol);
+            row.ColumnDefinitions().Append(ColumnDefinition{});
+
+            const auto icon = agent_dock::CreateDockRecentSessionAgentIcon(agentKind);
+            icon.VerticalAlignment(VerticalAlignment::Center);
+            row.Children().Append(icon);
+
+            StackPanel lines;
+            lines.VerticalAlignment(VerticalAlignment::Center);
+            TextBlock title;
+            title.Text(hstring{ label });
+            title.FontWeight(Windows::UI::Text::FontWeights::Medium());
+            title.TextTrimming(TextTrimming::CharacterEllipsis);
+            lines.Children().Append(title);
+            TextBlock subtitle;
+            subtitle.Text(hstring{ detail });
+            subtitle.TextTrimming(TextTrimming::CharacterEllipsis);
+            subtitle.FontSize(12);
+            subtitle.Opacity(0.68);
+            lines.Children().Append(subtitle);
+            Grid::SetColumn(lines, 1);
+            row.Children().Append(lines);
+
+            if (running)
+            {
+                ColumnDefinition badgeCol;
+                badgeCol.Width(GridLengthHelper::Auto());
+                row.ColumnDefinitions().Append(badgeCol);
+                Border badge;
+                badge.CornerRadius({ 4, 4, 4, 4 });
+                badge.Padding({ 6, 2, 6, 2 });
+                badge.VerticalAlignment(VerticalAlignment::Center);
+                badge.Background(runningBg);
+                TextBlock badgeText;
+                badgeText.Text(L"运行中");
+                badgeText.FontSize(11);
+                badgeText.Foreground(runningFg);
+                badge.Child(badgeText);
+                Grid::SetColumn(badge, 2);
+                row.Children().Append(badge);
+            }
+
+            item.Content(row);
+            const auto identity = box_value(hstring{ id });
+            item.Tag(identity);
+            row.Tag(identity);
+            ToolTipService::SetToolTip(item, box_value(hstring{ label + L"\n" + detail }));
+            Automation::AutomationProperties::SetName(item, hstring{ label + L"，" + detail + (running ? L"，运行中" : L"") });
+            sessions.Items().Append(item);
+        };
 
         for (const auto& project : *startup)
         {
-            append(projects, project.id, project.name, project.path, project.pinned);
+            appendProject(project.id, project.name, project.path, project.pinned);
+        }
+
+        // 先收集当前运行中的会话，再合并持久化最近活跃会话并去重（上限 10 条）。
+        constexpr size_t kMaxHomeSessions = 10;
+        std::unordered_set<std::wstring> seenSessionIds;
+        size_t runningCount = 0;
+        for (const auto& workspace : _dockWorkbenchSnapshot.workspaces)
+        {
+            for (const auto& agent : workspace.agents)
+            {
+                for (const auto& session : agent.sessions)
+                {
+                    if (session.status.phase == agent_dock::InstancePhase::Running ||
+                        session.status.phase == agent_dock::InstancePhase::Opening)
+                    {
+                        ++runningCount;
+                        if (sessions.Items().Size() < kMaxHomeSessions &&
+                            seenSessionIds.insert(session.key.appSessionId).second)
+                        {
+                            appendSession(session.key.appSessionId,
+                                          session.name,
+                                          workspace.name + L" · " + agent.name,
+                                          agent.kind,
+                                          true);
+                        }
+                    }
+                }
+            }
         }
 
         const auto savedActive = agent_dock::LoadActiveSessions(agent_dock::ActiveSessionsPath());
         const auto validActive = agent_dock::FilterValidActiveSessions(savedActive, _dockWorkbenchSnapshot);
         for (const auto& session : validActive)
         {
-            append(sessions, session.appSessionId, session.name, session.workspaceName + L" · " + session.agentName, false);
+            if (sessions.Items().Size() >= kMaxHomeSessions) break;
+            if (!seenSessionIds.insert(session.appSessionId).second) continue;
+            auto kind = agent_dock::AgentKind::Terminal;
+            for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
+                if (ws.id == session.workspaceId)
+                    for (const auto& ag : ws.agents)
+                        if (ag.id == session.agentId) kind = ag.kind;
+            appendSession(session.appSessionId,
+                          session.name,
+                          session.workspaceName + L" · " + session.agentName,
+                          kind,
+                          false);
         }
 
-        DockHomeProjectsStatus().Text(L"暂无项目");
-        DockHomeSessionsStatus().Text(L"暂无最近活跃会话");
-        DockHomeProjectsStatus().Visibility(projects.Items().Size() ? Visibility::Collapsed : Visibility::Visible);
-        DockHomeSessionsStatus().Visibility(sessions.Items().Size() ? Visibility::Collapsed : Visibility::Visible);
+        const auto projectCount = projects.Items().Size();
+        const auto sessionCount = sessions.Items().Size();
+        DockHomeProjectsCount().Text(hstring{ std::to_wstring(projectCount) + L" 个" });
+        DockHomeSessionsCount().Text(hstring{ std::to_wstring(sessionCount) + L" 条" });
+        std::wstring summary = std::to_wstring(projectCount) + L" 个项目";
+        if (runningCount > 0)
+        {
+            summary += L" · " + std::to_wstring(runningCount) + L" 个运行中会话";
+        }
+        else if (sessionCount > 0)
+        {
+            summary += L" · " + std::to_wstring(sessionCount) + L" 个最近会话";
+        }
+        DockHomeSummary().Text(hstring{ summary });
+
+        DockHomeProjectsStatus().Text(L"暂无项目，点击上方「添加项目」开始");
+        DockHomeSessionsStatus().Text(L"暂无最近会话");
+        DockHomeProjectsStatus().Visibility(projectCount ? Visibility::Collapsed : Visibility::Visible);
+        DockHomeSessionsStatus().Visibility(sessionCount ? Visibility::Collapsed : Visibility::Visible);
         _dockHomeLoaded = true;
 
         // 进程首个窗口启动且用户配置为“恢复活跃会话”时，自动恢复上次保存的有效活跃会话；无有效快照时回退展示首页。
@@ -5614,7 +5890,7 @@ namespace winrt::TerminalApp::implementation
                     for (const auto& session : agent.sessions)
                         if (session.openingOperationId == _dockPendingSession->context.operationId)
                             _dockPendingSession->context.target = session.key;
-        _RefreshDockHome();
+        _RefreshDockHome(DockHome().Visibility() == Visibility::Visible);
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         const bool ready = _dockWorkbenchSnapshot.modelPhase == agent_dock::WorkbenchModelPhase::Ready;
         sidebar->AddWorkspaceButton().IsEnabled(ready);

@@ -63,66 +63,247 @@
               Background="{ThemeResource ApplicationPageBackgroundThemeBrush}"
               Visibility="Collapsed">
             <Grid.Resources>
-                <Style TargetType="TextBlock">
-                    <Setter Property="FontFamily" Value="ms-appx:///NotoSansSC.ttf#Noto Sans SC" />
-                </Style>
+                <ResourceDictionary>
+                    <ResourceDictionary.ThemeDictionaries>
+                        <ResourceDictionary x:Key="Light">
+                            <SolidColorBrush x:Key="DockHomeCardBgBrush" Color="#FFFFFFFF" />
+                            <SolidColorBrush x:Key="DockHomeCardBorderBrush" Color="#18000000" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBgBrush" Color="#FFF1F5F9" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBorderBrush" Color="#220F172A" />
+                            <SolidColorBrush x:Key="DockHomeActionBgBrush" Color="#FFFFFFFF" />
+                            <SolidColorBrush x:Key="DockHomeActionHoverBgBrush" Color="#FFF1F5F9" />
+                            <SolidColorBrush x:Key="DockHomeMutedBrush" Color="#991A1A1A" />
+                            <SolidColorBrush x:Key="DockHomeRunningBgBrush" Color="#1F0EA5E9" />
+                            <SolidColorBrush x:Key="DockHomeRunningFgBrush" Color="#FF0284C7" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="Dark">
+                            <SolidColorBrush x:Key="DockHomeCardBgBrush" Color="#FF242424" />
+                            <SolidColorBrush x:Key="DockHomeCardBorderBrush" Color="#1CFFFFFF" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBgBrush" Color="#FF171E2E" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBorderBrush" Color="#3338BDF8" />
+                            <SolidColorBrush x:Key="DockHomeActionBgBrush" Color="#FF262626" />
+                            <SolidColorBrush x:Key="DockHomeActionHoverBgBrush" Color="#FF303030" />
+                            <SolidColorBrush x:Key="DockHomeMutedBrush" Color="#A6F2F2F2" />
+                            <SolidColorBrush x:Key="DockHomeRunningBgBrush" Color="#2938BDF8" />
+                            <SolidColorBrush x:Key="DockHomeRunningFgBrush" Color="#FF7DD3FC" />
+                        </ResourceDictionary>
+                        <ResourceDictionary x:Key="HighContrast">
+                            <SolidColorBrush x:Key="DockHomeCardBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                            <SolidColorBrush x:Key="DockHomeCardBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                            <SolidColorBrush x:Key="DockHomeHeroBadgeBorderBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                            <SolidColorBrush x:Key="DockHomeActionBgBrush" Color="{ThemeResource SystemColorWindowColor}" />
+                            <SolidColorBrush x:Key="DockHomeActionHoverBgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                            <SolidColorBrush x:Key="DockHomeMutedBrush" Color="{ThemeResource SystemColorWindowTextColor}" />
+                            <SolidColorBrush x:Key="DockHomeRunningBgBrush" Color="{ThemeResource SystemColorHighlightColor}" />
+                            <SolidColorBrush x:Key="DockHomeRunningFgBrush" Color="{ThemeResource SystemColorHighlightTextColor}" />
+                        </ResourceDictionary>
+                    </ResourceDictionary.ThemeDictionaries>
+                    <Style TargetType="TextBlock">
+                        <Setter Property="FontFamily" Value="ms-appx:///NotoSansSC.ttf#Noto Sans SC" />
+                    </Style>
+                    <Style x:Key="DockHomeQuickActionButtonStyle" TargetType="Button">
+                        <Setter Property="Background" Value="{ThemeResource DockHomeActionBgBrush}" />
+                        <Setter Property="BorderBrush" Value="{ThemeResource DockHomeCardBorderBrush}" />
+                        <Setter Property="BorderThickness" Value="1" />
+                        <Setter Property="CornerRadius" Value="8" />
+                        <Setter Property="Padding" Value="14,9" />
+                        <Setter Property="MinHeight" Value="38" />
+                    </Style>
+                </ResourceDictionary>
             </Grid.Resources>
-            <Grid
-                  MaxWidth="800"
-                  Margin="24"
-                  ColumnSpacing="24"
-                  RowSpacing="28"
-                  VerticalAlignment="Center">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="*" />
-                </Grid.ColumnDefinitions>
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto" />
-                    <RowDefinition Height="*" />
-                </Grid.RowDefinitions>
-                <StackPanel x:Name="DockHomeBrand" Grid.ColumnSpan="2"
-                            HorizontalAlignment="Center" Spacing="12"
-                            AutomationProperties.Name="Agent Dock">
-                    <Border Width="64" Height="64" CornerRadius="14"
-                            Background="{ThemeResource SystemControlHighlightAccentBrush}">
-                        <Viewbox Width="42" Height="42">
-                            <Canvas Width="42" Height="42">
-                                <Path Stroke="{ThemeResource SystemControlHighlightAltBaseHighBrush}"
-                                      StrokeThickness="2.5" StrokeLineJoin="Round"
-                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                                      Data="M7,8 H35 V29 H7 Z M13,15 L18,19 L13,23 M22,23 H28 M14,35 H28" />
-                            </Canvas>
-                        </Viewbox>
-                    </Border>
-                    <TextBlock Text="Agent Dock" HorizontalAlignment="Center"
-                               FontSize="28" FontWeight="SemiBold" />
-                </StackPanel>
-                <Grid Grid.Row="1" RowSpacing="8">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <Grid MaxWidth="880"
+                      Margin="32,28"
+                      RowSpacing="22"
+                      VerticalAlignment="Center">
                     <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="*" />
                     </Grid.RowDefinitions>
-                    <TextBlock Text="最近项目" FontSize="16" FontWeight="SemiBold" />
-                    <TextBlock x:Name="DockHomeProjectsStatus" Grid.Row="1"
-                               Text="正在加载…" TextWrapping="Wrap" />
-                    <ListView x:Name="DockHomeProjects" Grid.Row="1"
-                              MaxHeight="360" IsItemClickEnabled="True"
-                              SelectionMode="None" AutomationProperties.Name="最近项目" />
+
+                    <!-- Hero: 仿 Codync 16x16 像素机器人 + 标题 + 轻量概览 -->
+                    <StackPanel x:Name="DockHomeBrand"
+                                Grid.Row="0"
+                                HorizontalAlignment="Center"
+                                Spacing="10"
+                                AutomationProperties.Name="Agent Dock">
+                        <Border Width="84" Height="84" CornerRadius="20"
+                                HorizontalAlignment="Center"
+                                Background="{ThemeResource DockHomeHeroBadgeBgBrush}"
+                                BorderBrush="{ThemeResource DockHomeHeroBadgeBorderBrush}"
+                                BorderThickness="1">
+                            <Viewbox Width="64" Height="64" Stretch="Uniform" IsHitTestVisible="False">
+                                <Canvas Width="16" Height="16">
+                                    <!-- 天线 -->
+                                    <Rectangle Canvas.Left="7" Canvas.Top="0" Width="2" Height="1" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="7" Canvas.Top="1" Width="2" Height="1" Fill="#FF64748B" />
+                                    <!-- 头部轮廓 -->
+                                    <Rectangle Canvas.Left="3" Canvas.Top="2" Width="10" Height="9" Fill="#FF1E293B" />
+                                    <Rectangle Canvas.Left="2" Canvas.Top="3" Width="12" Height="7" Fill="#FF1E293B" />
+                                    <!-- 两侧耳罩 -->
+                                    <Rectangle Canvas.Left="1" Canvas.Top="5" Width="1" Height="3" Fill="#FF64748B" />
+                                    <Rectangle Canvas.Left="14" Canvas.Top="5" Width="1" Height="3" Fill="#FF64748B" />
+                                    <!-- 头部机身与顶部高光 -->
+                                    <Rectangle Canvas.Left="3" Canvas.Top="3" Width="10" Height="7" Fill="#FFCBD5E1" />
+                                    <Rectangle Canvas.Left="3" Canvas.Top="3" Width="10" Height="1" Fill="#FFF1F5F9" />
+                                    <!-- 深色面罩屏幕 -->
+                                    <Rectangle Canvas.Left="4" Canvas.Top="4" Width="8" Height="5" Fill="#FF0F172A" />
+                                    <!-- 亮青像素双眸与高光点 -->
+                                    <Rectangle Canvas.Left="5" Canvas.Top="5" Width="2" Height="2" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="5" Canvas.Top="5" Width="1" Height="1" Fill="#FFE0F2FE" />
+                                    <Rectangle Canvas.Left="9" Canvas.Top="5" Width="2" Height="2" Fill="#FF38BDF8" />
+                                    <Rectangle Canvas.Left="9" Canvas.Top="5" Width="1" Height="1" Fill="#FFE0F2FE" />
+                                    <!-- 面罩微笑/终端指示条 -->
+                                    <Rectangle Canvas.Left="7" Canvas.Top="8" Width="2" Height="1" Fill="#FF38BDF8" />
+                                    <!-- 颈部 -->
+                                    <Rectangle Canvas.Left="5" Canvas.Top="11" Width="6" Height="1" Fill="#FF1E293B" />
+                                    <Rectangle Canvas.Left="6" Canvas.Top="11" Width="4" Height="1" Fill="#FF64748B" />
+                                    <!-- 机身底座与核心状态条 -->
+                                    <Rectangle Canvas.Left="3" Canvas.Top="12" Width="10" Height="4" Fill="#FF1E293B" />
+                                    <Rectangle Canvas.Left="2" Canvas.Top="13" Width="12" Height="2" Fill="#FF1E293B" />
+                                    <Rectangle Canvas.Left="5" Canvas.Top="12" Width="6" Height="1" Fill="#FF94A3B8" />
+                                    <Rectangle Canvas.Left="3" Canvas.Top="13" Width="10" Height="2" Fill="#FF94A3B8" />
+                                    <Rectangle Canvas.Left="6" Canvas.Top="13" Width="4" Height="1" Fill="#FF38BDF8" />
+                                </Canvas>
+                            </Viewbox>
+                        </Border>
+                        <TextBlock Text="Agent Dock"
+                                   HorizontalAlignment="Center"
+                                   FontSize="26"
+                                   FontWeight="SemiBold" />
+                        <TextBlock x:Name="DockHomeSummary"
+                                   Text="正在加载工作台…"
+                                   HorizontalAlignment="Center"
+                                   FontSize="13"
+                                   Foreground="{ThemeResource DockHomeMutedBrush}" />
+                    </StackPanel>
+
+                    <!-- 快捷动作条 -->
+                    <StackPanel Grid.Row="1"
+                                Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                Spacing="10">
+                        <Button x:Name="DockHomeAddWorkspaceButton"
+                                Style="{StaticResource DockHomeQuickActionButtonStyle}"
+                                AutomationProperties.AutomationId="DockHomeAddWorkspaceButton"
+                                AutomationProperties.Name="添加项目">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE710;" FontSize="13" />
+                                <TextBlock Text="添加项目" FontSize="13" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="DockHomeBotButton"
+                                Style="{StaticResource DockHomeQuickActionButtonStyle}"
+                                AutomationProperties.AutomationId="DockHomeBotButton"
+                                AutomationProperties.Name="我的助手">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE8F2;" FontSize="13" />
+                                <TextBlock Text="我的助手" FontSize="13" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="DockHomeSshButton"
+                                Style="{StaticResource DockHomeQuickActionButtonStyle}"
+                                AutomationProperties.AutomationId="DockHomeSshButton"
+                                AutomationProperties.Name="连接 SSH">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE756;" FontSize="13" />
+                                <TextBlock Text="连接 SSH" FontSize="13" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="DockHomeAutomationButton"
+                                Style="{StaticResource DockHomeQuickActionButtonStyle}"
+                                AutomationProperties.AutomationId="DockHomeAutomationButton"
+                                AutomationProperties.Name="自动化">
+                            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                                <FontIcon FontFamily="{ThemeResource SymbolThemeFontFamily}" Glyph="&#xE823;" FontSize="13" />
+                                <TextBlock Text="自动化" FontSize="13" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                    </StackPanel>
+
+                    <!-- 双栏卡片区：左「最近会话」，右「项目」 -->
+                    <Grid Grid.Row="2" ColumnSpacing="20">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
+                        </Grid.ColumnDefinitions>
+
+                        <!-- 左栏：最近会话（运行中优先 + 最近活跃） -->
+                        <Border Grid.Column="0"
+                                CornerRadius="10"
+                                BorderThickness="1"
+                                Padding="16,14"
+                                Background="{ThemeResource DockHomeCardBgBrush}"
+                                BorderBrush="{ThemeResource DockHomeCardBorderBrush}">
+                            <Grid RowSpacing="10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid>
+                                    <TextBlock Text="最近会话" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="DockHomeSessionsCount"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontSize="12"
+                                               Foreground="{ThemeResource DockHomeMutedBrush}" />
+                                </Grid>
+                                <TextBlock x:Name="DockHomeSessionsStatus"
+                                           Grid.Row="1"
+                                           Text="正在加载…"
+                                           FontSize="13"
+                                           Foreground="{ThemeResource DockHomeMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                                <ListView x:Name="DockHomeSessions"
+                                          Grid.Row="1"
+                                          MaxHeight="360"
+                                          IsItemClickEnabled="True"
+                                          SelectionMode="None"
+                                          AutomationProperties.Name="最近会话" />
+                            </Grid>
+                        </Border>
+
+                        <!-- 右栏：项目（固定优先） -->
+                        <Border Grid.Column="1"
+                                CornerRadius="10"
+                                BorderThickness="1"
+                                Padding="16,14"
+                                Background="{ThemeResource DockHomeCardBgBrush}"
+                                BorderBrush="{ThemeResource DockHomeCardBorderBrush}">
+                            <Grid RowSpacing="10">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+                                <Grid>
+                                    <TextBlock Text="项目" FontSize="15" FontWeight="SemiBold" VerticalAlignment="Center" />
+                                    <TextBlock x:Name="DockHomeProjectsCount"
+                                               HorizontalAlignment="Right"
+                                               VerticalAlignment="Center"
+                                               FontSize="12"
+                                               Foreground="{ThemeResource DockHomeMutedBrush}" />
+                                </Grid>
+                                <TextBlock x:Name="DockHomeProjectsStatus"
+                                           Grid.Row="1"
+                                           Text="正在加载…"
+                                           FontSize="13"
+                                           Foreground="{ThemeResource DockHomeMutedBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                                <ListView x:Name="DockHomeProjects"
+                                          Grid.Row="1"
+                                          MaxHeight="360"
+                                          IsItemClickEnabled="True"
+                                          SelectionMode="None"
+                                          AutomationProperties.Name="项目" />
+                            </Grid>
+                        </Border>
+                    </Grid>
                 </Grid>
-                <Grid Grid.Row="1" Grid.Column="1" RowSpacing="8">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto" />
-                        <RowDefinition Height="*" />
-                    </Grid.RowDefinitions>
-                    <TextBlock Text="最近会话" FontSize="16" FontWeight="SemiBold" />
-                    <TextBlock x:Name="DockHomeSessionsStatus" Grid.Row="1"
-                               Text="正在加载…" TextWrapping="Wrap" />
-                    <ListView x:Name="DockHomeSessions" Grid.Row="1"
-                              MaxHeight="360" IsItemClickEnabled="True"
-                              SelectionMode="None" AutomationProperties.Name="最近会话" />
-                </Grid>
-            </Grid>
+            </ScrollViewer>
         </Grid>
 
         <Grid x:Name="DockSessionOpening" Grid.Row="2" Visibility="Collapsed"

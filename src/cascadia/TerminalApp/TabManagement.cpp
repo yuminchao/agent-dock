@@ -557,14 +557,11 @@ namespace winrt::TerminalApp::implementation
         _tabView.TabItems().RemoveAt(tabIndex);
         _UpdateTabIndices();
 
-        // To close the window here, we need to close the hosting window.
+        // 所有标签页关闭后回到常驻首页，不再直接关闭整个应用窗口。
         if (_tabs.Size() == 0)
         {
-            // If we are supposed to save state, make sure we clear it out
-            // if the user manually closed all tabs.
-            // Do this only if we are the last window; the monarch will notice
-            // we are missing and remove us that way otherwise.
-            CloseWindowRequested.raise(*this, nullptr);
+            _tabContent.Children().Clear();
+            _ShowDockHome();
         }
         else if (focusedTabIndex.has_value() && focusedTabIndex.value() == gsl::narrow_cast<uint32_t>(tabIndex))
         {
@@ -573,9 +570,25 @@ namespace winrt::TerminalApp::implementation
             // 2. In fullscreen (GH#5799) and focus (GH#7916) modes the _OnTabItemsChanged is not fired
             // 3. When rearranging tabs (GH#7916) _OnTabItemsChanged is suppressed
 
+            const auto wasHomeVisible = DockHome().Visibility() == Visibility::Visible;
+            const auto restoreKeepHome = wil::scope_exit([this, prev = _dockKeepingHomeVisible] {
+                _dockKeepingHomeVisible = prev;
+            });
+            if (wasHomeVisible)
+            {
+                _dockKeepingHomeVisible = true;
+            }
             const auto newSelectedTab = _mruTabs.GetAt(0);
             _UpdatedSelectedTab(newSelectedTab);
             _tabView.SelectedItem(newSelectedTab.TabViewItem());
+            if (wasHomeVisible)
+            {
+                _RefreshDockHome(true);
+            }
+        }
+        else if (DockHome().Visibility() == Visibility::Visible)
+        {
+            _RefreshDockHome(true);
         }
 
         // GH#5559 - If we were in the middle of a drag/drop, end it by clearing
@@ -1140,7 +1153,10 @@ namespace winrt::TerminalApp::implementation
         {
             _tabContent.Children().Clear();
             _tabContent.Children().Append(tab.Content());
-            DockHome().Visibility(Visibility::Collapsed);
+            if (!_dockKeepingHomeVisible)
+            {
+                _HideDockHome(false);
+            }
 
             // GH#7409: If the tab switcher is open, then we _don't_ want to
             // automatically focus the new tab here. The tab switcher wants
