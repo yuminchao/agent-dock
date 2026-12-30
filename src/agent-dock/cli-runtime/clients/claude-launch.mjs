@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { stat, realpath, readFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { createOwnedPlan, cleanupOwnedPlan, memoryBridgeArgs } from '../common/resources.mjs';
-import { probe } from './claude-code.mjs';
+import { probe, kClaudePrefixArgs } from './claude-code.mjs';
 
 const fail = code => { throw Object.assign(new Error(code), { code }); };
 const pipe = value => typeof value === 'string' && value.startsWith('\\\\.\\pipe\\agent-dock-') && !/[\r\n\0]/.test(value) && !value.slice(20).includes('\\');
@@ -19,7 +19,7 @@ const pipe = value => typeof value === 'string' && value.startsWith('\\\\.\\pipe
 export async function prepare(request, runtime = {}) {
   const verified = await (runtime.probe ?? probe)(request, runtime);
   const resume = request.operation === 'prepare-resume';
-  if (verified.version !== '2.1.283' || !verified.capabilities[resume ? 'resumeExact' : 'newSession']) fail('UnsupportedVersion');
+  if (typeof verified.version !== 'string' || !/^\d+\.\d+\.\d+/.test(verified.version) || !verified.capabilities?.[resume ? 'resumeExact' : 'newSession']) fail('UnsupportedVersion');
   if (resume ? !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(request.session.nativeSessionId ?? '') : request.session.nativeSessionId !== undefined) fail('InvalidNativeSessionId');
   const host = request.hostIntegration;
   if (!host || !pipe(host.eventPipe) || !Number.isInteger(host.hostPid) || host.hostPid < 1 || host.hostPid > 4294967295 || (host.memoryPipe !== undefined && !pipe(host.memoryPipe))) fail('MissingHostIntegration');
@@ -47,7 +47,8 @@ export async function prepare(request, runtime = {}) {
   const events = ['SessionStart', 'Stop', 'PostToolUse', 'SessionEnd'];
   if (['pending', 'confirmed'].includes(memoryMode)) events.splice(1, 0, 'UserPromptSubmit');
   files['plugin/hooks/hooks.json'] = JSON.stringify({ hooks: Object.fromEntries(events.map(event => [event, [{ hooks: [{ type: 'command', command: node, args: ['${CLAUDE_PLUGIN_ROOT}/hooks/forward.cjs'], timeout: event === 'UserPromptSubmit' ? 3 : 8 }] }]])) });
-  const argv = ['--plugin-dir', path.join(request.privateResourceDirectory, 'plugin')];
+  const prefixArgs = Array.isArray(verified[kClaudePrefixArgs]) ? verified[kClaudePrefixArgs] : [];
+  const argv = [...prefixArgs, '--plugin-dir', path.join(request.privateResourceDirectory, 'plugin')];
   if (host.memoryPipe) {
     const mcpServers = { agent_dock_memory: { type: 'stdio', command: bridge, args: memoryBridgeArgs(request) } };
     if (host.memoryPipe.endsWith('-bot')) {
@@ -73,7 +74,7 @@ export async function prepare(request, runtime = {}) {
  * Returns: 策略及其内容摘要标识。
  */
 export function installationPlan() {
-  const strategy = { title: '安装 Claude CLI 2.1.283', officialSource: 'https://code.claude.com/docs/en/setup', scope: 'user', prerequisites: ['Node.js 与 npm', '用户可写的 npm 全局目录'], steps: [{ tool: 'npm', argv: ['install', '-g', '@anthropic-ai/claude-code@2.1.283'], description: '在用户范围的 npm 前缀中安装官方 CLI。' }] };
+  const strategy = { title: '安装 Claude CLI', officialSource: 'https://code.claude.com/docs/en/setup', scope: 'user', prerequisites: ['Node.js 与 npm', '用户可写的 npm 全局目录'], steps: [{ tool: 'npm', argv: ['install', '-g', '@anthropic-ai/claude-code'], description: '在用户范围的 npm 前缀中安装官方 CLI。' }] };
   return { launchPlanId: createHash('sha256').update(JSON.stringify(strategy)).digest('hex'), strategy };
 }
 

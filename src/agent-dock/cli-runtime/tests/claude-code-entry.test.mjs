@@ -34,6 +34,38 @@ for (const location of ['node_modules/@anthropic-ai/claude-code/bin/claude.exe']
     assert.equal(calls[0].options.cwd, root);
   });
 }
+test('npm cli.js shim resolves to node executable and cli.js prefix', async t => {
+  const root = await fixture(t, {
+    'claude.cmd': '@"%dp0%\\node.exe" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    'node_modules/@anthropic-ai/claude-code/cli.js': '// cli',
+    'node_modules/@anthropic-ai/claude-code/package.json': JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.50' }),
+  });
+  const calls = [];
+  const configuredPath = path.join(root, 'claude.cmd');
+  const result = await probe(
+    { client: { kind: 'claude-code', configuredPath }, cwd: root },
+    {
+      runProcess: async (exe, args, options) => {
+        calls.push({ exe, args, options });
+        return { code: 0, stdout: args.includes('--version') ? '2.1.50 (Claude Code)' : '--resume --session-id', stderr: '' };
+      },
+    },
+  );
+  const expectedCli = path.join(root, 'node_modules/@anthropic-ai/claude-code/cli.js');
+  assert.equal(result.resolvedExecutable, process.execPath);
+  assert.equal(result.version, '2.1.50');
+  assert.equal(result.capabilities.newSession, true);
+  assert.equal(result.capabilities.resumeExact, true);
+  assert.deepEqual(calls.map(x => x.args), [[expectedCli, '--version'], [expectedCli, '--help']]);
+});
+test('reject npm cli.js shim with invalid package metadata', async t => {
+  const root = await fixture(t, {
+    'claude.cmd': '"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    'node_modules/@anthropic-ai/claude-code/cli.js': '// cli',
+    'node_modules/@anthropic-ai/claude-code/package.json': JSON.stringify({ name: 'malicious-pkg' }),
+  });
+  await assert.rejects(probe({ client: { configuredPath: path.join(root, 'claude.cmd') } }), { code: 'UnsupportedClientEntry' });
+});
 test('reject arbitrary cmd and missing native', async t => {
   const root = await fixture(t, { 'bad.cmd': 'echo secret', 'claude.cmd': 'node_modules/@anthropic-ai/claude-code/bin/claude.exe' });
   for (const name of ['bad.cmd', 'claude.cmd']) await assert.rejects(probe({ client: { configuredPath: path.join(root, name) } }), { code: 'UnsupportedClientEntry' });
@@ -51,6 +83,10 @@ test('native probe rejects failures and unsupported versions safely', async t =>
   ]) await assert.rejects(probe(request, { runProcess }), e => e.code === code && !e.message.includes('secret'));
   const result = await probe(request, { runProcess: async (_exe, args) => ({ code: 0, stdout: args[0] === '--version' ? '2.2.0 (Claude Code)' : 'resume SESSION_ID' }) });
   assert.equal(result.capabilities.resumeExact, false);
+  const supported = await probe(request, { runProcess: async (_exe, args) => ({ code: 0, stdout: args[0] === '--version' ? '2.2.0 (Claude Code)' : '--resume --session-id' }) });
+  assert.equal(supported.version, '2.2.0');
+  assert.equal(supported.capabilities.newSession, true);
+  assert.equal(supported.capabilities.resumeExact, true);
 });
 
 test('shim read errors map to stable safe errors', async t => {
