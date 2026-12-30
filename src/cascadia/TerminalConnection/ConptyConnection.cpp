@@ -34,7 +34,8 @@ namespace winrt::Microsoft::Terminal::TerminalConnection::implementation
     {
         STARTUPINFOEX siEx{ 0 };
         siEx.StartupInfo.cb = sizeof(STARTUPINFOEX);
-        siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        siEx.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
+        siEx.StartupInfo.wShowWindow = SW_HIDE;
         SIZE_T size{};
         // This call will return an error (by design); we are ignoring it.
         InitializeProcThreadAttributeList(nullptr, 1, 0, &size);

@@ -44,6 +44,15 @@ namespace agent_dock
     };
 
     inline constexpr std::chrono::milliseconds kDockSubmitEnterDelay{ 200 };
+    inline constexpr uint64_t kDispatchedIdleTimeoutMs{ 10ULL * 60ULL * 1000ULL };
+    inline constexpr uint64_t kDispatchedHardTimeoutMs{ 30ULL * 60ULL * 1000ULL };
+    inline constexpr uint64_t kDispatchEnterRetryDelayMs{ 5000ULL };
+
+    // 判断队列任务单是否属于「自动化」独立通道（定时任务）。
+    inline bool IsAutomationQueueItem(const ReviewQueueItem& item) noexcept
+    {
+        return item.kind == "scheduled_task";
+    }
 
     // 剥离字符串末尾连续的 CR/LF 换行符，供两阶段终端投递发送纯正文。
     // Args: text 为原始文本。Returns: 去除末尾换行后的文本。Raises: 无。
@@ -251,6 +260,21 @@ namespace agent_dock
         std::filesystem::rename(temp, target, ec);
         return !ec;
 #endif
+    }
+
+    // 按 FIFO 串行调度选出指定通道（自动化或我的助手）的下一条待投递 pending 任务。
+    // Args: items 为按创建时间排序的任务列表，automationLane 为 true 时仅选定时任务，否则仅选助手任务。
+    inline std::optional<ReviewQueueItem> SelectNextPendingForLane(const std::vector<ReviewQueueItem>& items, bool automationLane)
+    {
+        for (const auto& item : items)
+        {
+            if (IsAutomationQueueItem(item) == automationLane && item.status == "dispatched") return std::nullopt;
+        }
+        for (const auto& item : items)
+        {
+            if (IsAutomationQueueItem(item) == automationLane && item.status == "pending") return item;
+        }
+        return std::nullopt;
     }
 
     // 按 FIFO 串行调度选出下一条待投递给助手的 pending 任务（若已有 dispatched 进行中则返回空）。

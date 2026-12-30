@@ -18,7 +18,7 @@ try{
   await consumeOwnedPlan(request);consumed=true;
   for(const signal of ['SIGINT','SIGTERM','SIGHUP'])process.on(signal,()=>close(signal));
   const outcome=await new Promise(resolve=>{
-    child=spawn(plan.resolvedExecutable,plan.argv,{cwd:plan.cwd,env:launchEnvironment(plan),stdio:'inherit',shell:false});
+    child=spawn(plan.resolvedExecutable,plan.argv,{cwd:plan.cwd,env:launchEnvironment(plan),stdio:'inherit',shell:false,windowsHide:true});
     logger.debug('runner_spawn',{childPid:child.pid});
     child.once('error',()=>{diagnostic();resolve({code:1});});child.once('close',(code,signal)=>resolve({code,signal}));
   });

@@ -60,7 +60,8 @@ namespace winrt::TerminalApp::implementation
         std::string sourceTag,
         std::string requestId,
         bool requireBotMatch,
-        std::function<void(DockSubmitOutcome)> onComplete)
+        std::function<void(DockSubmitOutcome)> onComplete,
+        bool isAutomationBot)
     {
         const auto finish = [&](DockSubmitOutcome outcome) {
             if (onComplete)
@@ -81,7 +82,8 @@ namespace winrt::TerminalApp::implementation
             finish(DockSubmitOutcome::NotSent);
             co_return;
         }
-        if (requireBotMatch && (!_dockBot || _dockBot->control != control))
+        const auto& activeBot = isAutomationBot ? _dockAutomationBot : _dockBot;
+        if (requireBotMatch && (!activeBot || activeBot->control != control))
         {
             finish(DockSubmitOutcome::NotSent);
             co_return;
@@ -89,7 +91,7 @@ namespace winrt::TerminalApp::implementation
 
         const auto weakPage = get_weak();
         const auto weakControl = winrt::make_weak(control);
-        const uint64_t expectedBotGen = _dockBotGeneration;
+        const uint64_t expectedBotGen = isAutomationBot ? _dockAutomationBotGeneration : _dockBotGeneration;
         _dockTerminalSubmitInFlight.insert(contentId);
         const auto releaseSlot = wil::scope_exit([weakPage, contentId] {
             if (const auto page = weakPage.get())
@@ -135,7 +137,9 @@ namespace winrt::TerminalApp::implementation
         {
             skipReason = "control_readonly";
         }
-        else if (requireBotMatch && (!page->_dockBot || page->_dockBot->control != liveControl || page->_dockBotGeneration != expectedBotGen))
+        else if (requireBotMatch &&
+                 ((isAutomationBot && (!page->_dockAutomationBot || page->_dockAutomationBot->control != liveControl || page->_dockAutomationBotGeneration != expectedBotGen)) ||
+                  (!isAutomationBot && (!page->_dockBot || page->_dockBot->control != liveControl || page->_dockBotGeneration != expectedBotGen))))
         {
             skipReason = "bot_changed";
         }
@@ -213,8 +217,346 @@ namespace winrt::TerminalApp::implementation
             if (blockReason) *blockReason = "bot_submit_inflight";
             return false;
         }
-        _DockSendInputAndSubmitAsync(_dockBot->control, std::wstring{ text }, "bot-dispatch", std::move(requestId), true, std::move(onComplete));
+        _DockSendInputAndSubmitAsync(_dockBot->control, std::wstring{ text }, "bot-dispatch", std::move(requestId), true, std::move(onComplete), false);
         return true;
+    }
+
+    // 若「自动化」独立会话已就绪且空闲，则通过两阶段延迟提交向自动化终端投递定时任务。
+    bool TerminalPage::_DockSendInputToAutomationIfIdle(
+        const hstring& text,
+        std::string* blockReason,
+        std::string requestId,
+        std::function<void(DockSubmitOutcome)> onComplete)
+    {
+        if (!_dockAutomationBot)
+        {
+            if (blockReason) *blockReason = "automation_not_open";
+            return false;
+        }
+        if (!_dockAutomationBot->bound)
+        {
+            if (blockReason) *blockReason = "automation_not_bound";
+            return false;
+        }
+        if (!_dockAutomationBot->control)
+        {
+            if (blockReason) *blockReason = "automation_control_missing";
+            return false;
+        }
+        if (_dockAutomationBot->control.ReadOnly())
+        {
+            if (blockReason) *blockReason = "automation_readonly";
+            return false;
+        }
+        if (!_dockAutomationBot->activity.Idle())
+        {
+            if (blockReason) *blockReason = "automation_busy";
+            return false;
+        }
+        if (_dockTerminalSubmitInFlight.contains(_dockAutomationBot->control.ContentId()))
+        {
+            if (blockReason) *blockReason = "automation_submit_inflight";
+            return false;
+        }
+        _DockSendInputAndSubmitAsync(_dockAutomationBot->control, std::wstring{ text }, "automation-dispatch", std::move(requestId), true, std::move(onComplete), true);
+        return true;
+    }
+
+    // 返回指定通道（助手/自动化）是否未打开、未绑定或处于空闲态。
+    bool TerminalPage::_DockIsBotLaneIdle(bool isAutomation) const noexcept
+    {
+        const auto& targetBot = isAutomation ? _dockAutomationBot : _dockBot;
+        return !targetBot || !targetBot->bound || targetBot->activity.Idle();
+    }
+
+    // 若指定通道仍处于同代空闲态且无在途提交，补发 1 次单独回车并返回是否实际发送。
+    bool TerminalPage::_DockRetryBotLaneEnter(bool isAutomation, uint64_t expectedGen) noexcept
+    {
+        try
+        {
+            const auto& targetBot = isAutomation ? _dockAutomationBot : _dockBot;
+            const uint64_t currentGen = isAutomation ? _dockAutomationBotGeneration : _dockBotGeneration;
+            if (!targetBot || !targetBot->control || currentGen != expectedGen || !targetBot->activity.Idle())
+            {
+                return false;
+            }
+            const uint64_t cid = targetBot->control.ContentId();
+            if (_dockTerminalSubmitInFlight.contains(cid) || targetBot->control.ReadOnly())
+            {
+                return false;
+            }
+            auto& depth = _dockTerminalSelfInputDepth[cid];
+            ++depth;
+            const auto restoreDepth = wil::scope_exit([this, cid] {
+                if (auto it = _dockTerminalSelfInputDepth.find(cid); it != _dockTerminalSelfInputDepth.end())
+                {
+                    if (--(it->second) <= 0) _dockTerminalSelfInputDepth.erase(it);
+                }
+            });
+            targetBot->control.SendInput(L"\r");
+            return true;
+        }
+        catch (...)
+        {
+            return false;
+        }
+    }
+
+    // 直接切换「自动化」独立会话的 Agent：持久化新选择、关闭旧自动化终端并以新 Agent 重新打开。
+    void TerminalPage::_DockSwitchAutomationAgent(std::wstring executable, std::wstring targetAgent, std::function<void(std::wstring)> notify)
+    {
+        using namespace agent_dock;
+        if (_dockAutomationBot && _dockAutomationBot->context && _dockAutomationBot->context->client.id == targetAgent)
+        {
+            notify(L"当前自动化会话已使用所选 Agent。");
+            return;
+        }
+        UpdateBotState(AutomationBotDirectory(), [&](BotState& state) {
+            state.SwitchDirectly(targetAgent);
+            return true;
+        });
+        const auto oldBot = std::exchange(_dockAutomationBot, nullptr);
+        ++_dockAutomationBotGeneration;
+        if (oldBot && oldBot->control)
+        {
+            try { oldBot->control.Connection().Close(); } catch (...) {}
+        }
+        _DockOpenAutomationBot(std::move(executable), notify, std::move(targetAgent), true);
+        notify(L"已切换自动化 Agent，正在重新打开…");
+    }
+
+    // 打开或聚焦「自动化」独立终端会话（工作目录 ~/.agent-dock/bots/automation，与「我的助手」完全隔离）。
+    safe_void_coroutine TerminalPage::_DockOpenAutomationBot(std::wstring executable, std::function<void(std::wstring)> notify,
+                                                             std::wstring expectedAgent, bool focusTab)
+    {
+        using namespace agent_dock;
+        if (focusTab && _dockHideRemote) _dockHideRemote();
+        if (_dockAutomationBot)
+        {
+            if (!focusTab) co_return;
+            if (!_dockAutomationBot->terminal) co_return;
+            const auto id = std::static_pointer_cast<PageTerminalIdentity>(_dockAutomationBot->terminal->holder)->contentId;
+            for (const auto& tab : _tabs)
+            {
+                const auto impl = _GetTabImpl(tab);
+                if (!impl || !impl->GetRootPane()) continue;
+                std::shared_ptr<Pane> target;
+                impl->GetRootPane()->WalkTree([&](const auto& pane) {
+                    const auto control = pane->GetTerminalControl();
+                    if (control && control.ContentId() == id) target = pane;
+                });
+                if (!target) continue;
+                _dockHostTabs.insert_or_assign(id, tab);
+                FocusTab(tab);
+                impl->GetRootPane()->FocusPane(target);
+                _FocusCurrentTab(true);
+                co_return;
+            }
+            notify(L"自动化会话正在关闭。");
+            co_return;
+        }
+        const auto weak = get_weak();
+        const auto queue = make_weak(Windows::System::DispatcherQueue::GetForCurrentThread());
+        const auto window = WindowProperties().WindowId();
+        if (!_dockWorkbench || !window) co_return;
+        const auto runtimeRoot = _dockWorkbench->RuntimeRoot();
+        const auto resources = std::filesystem::path{ _dockWorkbench->PrivateRoot() };
+        auto bot = std::make_shared<BotWindow>();
+        _dockAutomationBot = bot;
+        ++_dockAutomationBotGeneration;
+        winrt::apartment_context ui;
+        co_await winrt::resume_background();
+        std::wstring error;
+        try
+        {
+            bot->claim = TryClaimAutomationBotWindow();
+            if (!bot->claim)
+            {
+                if (focusTab) RequestAutomationBotFocus();
+                throw winrt::hresult_error(E_FAIL, L"自动化会话已在其他窗口打开。");
+            }
+            const auto directory = AutomationBotDirectory();
+            std::filesystem::create_directories(directory);
+            const auto state = LoadAutomationBotState();
+            if (!state.AcceptsLaunch(expectedAgent))
+                throw winrt::hresult_error(E_FAIL, L"自动化 Agent 选择已改变，请重新打开。");
+            const auto agent = state.agent;
+            AgentKind kind{};
+            if (agent == L"codex") kind = AgentKind::Codex;
+            else if (agent == L"claude-code") kind = AgentKind::ClaudeCode;
+            else if (agent == L"antigravity") kind = AgentKind::Antigravity;
+            else if (agent == L"opencode") kind = AgentKind::OpenCode;
+            else if (agent == L"dsh") kind = AgentKind::Dsh;
+            else throw winrt::hresult_error(E_FAIL, L"请先为自动化配置 Agent。");
+            const Workspace workspace{ std::wstring{ to_hstring(AutomationWorkspace) }, L"自动化", directory.wstring() };
+            const Client client{ agent, workspace.id, executable, {}, kind };
+            GUID guid{};
+            check_hresult(CoCreateGuid(&guid));
+            const std::wstring token{ to_hstring(guid) };
+            const OperationContext operation{ token, { workspace.id, agent, L"bot-automation-" + agent }, window };
+            const InstanceKey instance{ token, 1 };
+            std::filesystem::create_directories(resources);
+            const auto launch = DockAgentLaunch::AllocateForScript(resources / token, directory / (agent + L".cursor"), operation, instance);
+            TerminalCaptureCallbacks callbacks;
+            callbacks.status = [owner = std::weak_ptr{ bot }](const std::string& status) {
+                if (const auto active = owner.lock())
+                {
+                    if (status == "BotStored") active->activity.Stored();
+                    else if (status == "BotStarted") active->activity.Started();
+                    else if (status.starts_with("BotAborted:")) active->activity.Aborted(std::stoull(status.substr(11)));
+                    else if (status.starts_with("BotCompleted:")) active->activity.Completed(std::stoull(status.substr(13)));
+                    else if (status == "BotBusy") active->activity.Busy();
+                }
+            };
+            callbacks.nativeBound = [owner = std::weak_ptr{ bot }, directory, agent, queue, notify](const std::string& id) {
+                const auto active = owner.lock();
+                if (!active || id.empty()) return;
+                try
+                {
+                    const std::wstring native{ to_hstring(id) };
+                    UpdateBotState(directory, [&](BotState& current) {
+                        if (current.agent != agent) throw std::runtime_error{ "Automation agent changed" };
+                        auto& binding = current.bindings[agent];
+                        if (binding.nativeId == native) return false;
+                        binding.nativeId = native;
+                        return true;
+                    });
+                    std::lock_guard lock{ active->gate };
+                    active->native = id;
+                    active->bound = true;
+                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-host", "automation-bound",
+                        L"agent=" + agent + L" native_id=" + native);
+                }
+                catch (...)
+                {
+                    if (const auto dispatcher = queue.get())
+                        dispatcher.TryEnqueue([notify] { notify(L"无法确认自动化会话绑定，请检查配置。"); });
+                }
+            };
+            bot->context = std::make_shared<const TerminalContext>(TerminalContext{ client, workspace, operation, instance, launch, callbacks });
+            const CliScheduler direct = [](std::function<void()> task) { task(); };
+            bot->runtime = std::make_shared<DockCliRuntime>(runtimeRoot, direct, direct);
+            PrepareRequest request{ { kind, executable }, operation, instance, workspace.path };
+            request.privateResourceDirectory = launch->PrivateResourceDirectory();
+            request.hostIntegration = launch->ScriptHostIntegration();
+            if (const auto found = state.bindings.find(agent); found != state.bindings.end() && !found->second.nativeId.empty())
+            {
+                request.mode = PrepareMode::Resume;
+                request.nativeId = found->second.nativeId;
+                bot->resumeId = found->second.nativeId;
+            }
+            PrepareReply prepared;
+            bot->runtime->Prepare(request, {}, [&](PrepareReply reply) { prepared = std::move(reply); });
+            if ((!prepared.ok || !prepared.launchPlanId) && request.mode == PrepareMode::Resume)
+            {
+                // 历史自动化会话文件缺失时自动回退新建，确保定时任务不会卡死。
+                request.mode = PrepareMode::New;
+                request.nativeId.reset();
+                bot->resumeId.clear();
+                prepared = {};
+                bot->runtime->Prepare(request, {}, [&](PrepareReply reply) { prepared = std::move(reply); });
+            }
+            if (!prepared.ok || !prepared.launchPlanId) throw winrt::hresult_error(E_FAIL, L"自动化会话启动准备失败，请检查客户端。");
+            bot->runtime->ConsumePlan(*prepared.launchPlanId, operation, instance, {}, [&](ConsumedPlan reply) { bot->plan = std::move(reply); });
+            if (!bot->plan.ok) throw winrt::hresult_error(E_FAIL, L"无法消费自动化会话启动计划。");
+            launch->ApplyScriptPlan(bot->plan);
+        }
+        catch (const winrt::hresult_error& e) { error = e.message(); }
+        catch (...) { error = L"无法读取自动化配置或准备终端。"; }
+        co_await ui;
+        const auto self = weak.get();
+        if (!self || self->_dockAutomationBot != bot) co_return;
+        if (error.empty())
+        {
+            try
+            {
+                const auto previousTab = !focusTab ? self->_GetFocusedTab() : nullptr;
+                TerminalOpenRequest open{ TerminalPurpose::NativeTerminal, {}, bot->plan.instance, bot->plan.operation };
+                bot->terminal = self->_DockHostOpen(open, bot->plan, bot->context);
+                if (bot->terminal)
+                {
+                    const auto id = std::static_pointer_cast<PageTerminalIdentity>(bot->terminal->holder)->contentId;
+                    bot->control = self->_GetTabImpl(self->_dockHostTabs.at(id))->GetRootPane()->GetTerminalControl();
+                    if (!focusTab && previousTab)
+                    {
+                        uint32_t prevIndex{};
+                        if (self->_tabs.IndexOf(previousTab, prevIndex)) self->FocusTab(previousTab);
+                    }
+                    if (bot->claim)
+                    {
+                        bot->focus = Windows::System::DispatcherQueue::GetForCurrentThread().CreateTimer();
+                        bot->focus.Interval(std::chrono::milliseconds{ 250 });
+                        bot->focus.Tick([weak, window, notify](const auto& timer, auto&&) {
+                            const auto page = weak.get();
+                            const auto owner = page ? page->_dockAutomationBot : nullptr;
+                            if (!owner || owner->focus != timer) return timer.Stop();
+                            if (WaitForSingleObject(owner->claim.get(), 0) != WAIT_OBJECT_0) return;
+                            page->SummonWindowByIdRequested.raise(*page, winrt::make<SummonWindowByIdRequestedArgs>(window));
+                            page->_DockOpenAutomationBot({}, notify, {}, true);
+                        });
+                        bot->focus.Start();
+                    }
+                    const uint64_t botContentId = bot->control.ContentId();
+                    bot->control.KeySent([owner = std::weak_ptr{ bot }, weak, botContentId](auto&&, const auto& args) {
+                        if (args.KeyDown())
+                        {
+                            if (const auto page = weak.get())
+                            {
+                                if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                    it == page->_dockTerminalSelfInputDepth.end() || it->second <= 0)
+                                {
+                                    ++page->_dockTerminalUserInputSeq[botContentId];
+                                }
+                            }
+                            if (args.VKey() == VK_RETURN)
+                                if (const auto active = owner.lock()) active->activity.Entered();
+                        }
+                    });
+                    bot->control.CharSent([owner = std::weak_ptr{ bot }, weak, botContentId](auto&&, const auto& args) {
+                        if (const auto page = weak.get())
+                        {
+                            if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                it == page->_dockTerminalSelfInputDepth.end() || it->second <= 0)
+                            {
+                                ++page->_dockTerminalUserInputSeq[botContentId];
+                            }
+                        }
+                        if (const auto active = owner.lock())
+                        {
+                            const wchar_t ch = args.Character();
+                            if (ch == L'\r' || ch == L'\n') active->activity.Entered();
+                            else if (ch >= L' ') active->activity.Pasted({ &ch, 1 });
+                        }
+                    });
+                    bot->control.StringSent([owner = std::weak_ptr{ bot }, weak, botContentId](auto&&, const auto& args) {
+                        if (const auto page = weak.get())
+                        {
+                            if (const auto it = page->_dockTerminalSelfInputDepth.find(botContentId);
+                                it != page->_dockTerminalSelfInputDepth.end() && it->second > 0)
+                            {
+                                return;
+                            }
+                            ++page->_dockTerminalUserInputSeq[botContentId];
+                        }
+                        if (const auto active = owner.lock()) active->activity.Pasted(args.Text());
+                    });
+                    if (bot->context && bot->context->client.kind != AgentKind::Codex && bot->context->client.kind != AgentKind::ClaudeCode)
+                    {
+                        {
+                            std::lock_guard lock{ bot->gate };
+                            bot->bound = true;
+                        }
+                        bot->activity.Stored();
+                    }
+                    co_return;
+                }
+            }
+            catch (...) { LOG_CAUGHT_EXCEPTION(); }
+            error = L"无法打开自动化会话终端。";
+        }
+        self->_dockAutomationBot.reset();
+        ++self->_dockAutomationBotGeneration;
+        notify(error);
     }
 
     // 直接切换运行中的助手 Agent：持久化新选择、关闭旧助手终端并以新 Agent 重新打开。
@@ -736,7 +1078,15 @@ namespace winrt::TerminalApp::implementation
         {
             _dockBot.reset();
             ++_dockBotGeneration;
+            _dockBotDispatchWatch.reset();
             try { _DockCancelBotTransfer(); } catch (...) { LOG_CAUGHT_EXCEPTION(); }
+        }
+        if (_dockAutomationBot && _dockAutomationBot->terminal &&
+            std::static_pointer_cast<agent_dock::PageTerminalIdentity>(_dockAutomationBot->terminal->holder)->contentId == content)
+        {
+            _dockAutomationBot.reset();
+            ++_dockAutomationBotGeneration;
+            _dockAutomationDispatchWatch.reset();
         }
     }
 

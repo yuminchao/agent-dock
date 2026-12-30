@@ -108,3 +108,66 @@ test('probe result validates actual protocol response envelope', async t => {
   const result = await probe(request, { runProcess: runner([]) });
   assert.equal(validateResponse({ protocolVersion: 1, requestId: request.requestId, operation: request.operation, scope: request.scope, ok: true, result }, request).ok, true);
 });
+
+test('extensionless npm posix shim resolves to node executable and cli.js prefix', async t => {
+  const root = await fixture(t, {
+    claude: '#!/bin/sh\nexec node "$basedir/node_modules/@anthropic-ai/claude-code/cli.js" "$@"\n',
+    'node_modules/@anthropic-ai/claude-code/cli.js': '// cli',
+    'node_modules/@anthropic-ai/claude-code/package.json': JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.60' }),
+  });
+  const calls = [];
+  const configuredPath = path.join(root, 'claude');
+  const result = await probe(
+    { client: { kind: 'claude-code', configuredPath }, cwd: root },
+    {
+      runProcess: async (exe, args, options) => {
+        calls.push({ exe, args, options });
+        return { code: 0, stdout: args.includes('--version') ? '2.1.60 (Claude Code)' : '--resume --session-id', stderr: '' };
+      },
+    },
+  );
+  const expectedCli = path.join(root, 'node_modules/@anthropic-ai/claude-code/cli.js');
+  assert.equal(result.resolvedExecutable, process.execPath);
+  assert.equal(result.version, '2.1.60');
+  assert.deepEqual(calls.map(x => x.args), [[expectedCli, '--version'], [expectedCli, '--help']]);
+});
+
+test('extensionless file falls back to sibling verified claude.cmd', async t => {
+  const root = await fixture(t, {
+    claude: '#!/bin/sh\n# placeholder without package path\n',
+    'claude.cmd': '@"%dp0%\\node.exe" "%dp0%\\node_modules\\@anthropic-ai\\claude-code\\cli.js" %*',
+    'node_modules/@anthropic-ai/claude-code/cli.js': '// cli',
+    'node_modules/@anthropic-ai/claude-code/package.json': JSON.stringify({ name: '@anthropic-ai/claude-code', version: '2.1.60' }),
+  });
+  const result = await probe(
+    { client: { kind: 'claude-code', configuredPath: path.join(root, 'claude') }, cwd: root },
+    { runProcess: async (_exe, args) => ({ code: 0, stdout: args.includes('--version') ? '2.1.60 (Claude Code)' : '--resume --session-id', stderr: '' }) },
+  );
+  assert.equal(result.resolvedExecutable, process.execPath);
+});
+
+test('reject malicious extensionless file and unsupported .ps1 extension', async t => {
+  const root = await fixture(t, {
+    claude: '#!/bin/sh\necho pwned\n',
+    'claude.ps1': 'Write-Host pwned',
+  });
+  await assert.rejects(probe({ client: { configuredPath: path.join(root, 'claude') } }), { code: 'UnsupportedClientEntry' });
+  await assert.rejects(probe({ client: { configuredPath: path.join(root, 'claude.ps1') } }), { code: 'UnsupportedClientEntry' });
+});
+
+test('cleanupOwnedPlan treats missing directory (ENOENT) as idempotent success', async t => {
+  const { cleanupOwnedPlan } = await import('../common/resources.mjs');
+  const root = await fixture(t, { 'dummy.txt': '' });
+  const missingDir = path.join(root, 'already-cleaned-plan');
+  const result = await cleanupOwnedPlan({
+    operation: 'cleanup-plan',
+    requestId: 'req-idempotent',
+    launchPlanId: 'plan-1',
+    client: { kind: 'claude-code', configuredPath: '' },
+    scope: { workspaceId: 'w', agentId: 'a', projectPath: root },
+    session: { appSessionId: 's1' },
+    instance: { id: 'inst-1', generation: 1 },
+    privateResourceDirectory: missingDir,
+  });
+  assert.deepEqual(result, {});
+});

@@ -310,7 +310,15 @@ async function removeWithRetry(action, ignoreCodes = new Set()) {
  * Raises: 验证失败或文件删除失败。
  */
 export async function cleanupOwnedPlan(request) {
-  const { root, manifest, receiptExists } = await validate(request);
+  validateRequest(request);
+  let validated;
+  try {
+    validated = await validate(request);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return {};
+    throw error;
+  }
+  const { root, manifest, receiptExists } = validated;
   for (const item of manifest.files) {
     await removeWithRetry(() => fs.unlink(path.join(root, relative(item.path))), new Set(['ENOENT']));
   }

@@ -674,6 +674,23 @@ namespace winrt::TerminalApp::implementation
                     nav->BotButton().IsEnabled(true);
                     if (!state.pendingAgent.empty() && message.empty())
                         message = L"请先恢复原助手，再从设置确认交接。";
+                    // 同步「自动化」行右侧 Agent 图标（默认继承助手 Agent，支持独立切换）。
+                    const auto autoState = LoadAutomationBotState();
+                    const auto autoName = label(autoState.agent);
+                    if (const auto autoKind = agentKindForId(autoState.agent))
+                    {
+                        nav->AutomationAgentIconHost().Content(agent_dock::CreateDockAgentHeaderIcon(*autoKind));
+                        nav->AutomationAgentSwitchButton().Visibility(Visibility::Visible);
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->AutomationAgentSwitchButton(), box_value(hstring{ L"切换自动化 Agent（当前：" + std::wstring{ autoName } + L"）" }));
+                        Windows::UI::Xaml::Automation::AutomationProperties::SetName(nav->AutomationAgentSwitchButton(), hstring{ L"切换自动化 Agent，" + std::wstring{ autoName } });
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->AutomationButton(), box_value(hstring{ L"自动化 · " + std::wstring{ autoName } + L"（左键查看上下文，右键管理定时任务）" }));
+                    }
+                    else
+                    {
+                        nav->AutomationAgentIconHost().Content(nullptr);
+                        nav->AutomationAgentSwitchButton().Visibility(Visibility::Collapsed);
+                        Windows::UI::Xaml::Controls::ToolTipService::SetToolTip(nav->AutomationButton(), box_value(L"自动化（左键查看上下文，右键管理定时任务）"));
+                    }
                 }
                 catch (...)
                 {
@@ -692,13 +709,93 @@ namespace winrt::TerminalApp::implementation
             if (const auto page = weak.get()) page->_DockTriggerBot();
         });
         sidebar->AutomationButton().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockTriggerAutomation();
+        });
+        sidebar->AutomationManageMenuItem().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockShowAutomationDialog(false);
+        });
+        sidebar->AutomationViewQueueMenuItem().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockShowAutomationDialog(true);
+        });
+        sidebar->AutomationClearQueueMenuItem().Click([weak](auto&&, auto&&) {
+            if (const auto page = weak.get()) page->_DockClearBotQueueDialog();
         });
         sidebar->BotViewQueueMenuItem().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockShowAutomationDialog(true);
         });
         sidebar->BotClearQueueMenuItem().Click([weak](auto&&, auto&&) {
             if (const auto page = weak.get()) page->_DockClearBotQueueDialog();
+        });
+        // 为「自动化」独立会话提供与「我的助手」一致的 Agent 切换菜单。
+        sidebar->AutomationAgentSwitchMenu().Opening([weak, notify](auto&&, auto&&) {
+            const auto page = weak.get();
+            if (!page) return;
+            const auto nav = get_self<implementation::DockSidebar>(page->DockNavigation());
+            const auto items = nav->AutomationAgentSwitchMenu().Items();
+            items.Clear();
+            notify({});
+            try
+            {
+                const auto state = LoadAutomationBotState();
+                const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
+                const std::wstring currentAgent = state.agent;
+                for (const auto& option : agent_dock::EnabledDockAgents)
+                {
+                    const std::wstring targetId{ option.id };
+                    const std::wstring targetName{ option.name };
+                    const auto pathIt = paths.find(targetId);
+                    const bool detected = pathIt != paths.end() && !pathIt->second.empty();
+                    const bool isCurrent = (targetId == currentAgent);
+                    Windows::UI::Xaml::Controls::MenuFlyoutItem item;
+                    std::wstring text = targetName;
+                    if (isCurrent) text += L"（当前）";
+                    else if (!detected) text += L"（未检测到）";
+                    item.Text(hstring{ text });
+                    item.IsEnabled(detected);
+                    auto agentIcon = agent_dock::CreateDockAgentMenuIcon(option.kind);
+                    if (!detected) agentIcon.Opacity(0.45);
+                    item.Icon(agentIcon);
+                    Windows::UI::Xaml::Automation::AutomationProperties::SetAutomationId(item, hstring{ std::wstring{ L"DockAutomationSwitchAgent_" } + option.id });
+                    if (detected && !isCurrent)
+                    {
+                        const std::wstring executable = pathIt->second;
+                        item.Click([weak, executable, targetId, targetName, notify](auto&&, auto&&) {
+                            const auto self = weak.get();
+                            if (!self) return;
+                            try
+                            {
+                                if (self->_dockAutomationBot)
+                                {
+                                    self->_DockConfirmSwitchAutomationAgent(executable, targetId, targetName, notify);
+                                    return;
+                                }
+                                bool occupied{};
+                                UpdateBotState(AutomationBotDirectory(), [&](BotState& st) {
+                                    occupied = AutomationBotWindowOwned();
+                                    if (occupied) return false;
+                                    st.SwitchDirectly(targetId);
+                                    return true;
+                                });
+                                if (occupied)
+                                {
+                                    notify(L"请在运行自动化会话的窗口切换 Agent。");
+                                    return;
+                                }
+                                notify(L"已切换自动化 Agent 为 " + targetName + L"。");
+                            }
+                            catch (...)
+                            {
+                                notify(L"切换自动化 Agent 失败，请检查 CLI 和目录权限。");
+                            }
+                        });
+                    }
+                    items.Append(item);
+                }
+            }
+            catch (...)
+            {
+                notify(L"自动化配置不可用，请检查 bots/automation/bot.json。");
+            }
         });
         // 复用新增 Agent 菜单样式（仅含 Agent，不含终端与 SSH），供「我的助手」切换 Agent。
         sidebar->BotAgentSwitchMenu().Opening([weak, notify](auto&&, auto&&) {
@@ -786,6 +883,49 @@ namespace winrt::TerminalApp::implementation
                 notify(L"助手配置不可用，请检查 bot.json。");
             }
         });
+    }
+
+    // 运行中切换自动化 Agent 前弹出二次确认框。
+    safe_void_coroutine TerminalPage::_DockConfirmSwitchAutomationAgent(std::wstring executable,
+                                                                        std::wstring targetAgent,
+                                                                        std::wstring targetName,
+                                                                        std::function<void(std::wstring)> notify)
+    {
+        const auto weak = get_weak();
+        Windows::UI::Xaml::Controls::ContentDialog dialog;
+        dialog.Title(box_value(L"切换自动化 Agent"));
+        dialog.Content(box_value(hstring{ L"「自动化」独立会话当前正在运行，是否切换到 " + targetName + L" 并重新打开？" }));
+        dialog.PrimaryButtonText(L"切换");
+        dialog.CloseButtonText(L"取消");
+        dialog.DefaultButton(Windows::UI::Xaml::Controls::ContentDialogButton::Primary);
+        dialog.RequestedTheme(RequestedTheme());
+        dialog.XamlRoot(XamlRoot());
+        try
+        {
+            const auto result = co_await dialog.ShowAsync();
+            const auto self = weak.get();
+            if (!self || result != Windows::UI::Xaml::Controls::ContentDialogResult::Primary) co_return;
+            if (self->_dockAutomationBot)
+            {
+                self->_DockSwitchAutomationAgent(std::move(executable), std::move(targetAgent), std::move(notify));
+            }
+            else
+            {
+                bool occupied{};
+                agent_dock::UpdateBotState(agent_dock::AutomationBotDirectory(), [&](agent_dock::BotState& st) {
+                    occupied = agent_dock::AutomationBotWindowOwned();
+                    if (occupied) return false;
+                    st.SwitchDirectly(targetAgent);
+                    return true;
+                });
+                if (occupied) notify(L"请在运行自动化会话的窗口切换 Agent。");
+                else notify(L"已切换自动化 Agent 为 " + targetName + L"。");
+            }
+        }
+        catch (...)
+        {
+            notify(L"切换自动化 Agent 失败，请稍后重试。");
+        }
     }
 
     // 运行中切换助手 Agent 前弹出二次确认框，用户确认后触发交接。
@@ -2611,11 +2751,15 @@ namespace winrt::TerminalApp::implementation
                 _dockLastScheduleTickMs.store(nowTick, std::memory_order_relaxed);
             }
             const size_t cachedSchedules = _dockCachedEnabledSchedules.load(std::memory_order_relaxed);
-            std::thread([weak = get_weak(), queue, queueDir, shouldRunScheduleTick, cachedSchedules]() {
+            const bool botLaneIdle = _DockIsBotLaneIdle(false);
+            const bool autoLaneIdle = _DockIsBotLaneIdle(true);
+            std::thread([weak = get_weak(), queue, queueDir, shouldRunScheduleTick, cachedSchedules, botLaneIdle, autoLaneIdle]() {
                 size_t enabledSchedules = cachedSchedules;
                 size_t activeQueueCount = 0;
-                std::optional<agent_dock::ReviewQueueItem> nextPending;
+                std::optional<agent_dock::ReviewQueueItem> nextBotPending;
+                std::optional<agent_dock::ReviewQueueItem> nextAutoPending;
                 std::vector<agent_dock::ReviewQueueItem> reviewedItems;
+                std::unordered_set<std::string> dispatchedIds;
                 try
                 {
                     // 1. 按 15 秒节流触发 Rust 单源定时任务 tick（幂等入队并推进计划）。
@@ -2628,14 +2772,62 @@ namespace winrt::TerminalApp::implementation
                             if (const auto p = weak.get())
                             {
                                 p->_dockCachedEnabledSchedules.store(enabledSchedules, std::memory_order_relaxed);
+                                p->_dockLastScheduleTickFailKey.clear();
+                            }
+                        }
+                        else if (const auto p = weak.get())
+                        {
+                            const std::string failKey = std::to_string(static_cast<int>(tickRes.error));
+                            if (p->_dockLastScheduleTickFailKey != failKey)
+                            {
+                                p->_dockLastScheduleTickFailKey = failKey;
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "schedule-tick-failed",
+                                    L"error=" + std::to_wstring(static_cast<int>(tickRes.error)));
                             }
                         }
                     }
 
-                    // 2. 扫描本地队列，优先把已完成的定时任务结果幂等回写到 Rust schedules.json 再置 delivered。
+                    // 2. 扫描本地队列：回收超时 dispatched 防止永久死锁 + 幂等回写已完成定时任务。
                     auto items = agent_dock::LoadReviewQueue(queueDir);
+                    const uint64_t nowMs = agent_dock::review_detail::NowMs();
                     for (auto& item : items)
                     {
+                        if (item.status == "dispatched")
+                        {
+                            const bool isAuto = agent_dock::IsAutomationQueueItem(item);
+                            const bool laneIdle = isAuto ? autoLaneIdle : botLaneIdle;
+                            const uint64_t refMs = item.updatedAtMs ? item.updatedAtMs : item.createdAtMs;
+                            const uint64_t ageMs = (refMs > 0 && nowMs >= refMs) ? (nowMs - refMs) : 0;
+                            const bool hardTimeout = ageMs >= agent_dock::kDispatchedHardTimeoutMs;
+                            const bool idleTimeout = laneIdle && ageMs >= agent_dock::kDispatchedIdleTimeoutMs;
+                            if (hardTimeout || idleTimeout)
+                            {
+                                item.status = "failed";
+                                item.verdict = "timeout";
+                                item.comments = hardTimeout
+                                    ? "任务超过 30 分钟未返回回执，已强制超时释放队列"
+                                    : "会话空闲超时 10 分钟未返回回执，已自动释放队列";
+                                item.updatedAtMs = nowMs;
+                                agent_dock::SaveReviewQueueItem(queueDir, item);
+                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatched-timeout",
+                                    L"request_id=" + agent_dock::review_detail::Utf8ToWide(item.requestId) +
+                                    L" kind=" + agent_dock::review_detail::Utf8ToWide(item.kind) +
+                                    L" age_ms=" + std::to_wstring(ageMs) +
+                                    L" hard=" + (hardTimeout ? L"true" : L"false"));
+                                if (isAuto && !item.scheduleId.empty())
+                                {
+                                    Json::Value recParams(Json::objectValue);
+                                    recParams["schedule_id"] = item.scheduleId;
+                                    recParams["request_id"] = item.requestId;
+                                    recParams["verdict"] = "failed";
+                                    recParams["summary"] = item.comments;
+                                    recParams["completed_at_ms"] = Json::UInt64(nowMs);
+                                    CallDockScheduleRpc("schedule.record_result", recParams);
+                                }
+                                continue;
+                            }
+                            dispatchedIds.insert(item.requestId);
+                        }
                         if (item.kind == "scheduled_task" && item.status == "reviewed")
                         {
                             Json::Value recParams(Json::objectValue);
@@ -2643,7 +2835,7 @@ namespace winrt::TerminalApp::implementation
                             recParams["request_id"] = item.requestId;
                             recParams["verdict"] = item.verdict.empty() ? "completed" : item.verdict;
                             recParams["summary"] = !item.reply.empty() ? item.reply : item.comments;
-                            recParams["completed_at_ms"] = Json::UInt64(item.updatedAtMs ? item.updatedAtMs : agent_dock::review_detail::NowMs());
+                            recParams["completed_at_ms"] = Json::UInt64(item.updatedAtMs ? item.updatedAtMs : nowMs);
                             const auto recRes = CallDockScheduleRpc("schedule.record_result", recParams);
                             if (recRes.ok())
                             {
@@ -2664,7 +2856,8 @@ namespace winrt::TerminalApp::implementation
                     }
                     if (!items.empty())
                     {
-                        nextPending = agent_dock::SelectNextPendingReview(items);
+                        nextBotPending = agent_dock::SelectNextPendingForLane(items, false);
+                        nextAutoPending = agent_dock::SelectNextPendingForLane(items, true);
                         for (const auto& item : agent_dock::SelectReviewedItems(items))
                         {
                             if (item.kind != "scheduled_task") reviewedItems.push_back(item);
@@ -2675,7 +2868,7 @@ namespace winrt::TerminalApp::implementation
 
                 if (const auto dispatcher = queue.get())
                 {
-                    dispatcher.TryEnqueue([weak, queueDir, enabledSchedules, activeQueueCount, next = std::move(nextPending), reviewed = std::move(reviewedItems)] {
+                    dispatcher.TryEnqueue([weak, queueDir, enabledSchedules, activeQueueCount, nextBot = std::move(nextBotPending), nextAuto = std::move(nextAutoPending), reviewed = std::move(reviewedItems), dispatchedIds = std::move(dispatchedIds)] {
                         const auto page = weak.get();
                         if (!page) return;
                         const auto releaseFlag = wil::scope_exit([&] {
@@ -2685,16 +2878,44 @@ namespace winrt::TerminalApp::implementation
                         {
                             page->_DockUpdateAutomationBadge(enabledSchedules, activeQueueCount);
                             if (!page->_dockWorkbench) return;
-                            if (!next && reviewed.empty()) return;
+
+                            // 0. 投递后 5 秒未触发 bot-turn-started 且目标会话仍空闲时，自动补发 1 次单独 \r。
+                            const uint64_t nowMs = agent_dock::review_detail::NowMs();
+                            const auto checkEnterRetry = [&](std::optional<TerminalPage::DockDispatchWatch>& watch,
+                                                             bool isAutomation,
+                                                             uint64_t currentGen,
+                                                             const wchar_t* laneName) {
+                                if (!watch) return;
+                                if (!dispatchedIds.contains(watch->requestId) || currentGen != watch->botGeneration ||
+                                    !page->_DockIsBotLaneIdle(isAutomation))
+                                {
+                                    watch.reset();
+                                    return;
+                                }
+                                if (!watch->retried && nowMs >= watch->dispatchedAtMs &&
+                                    (nowMs - watch->dispatchedAtMs) >= agent_dock::kDispatchEnterRetryDelayMs)
+                                {
+                                    watch->retried = true;
+                                    if (page->_DockRetryBotLaneEnter(isAutomation, watch->botGeneration))
+                                    {
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "dispatch-enter-retry",
+                                            L"lane=" + std::wstring{ laneName } +
+                                            L" request_id=" + agent_dock::review_detail::Utf8ToWide(watch->requestId));
+                                    }
+                                }
+                            };
+                            checkEnterRetry(page->_dockBotDispatchWatch, false, page->_dockBotGeneration, L"bot");
+                            checkEnterRetry(page->_dockAutomationDispatchWatch, true, page->_dockAutomationBotGeneration, L"automation");
+
+                            if (!nextBot && !nextAuto && reviewed.empty()) return;
                             const auto sidebar = get_self<implementation::DockSidebar>(page->DockNavigation());
 
-                            // 1. 投递 pending 任务给助手（串行 FIFO；仅在两阶段均成功后落盘 dispatched）。
-                            if (next && page->_dockDispatchingRequestId.empty())
+                            // 1A. 助手通道：投递 review / message 给「我的助手」（独立 FIFO）。
+                            if (nextBot && page->_dockDispatchingRequestId.empty())
                             {
                                 if (page->_dockBot)
                                 {
-                                    // 发送前二次核验文件仍存在且仍为 pending（防旧快照投递已删任务）。
-                                    const auto fresh = agent_dock::LoadReviewQueueItem(queueDir, next->requestId);
+                                    const auto fresh = agent_dock::LoadReviewQueueItem(queueDir, nextBot->requestId);
                                     if (fresh && fresh->status == "pending")
                                     {
                                         const auto prompt = agent_dock::FormatBotReviewPrompt(*fresh);
@@ -2715,26 +2936,27 @@ namespace winrt::TerminalApp::implementation
                                                 const auto sb = get_self<implementation::DockSidebar>(self->DockNavigation());
                                                 if (outcome == DockSubmitOutcome::Submitted)
                                                 {
+                                                    const uint64_t ts = agent_dock::review_detail::NowMs();
                                                     if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
                                                     {
                                                         cur->status = "dispatched";
-                                                        cur->updatedAtMs = agent_dock::review_detail::NowMs();
+                                                        cur->updatedAtMs = ts;
                                                         agent_dock::SaveReviewQueueItem(queueDir, *cur);
                                                     }
+                                                    self->_dockBotDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, botGen, false };
                                                     self->_dockReviewWakePendingId.clear();
                                                     self->_dockLastReviewDeferKey.clear();
                                                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
-                                                        L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
+                                                        L"lane=bot request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
                                                         L" kind=" + agent_dock::review_detail::Utf8ToWide(reqKind) +
                                                         L" title=" + agent_dock::review_detail::Utf8ToWide(reqTitle));
                                                     const std::wstring prefix = reqKind == "message"
                                                         ? L"已将消息投递给助手："
-                                                        : (reqKind == "scheduled_task" ? L"已将定时任务投递给助手：" : L"已将 Review 请求投递给助手：");
+                                                        : L"已将 Review 请求投递给助手：";
                                                     sb->StatusText().Text(hstring{ prefix + agent_dock::review_detail::Utf8ToWide(reqTitle) });
                                                 }
                                                 else if (outcome == DockSubmitOutcome::BodyOnlySkippedEnter)
                                                 {
-                                                    // 阶段 1 已写正文但阶段 2 跳过回车：记 failed 释放 FIFO，禁止盲目重发正文。
                                                     if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
                                                     {
                                                         cur->status = "failed";
@@ -2749,26 +2971,26 @@ namespace winrt::TerminalApp::implementation
                                         if (!started)
                                         {
                                             page->_dockDispatchingRequestId.clear();
-                                            const auto deferKey = next->requestId + "|" + blockReason;
+                                            const auto deferKey = nextBot->requestId + "|" + blockReason;
                                             if (page->_dockLastReviewDeferKey != deferKey)
                                             {
                                                 page->_dockLastReviewDeferKey = deferKey;
                                                 agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
-                                                    L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
+                                                    L"lane=bot request_id=" + agent_dock::review_detail::Utf8ToWide(nextBot->requestId) +
                                                     L" reason=" + agent_dock::review_detail::Utf8ToWide(blockReason));
                                             }
                                         }
                                     }
                                 }
-                                else if (page->_dockReviewWakePendingId != next->requestId)
+                                else if (page->_dockReviewWakePendingId != nextBot->requestId)
                                 {
-                                    page->_dockReviewWakePendingId = next->requestId;
+                                    page->_dockReviewWakePendingId = nextBot->requestId;
                                     const auto state = agent_dock::LoadBotState();
                                     const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
                                     if (!state.agent.empty() && paths.contains(state.agent))
                                     {
                                         agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-wake-bot",
-                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) +
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(nextBot->requestId) +
                                             L" agent=" + state.agent);
                                         sidebar->StatusText().Text(L"收到助手任务，正在唤醒助手…");
                                         page->_DockOpenBot(paths.at(state.agent), [weak](std::wstring message) {
@@ -2778,14 +3000,111 @@ namespace winrt::TerminalApp::implementation
                                     }
                                     else
                                     {
-                                        const auto deferKey = next->requestId + "|bot_not_configured";
+                                        const auto deferKey = nextBot->requestId + "|bot_not_configured";
                                         if (page->_dockLastReviewDeferKey != deferKey)
                                         {
                                             page->_dockLastReviewDeferKey = deferKey;
                                             agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
-                                                L"request_id=" + agent_dock::review_detail::Utf8ToWide(next->requestId) + L" reason=bot_not_configured");
+                                                L"lane=bot request_id=" + agent_dock::review_detail::Utf8ToWide(nextBot->requestId) + L" reason=bot_not_configured");
                                         }
-                                        sidebar->StatusText().Text(L"收到助手任务，请先在 Bots 中配置助手");
+                                        sidebar->StatusText().Text(L"收到助手任务，请先在「我的助手」中配置 Agent");
+                                    }
+                                }
+                            }
+
+                            // 1B. 自动化通道：定时任务独立投递给「自动化」会话，与「我的助手」完全隔离。
+                            if (nextAuto && page->_dockAutomationDispatchingRequestId.empty())
+                            {
+                                if (page->_dockAutomationBot)
+                                {
+                                    const auto fresh = agent_dock::LoadReviewQueueItem(queueDir, nextAuto->requestId);
+                                    if (fresh && fresh->status == "pending")
+                                    {
+                                        const auto prompt = agent_dock::FormatBotReviewPrompt(*fresh);
+                                        const auto reqId = fresh->requestId;
+                                        const auto reqTitle = fresh->title;
+                                        const uint64_t autoGen = page->_dockAutomationBotGeneration;
+                                        std::string blockReason;
+                                        page->_dockAutomationDispatchingRequestId = reqId;
+                                        const bool started = page->_DockSendInputToAutomationIfIdle(
+                                            hstring{ prompt },
+                                            &blockReason,
+                                            reqId,
+                                            [weak, queueDir, reqId, reqTitle, autoGen](DockSubmitOutcome outcome) {
+                                                const auto self = weak.get();
+                                                if (!self) return;
+                                                if (self->_dockAutomationDispatchingRequestId == reqId) self->_dockAutomationDispatchingRequestId.clear();
+                                                const auto sb = get_self<implementation::DockSidebar>(self->DockNavigation());
+                                                if (outcome == DockSubmitOutcome::Submitted)
+                                                {
+                                                    const uint64_t ts = agent_dock::review_detail::NowMs();
+                                                    if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
+                                                    {
+                                                        cur->status = "dispatched";
+                                                        cur->updatedAtMs = ts;
+                                                        agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                    }
+                                                    self->_dockAutomationDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, autoGen, false };
+                                                    self->_dockAutomationWakePendingId.clear();
+                                                    self->_dockLastAutomationDeferKey.clear();
+                                                    agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
+                                                        L"lane=automation request_id=" + agent_dock::review_detail::Utf8ToWide(reqId) +
+                                                        L" kind=scheduled_task title=" + agent_dock::review_detail::Utf8ToWide(reqTitle));
+                                                    sb->StatusText().Text(hstring{ L"已将定时任务投递给自动化会话：" + agent_dock::review_detail::Utf8ToWide(reqTitle) });
+                                                }
+                                                else if (outcome == DockSubmitOutcome::BodyOnlySkippedEnter)
+                                                {
+                                                    if (auto cur = agent_dock::LoadReviewQueueItem(queueDir, reqId); cur && cur->status == "pending")
+                                                    {
+                                                        cur->status = "failed";
+                                                        cur->verdict = "failed";
+                                                        cur->comments = "正文已写入自动化会话但未完成回车提交，已标记失败。";
+                                                        cur->updatedAtMs = agent_dock::review_detail::NowMs();
+                                                        agent_dock::SaveReviewQueueItem(queueDir, *cur);
+                                                    }
+                                                    sb->StatusText().Text(L"定时任务正文已写入但未完成回车提交，已标记失败以免阻塞队列");
+                                                }
+                                            });
+                                        if (!started)
+                                        {
+                                            page->_dockAutomationDispatchingRequestId.clear();
+                                            const auto deferKey = nextAuto->requestId + "|" + blockReason;
+                                            if (page->_dockLastAutomationDeferKey != deferKey)
+                                            {
+                                                page->_dockLastAutomationDeferKey = deferKey;
+                                                agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
+                                                    L"lane=automation request_id=" + agent_dock::review_detail::Utf8ToWide(nextAuto->requestId) +
+                                                    L" reason=" + agent_dock::review_detail::Utf8ToWide(blockReason));
+                                            }
+                                        }
+                                    }
+                                }
+                                else if (page->_dockAutomationWakePendingId != nextAuto->requestId)
+                                {
+                                    page->_dockAutomationWakePendingId = nextAuto->requestId;
+                                    const auto state = agent_dock::LoadAutomationBotState();
+                                    const auto& paths = page->_dockWorkbenchSnapshot.botExecutables;
+                                    if (!state.agent.empty() && paths.contains(state.agent))
+                                    {
+                                        agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-wake-automation",
+                                            L"request_id=" + agent_dock::review_detail::Utf8ToWide(nextAuto->requestId) +
+                                            L" agent=" + state.agent);
+                                        sidebar->StatusText().Text(L"收到定时任务，正在后台唤醒自动化会话…");
+                                        page->_DockOpenAutomationBot(paths.at(state.agent), [weak](std::wstring message) {
+                                            if (const auto self = weak.get())
+                                                get_self<implementation::DockSidebar>(self->DockNavigation())->StatusText().Text(hstring{ message });
+                                        }, state.agent, false);
+                                    }
+                                    else
+                                    {
+                                        const auto deferKey = nextAuto->requestId + "|automation_not_configured";
+                                        if (page->_dockLastAutomationDeferKey != deferKey)
+                                        {
+                                            page->_dockLastAutomationDeferKey = deferKey;
+                                            agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-review", "review-dispatch-deferred",
+                                                L"lane=automation request_id=" + agent_dock::review_detail::Utf8ToWide(nextAuto->requestId) + L" reason=automation_not_configured");
+                                        }
+                                        sidebar->StatusText().Text(L"收到定时任务，请先为「自动化」配置 Agent");
                                     }
                                 }
                             }
@@ -3605,19 +3924,36 @@ namespace winrt::TerminalApp::implementation
                             row.Children().Append(info);
 
                             Button removeBtn;
-                            removeBtn.Content(box_value(item.status == "pending" ? L"取消" : L"删除"));
+                            removeBtn.Content(box_value(item.status == "dispatched" ? L"强制取消" : (item.status == "pending" ? L"取消" : L"删除")));
                             removeBtn.VerticalAlignment(VerticalAlignment::Center);
                             removeBtn.Margin(Windows::UI::Xaml::Thickness{ 8, 0, 0, 0 });
                             const auto reqId = item.requestId;
-                            removeBtn.Click([weak, queueDir, reqId, weakRefreshQueue](auto&&, auto&&) {
+                            const auto itemKind = item.kind;
+                            const auto itemScheduleId = item.scheduleId;
+                            const auto itemStatus = item.status;
+                            removeBtn.Click([weak, queueDir, reqId, itemKind, itemScheduleId, itemStatus, weakRefreshQueue](auto&&, auto&&) {
                                 if (agent_dock::DeleteReviewQueueItem(queueDir, reqId))
                                 {
                                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "queue-item-deleted",
                                         L"request_id=" + agent_dock::review_detail::Utf8ToWide(reqId));
+                                    if (itemKind == "scheduled_task" && !itemScheduleId.empty() && (itemStatus == "dispatched" || itemStatus == "pending"))
+                                    {
+                                        std::thread([itemScheduleId, reqId]() {
+                                            Json::Value recParams(Json::objectValue);
+                                            recParams["schedule_id"] = itemScheduleId;
+                                            recParams["request_id"] = reqId;
+                                            recParams["verdict"] = "failed";
+                                            recParams["summary"] = "用户手动强制取消在途任务";
+                                            recParams["completed_at_ms"] = Json::UInt64(agent_dock::review_detail::NowMs());
+                                            CallDockScheduleRpc("schedule.record_result", recParams);
+                                        }).detach();
+                                    }
                                     if (const auto self = weak.get())
                                     {
                                         self->_dockReviewWakePendingId.clear();
+                                        self->_dockAutomationWakePendingId.clear();
                                         self->_dockLastReviewDeferKey.clear();
+                                        self->_dockLastAutomationDeferKey.clear();
                                     }
                                     if (auto fn = weakRefreshQueue.lock()) (*fn)();
                                 }
@@ -4535,7 +4871,11 @@ namespace winrt::TerminalApp::implementation
             if (const auto self = weak.get())
             {
                 const auto nav = get_self<implementation::DockSidebar>(self->DockNavigation());
-                nav->AllowDesktopBox().IsChecked(false);
+                const std::wstring currentUrl{ nav->RemoteSyncUrlBox().Text() };
+                if (currentUrl != nav->Settings().remoteSync.serverUrl)
+                {
+                    nav->AllowDesktopBox().IsChecked(false);
+                }
             }
         });
         sidebar->RemoteSyncSaveButton().Click([weak](auto&&, auto&&) {
@@ -5194,6 +5534,48 @@ namespace winrt::TerminalApp::implementation
         catch (...)
         {
             notify(L"助手打开失败，请检查 CLI 和助手配置。");
+        }
+    }
+
+    // 左键点击「自动化」：打开或聚焦独立的自动化终端会话，查看定时任务上下文。
+    void TerminalPage::_DockTriggerAutomation()
+    {
+        using namespace agent_dock;
+        const auto nav = get_self<implementation::DockSidebar>(DockNavigation());
+        const auto notify = [weak = get_weak()](std::wstring message) {
+            if (const auto page = weak.get())
+            {
+                const auto sb = get_self<implementation::DockSidebar>(page->DockNavigation());
+                if (!message.empty()) sb->StatusText().Text(message);
+            }
+        };
+        try
+        {
+            if (!_dockAutomationBot && RequestAutomationBotFocus())
+            {
+                _HideDockHome(false);
+                return;
+            }
+            const auto state = LoadAutomationBotState();
+            const auto& paths = _dockWorkbenchSnapshot.botExecutables;
+            switch (DecideBot(!!_dockAutomationBot, paths.contains(state.agent)))
+            {
+            case BotAction::Focus:
+                _HideDockHome(false);
+                _DockOpenAutomationBot({}, notify, {}, true);
+                break;
+            case BotAction::Open:
+                _HideDockHome(false);
+                _DockOpenAutomationBot(paths.at(state.agent), notify, state.agent, true);
+                break;
+            case BotAction::Configure:
+                nav->AutomationAgentSwitchMenu().ShowAt(nav->AutomationButton());
+                break;
+            }
+        }
+        catch (...)
+        {
+            notify(L"自动化会话打开失败，请检查 CLI 和自动化配置。");
         }
     }
 

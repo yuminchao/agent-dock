@@ -32,6 +32,7 @@ namespace agent_dock::remote_projects
         Session target;
         std::shared_ptr<DockRemoteSync::Ticket> ticket;
         Grid panel;
+        Border statusBanner;
         TextBlock status;
         TextBox reply;
         Viewbox screen;
@@ -44,6 +45,14 @@ namespace agent_dock::remote_projects
         std::string tail;
         std::wstring deferred;
         bool initialized{}, focusRequested{ true };
+
+        // 更新异常/连接中状态提示条：正常连接时自动隐藏以保持沉浸式终端体验。
+        void SetBanner(const wchar_t* reason)
+        {
+            const bool show = reason && *reason != L'\0';
+            status.Text(show ? reason : L"");
+            statusBanner.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+        }
 
         // 逐帧解码并保留不完整的 UTF-8 尾部。Args: encoded 为服务器 Base64 数据。
         void Output(const std::wstring& encoded)
@@ -124,7 +133,7 @@ namespace agent_dock::remote_projects
             view.ready = view.pending = false;
             view.reply.Text(L"");
             view.reply.IsEnabled(false);
-            view.status.Text(reason);
+            view.SetBanner(reason);
             ReleaseTicket(view);
         }
 
@@ -178,7 +187,7 @@ namespace agent_dock::remote_projects
                     {
                         view.ticket = std::make_shared<DockRemoteSync::Ticket>();
                         view.pending = Send(view, "subscribe");
-                        view.status.Text(view.pending ? L"等待快照" : L"订阅失败");
+                        view.SetBanner(view.pending ? L"正在连接远程会话..." : L"订阅失败");
                     }
                     return;
                 }
@@ -225,7 +234,7 @@ namespace agent_dock::remote_projects
         }
     }
 
-    void OpenView(RemoteWindow& window, const Session& session, const std::wstring& title)
+    void OpenView(RemoteWindow& window, const Session& session, const std::wstring& /*title*/)
     {
         std::shared_ptr<View> selected;
         HideViews(window);
@@ -247,48 +256,37 @@ namespace agent_dock::remote_projects
         window.views.push_back(view);
         auto panel = view->panel;
         Grid::SetRow(panel, 2);
-        panel.Background(window.host.get().FindName(L"DockHome").as<Grid>().Background());
+        const auto bgColor = window.settings.DefaultBackground();
+        panel.Background(Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(255, bgColor.R, bgColor.G, bgColor.B) });
         for (auto unit : { GridUnitType::Auto, GridUnitType::Star, GridUnitType::Auto })
         {
             RowDefinition row;
             row.Height({ 1, unit });
             panel.RowDefinitions().Append(row);
         }
-        Grid bar;
-        for (auto unit : { GridUnitType::Auto, GridUnitType::Star, GridUnitType::Auto })
-        {
-            ColumnDefinition column;
-            column.Width({ 1, unit });
-            bar.ColumnDefinitions().Append(column);
-        }
-        Button close;
-        close.Content(box_value(L"关闭"));
-        TextBlock label;
-        label.Text(title);
-        label.TextTrimming(TextTrimming::CharacterEllipsis);
-        label.VerticalAlignment(VerticalAlignment::Center);
         view->status.VerticalAlignment(VerticalAlignment::Center);
-        Grid::SetColumn(label, 1);
-        Grid::SetColumn(view->status, 2);
-        bar.ColumnSpacing(12);
-        bar.Children().Append(close);
-        bar.Children().Append(label);
-        bar.Children().Append(view->status);
-        panel.Children().Append(bar);
+        view->status.FontSize(12);
+        view->status.Opacity(0.85);
+        view->status.TextTrimming(TextTrimming::CharacterEllipsis);
+        view->statusBanner.Padding({ 12, 5, 12, 5 });
+        view->statusBanner.Background(Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(32, 255, 255, 255) });
+        view->statusBanner.Child(view->status);
+        view->statusBanner.Visibility(Visibility::Collapsed);
+        Grid::SetRow(view->statusBanner, 0);
+        panel.Children().Append(view->statusBanner);
         Grid::SetRow(view->screen, 1);
+        view->screen.HorizontalAlignment(HorizontalAlignment::Stretch);
+        view->screen.VerticalAlignment(VerticalAlignment::Stretch);
         panel.Children().Append(view->screen);
         Grid::SetRow(view->reply, 2);
         view->reply.IsEnabled(false);
-        view->reply.PlaceholderText(L"回复");
+        view->reply.PlaceholderText(L"回复远程会话（Enter 发送，Shift+Enter 换行）");
         view->reply.AcceptsReturn(true);
         view->reply.MaxHeight(160);
+        view->reply.Margin({ 8, 6, 8, 8 });
         panel.Children().Append(view->reply);
         const auto weak = window.weak_from_this();
         const std::weak_ptr<View> target = view;
-        close.Click([weak, target](auto&&, auto&&) {
-            auto owner = weak.lock();
-            if (auto item = target.lock(); owner && item) owner->Close(*item);
-        });
         view->reply.PreviewKeyDown([weak, target](auto&&, const Input::KeyRoutedEventArgs& args) {
             auto owner = weak.lock();
             auto item = target.lock();
@@ -321,7 +319,7 @@ namespace agent_dock::remote_projects
             owner->Refresh(*item, state, catalog);
             if (!CanReply(item->reply.FocusState() != FocusState::Unfocused && item->panel.Visibility() == Visibility::Visible,
                           item->ready, state.state == DesktopState::Ready, !item->replaced)) return;
-            if (!owner->Send(*item, "desktop_input", data)) item->status.Text(L"发送失败");
+            if (!owner->Send(*item, "desktop_input", data)) item->SetBanner(L"发送失败");
             else if (args.Key() == VirtualKey::Enter) item->reply.Text(L"");
         });
         window.host.get().Children().Append(panel);
@@ -407,7 +405,7 @@ namespace agent_dock::remote_projects
                         current->initialized = true;
                         current->Flush();
                         current->ready = true;
-                        current->status.Text(L"已连接");
+                        current->SetBanner(L"");
                         current->reply.IsEnabled(true);
                         if (std::exchange(current->focusRequested, false) && current->panel.Visibility() == Visibility::Visible)
                             current->reply.Focus(FocusState::Programmatic);
@@ -417,7 +415,7 @@ namespace agent_dock::remote_projects
                 }
                 if (view.subscription != id) continue;
                 if (type == L"output") view.Output(Field(row, "data"));
-                if (type == L"desktop_error") view.status.Text(L"发送失败");
+                if (type == L"desktop_error") view.SetBanner(L"发送失败");
             }
             catch (const std::length_error&)
             {

@@ -425,12 +425,20 @@ namespace winrt::TerminalApp::implementation
             std::string sourceTag,
             std::string requestId,
             bool requireBotMatch,
-            std::function<void(DockSubmitOutcome)> onComplete = {});
+            std::function<void(DockSubmitOutcome)> onComplete = {},
+            bool isAutomationBot = false);
         bool _DockSendInputToBotIfIdle(
             const hstring& text,
             std::string* blockReason = nullptr,
             std::string requestId = {},
             std::function<void(DockSubmitOutcome)> onComplete = {});
+        bool _DockSendInputToAutomationIfIdle(
+            const hstring& text,
+            std::string* blockReason = nullptr,
+            std::string requestId = {},
+            std::function<void(DockSubmitOutcome)> onComplete = {});
+        bool _DockIsBotLaneIdle(bool isAutomation) const noexcept;
+        bool _DockRetryBotLaneEnter(bool isAutomation, uint64_t expectedGen) noexcept;
         void _DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept;
         void _DockUploadLogs(bool silent = false);
         void _DockSyncAutoLogUploadTimer();
@@ -447,14 +455,28 @@ namespace winrt::TerminalApp::implementation
         std::atomic<bool> _dockReviewPollInFlight{ false };
         std::atomic<bool> _dockLogUploadInFlight{ false };
         std::string _dockReviewWakePendingId;
+        std::string _dockAutomationWakePendingId;
         std::string _dockLastReviewDeferKey;
+        std::string _dockLastAutomationDeferKey;
         std::string _dockLastReviewDeliverDeferKey;
+        std::string _dockLastScheduleTickFailKey;
         std::string _dockDispatchingRequestId;
+        std::string _dockAutomationDispatchingRequestId;
+        struct DockDispatchWatch
+        {
+            std::string requestId;
+            uint64_t dispatchedAtMs{};
+            uint64_t botGeneration{};
+            bool retried{};
+        };
+        std::optional<DockDispatchWatch> _dockBotDispatchWatch;
+        std::optional<DockDispatchWatch> _dockAutomationDispatchWatch;
         std::unordered_set<std::string> _dockDeliveringRequestIds;
         std::unordered_set<uint64_t> _dockTerminalSubmitInFlight;
         std::unordered_map<uint64_t, uint64_t> _dockTerminalUserInputSeq;
         std::unordered_map<uint64_t, int> _dockTerminalSelfInputDepth;
         uint64_t _dockBotGeneration{ 0 };
+        uint64_t _dockAutomationBotGeneration{ 0 };
         std::atomic<uint64_t> _dockLastScheduleTickMs{ 0 };
         std::atomic<size_t> _dockCachedEnabledSchedules{ 0 };
         struct DockCachedSessionRow
@@ -662,6 +684,7 @@ namespace winrt::TerminalApp::implementation
         std::optional<agent_dock::NativeTerminal> _DockHostOpen(const agent_dock::TerminalOpenRequest& request, const agent_dock::ConsumedPlan& plan, const std::shared_ptr<const agent_dock::TerminalContext>& context);
         struct BotWindow;
         std::shared_ptr<BotWindow> _dockBot;
+        std::shared_ptr<BotWindow> _dockAutomationBot;
         // 打开或聚焦独立助手。Args: executable 为已配置的客户端路径，notify 接收失败说明。
         safe_void_coroutine _DockOpenBot(std::wstring executable, std::function<void(std::wstring)> notify,
                                         std::wstring targetAgent = {}, std::wstring expectedAgent = {}, bool rebuild = false,
@@ -670,6 +693,12 @@ namespace winrt::TerminalApp::implementation
         // 运行中切换助手 Agent 前弹出二次确认框，用户确认后触发交接。
         // Args: executable 为目标 CLI 路径；targetAgent 为目标标识；targetName 为展示名称；notify 接收状态提示。
         safe_void_coroutine _DockConfirmSwitchBotAgent(std::wstring executable, std::wstring targetAgent, std::wstring targetName, std::function<void(std::wstring)> notify);
+        // 打开或聚焦「自动化」独立终端会话（与「我的助手」完全隔离）。
+        void _DockTriggerAutomation();
+        safe_void_coroutine _DockOpenAutomationBot(std::wstring executable, std::function<void(std::wstring)> notify,
+                                                   std::wstring expectedAgent = {}, bool focusTab = true);
+        void _DockSwitchAutomationAgent(std::wstring executable, std::wstring targetAgent, std::function<void(std::wstring)> notify);
+        safe_void_coroutine _DockConfirmSwitchAutomationAgent(std::wstring executable, std::wstring targetAgent, std::wstring targetName, std::function<void(std::wstring)> notify);
         // Args: agent 为客户端，native 为绑定 ID。Returns: 记录文件是否已确认缺失。
         static bool _DockBotSourceMissing(const std::wstring& agent, const std::wstring& native) noexcept;
         std::wstring _dockFailedAgent, _dockFailedNative;
