@@ -5146,7 +5146,7 @@ namespace winrt::TerminalApp::implementation
     // 打开、聚焦或配置「我的助手」，供侧栏与首页快捷动作共用。
     void TerminalPage::_DockTriggerBot()
     {
-        using namespace agent_dock::bot;
+        using namespace agent_dock;
         const auto nav = get_self<implementation::DockSidebar>(DockNavigation());
         const auto notify = [weak = get_weak()](std::wstring message) {
             if (const auto page = weak.get())
@@ -5505,11 +5505,11 @@ namespace winrt::TerminalApp::implementation
         {
             if (sessions.Items().Size() >= kMaxHomeSessions) break;
             if (!seenSessionIds.insert(session.appSessionId).second) continue;
-            auto kind = agent_dock::AgentKind::Terminal;
+            auto kind = agent_dock::AgentKind::Codex;
             for (const auto& ws : _dockWorkbenchSnapshot.workspaces)
                 if (ws.id == session.workspaceId)
                     for (const auto& ag : ws.agents)
-                        if (ag.id == session.agentId) kind = ag.kind;
+                        if (ag.agentId == session.agentId) kind = ag.kind;
             appendSession(session.appSessionId,
                           session.name,
                           session.workspaceName + L" · " + session.agentName,
@@ -5900,7 +5900,7 @@ namespace winrt::TerminalApp::implementation
                     for (const auto& session : agent.sessions)
                         if (session.openingOperationId == _dockPendingSession->context.operationId)
                             _dockPendingSession->context.target = session.key;
-        _RefreshDockHome(DockHome().Visibility() == Visibility::Visible);
+        _RefreshDockHome(DockHome().Visibility() == Windows::UI::Xaml::Visibility::Visible);
         const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
         const bool ready = _dockWorkbenchSnapshot.modelPhase == agent_dock::WorkbenchModelPhase::Ready;
         sidebar->AddWorkspaceButton().IsEnabled(ready);
