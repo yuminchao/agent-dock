@@ -439,6 +439,7 @@ namespace winrt::TerminalApp::implementation
             std::function<void(DockSubmitOutcome)> onComplete = {});
         bool _DockIsBotLaneIdle(bool isAutomation) const noexcept;
         bool _DockRetryBotLaneEnter(bool isAutomation, uint64_t expectedGen) noexcept;
+        void _DockSyncTopNavSelection() noexcept;
         void _DockUpdateAutomationBadge(size_t enabledSchedules, size_t activeQueue) noexcept;
         void _DockUploadLogs(bool silent = false);
         void _DockSyncAutoLogUploadTimer();
@@ -467,7 +468,7 @@ namespace winrt::TerminalApp::implementation
             std::string requestId;
             uint64_t dispatchedAtMs{};
             uint64_t botGeneration{};
-            bool retried{};
+            int retryCount{};
         };
         std::optional<DockDispatchWatch> _dockBotDispatchWatch;
         std::optional<DockDispatchWatch> _dockAutomationDispatchWatch;

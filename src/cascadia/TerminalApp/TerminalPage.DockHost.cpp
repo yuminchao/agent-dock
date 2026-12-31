@@ -117,9 +117,9 @@ namespace winrt::TerminalApp::implementation
             control.SendInput(hstring{ body });
         }
 
-        // 阶段 2（延迟 200ms 切回 UI 线程）：二次校验后单独发送回车提交。
+        // 阶段 2（按正文长度自适应延迟 350~800ms 切回 UI 线程）：二次校验后单独发送回车提交。
         winrt::apartment_context ui;
-        co_await winrt::resume_after(agent_dock::kDockSubmitEnterDelay);
+        co_await winrt::resume_after(agent_dock::ComputeSubmitEnterDelay(body.size()));
         co_await ui;
 
         const auto page = weakPage.get();
@@ -302,6 +302,44 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
+    // 统一同步侧栏顶级三项（「首页」「我的助手」「自动化」）的互斥选中态。
+    void TerminalPage::_DockSyncTopNavSelection() noexcept
+    {
+        try
+        {
+            const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation());
+            if (!sidebar) return;
+            using TopNavItem = implementation::DockSidebar::TopNavItem;
+            if (DockHome().Visibility() == Windows::UI::Xaml::Visibility::Visible)
+            {
+                sidebar->SetTopNavSelection(TopNavItem::Home);
+                return;
+            }
+            if (const auto tab = _GetFocusedTab())
+            {
+                if (const auto impl = _GetTabImpl(tab))
+                {
+                    if (const auto activeCtrl = impl->GetActiveTerminalControl())
+                    {
+                        const uint64_t cid = activeCtrl.ContentId();
+                        if (_dockBot && _dockBot->control && _dockBot->control.ContentId() == cid)
+                        {
+                            sidebar->SetTopNavSelection(TopNavItem::Bot);
+                            return;
+                        }
+                        if (_dockAutomationBot && _dockAutomationBot->control && _dockAutomationBot->control.ContentId() == cid)
+                        {
+                            sidebar->SetTopNavSelection(TopNavItem::Automation);
+                            return;
+                        }
+                    }
+                }
+            }
+            sidebar->SetTopNavSelection(TopNavItem::None);
+        }
+        catch (...) {}
+    }
+
     // 直接切换「自动化」独立会话的 Agent：持久化新选择、关闭旧自动化终端并以新 Agent 重新打开。
     void TerminalPage::_DockSwitchAutomationAgent(std::wstring executable, std::wstring targetAgent, std::function<void(std::wstring)> notify)
     {
@@ -350,6 +388,7 @@ namespace winrt::TerminalApp::implementation
                 FocusTab(tab);
                 impl->GetRootPane()->FocusPane(target);
                 _FocusCurrentTab(true);
+                _DockSyncTopNavSelection();
                 co_return;
             }
             notify(L"自动化会话正在关闭。");
@@ -540,7 +579,10 @@ namespace winrt::TerminalApp::implementation
                         }
                         if (const auto active = owner.lock()) active->activity.Pasted(args.Text());
                     });
-                    if (bot->context && bot->context->client.kind != AgentKind::Codex && bot->context->client.kind != AgentKind::ClaudeCode)
+                    // 新建模式的自动化会话（尚无 nativeId）或非 Codex/ClaudeCode 助手在终端就绪后即允许首投，
+                    // 避免 Codex 首启未收到首条消息前不写 rollout 导致 automation_not_bound 鸡生蛋死锁。
+                    if (bot->resumeId.empty() ||
+                        (bot->context && bot->context->client.kind != AgentKind::Codex && bot->context->client.kind != AgentKind::ClaudeCode))
                     {
                         {
                             std::lock_guard lock{ bot->gate };
@@ -548,6 +590,7 @@ namespace winrt::TerminalApp::implementation
                         }
                         bot->activity.Stored();
                     }
+                    self->_DockSyncTopNavSelection();
                     co_return;
                 }
             }
@@ -621,6 +664,7 @@ namespace winrt::TerminalApp::implementation
                 FocusTab(tab);
                 impl->GetRootPane()->FocusPane(target);
                 _FocusCurrentTab(true);
+                _DockSyncTopNavSelection();
                 co_return;
             }
             notify(L"助手终端正在关闭。");
@@ -942,6 +986,7 @@ namespace winrt::TerminalApp::implementation
                         });
                         timer.Start();
                     }
+                    if (!switching) self->_DockSyncTopNavSelection();
                     co_return;
                 }
             }
@@ -1079,6 +1124,7 @@ namespace winrt::TerminalApp::implementation
             _dockBot.reset();
             ++_dockBotGeneration;
             _dockBotDispatchWatch.reset();
+            _DockSyncTopNavSelection();
             try { _DockCancelBotTransfer(); } catch (...) { LOG_CAUGHT_EXCEPTION(); }
         }
         if (_dockAutomationBot && _dockAutomationBot->terminal &&
@@ -1087,6 +1133,7 @@ namespace winrt::TerminalApp::implementation
             _dockAutomationBot.reset();
             ++_dockAutomationBotGeneration;
             _dockAutomationDispatchWatch.reset();
+            _DockSyncTopNavSelection();
         }
     }
 

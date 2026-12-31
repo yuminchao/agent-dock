@@ -1,5 +1,6 @@
 import path from 'node:path';
-import { realpath, stat } from 'node:fs/promises';
+import os from 'node:os';
+import { realpath, stat, readFile, mkdir, writeFile, rename, unlink } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { runProcess } from '../common/process.mjs';
 import { createOwnedPlan, cleanupOwnedPlan, memoryBridgeArgs } from '../common/resources.mjs';
@@ -9,6 +10,43 @@ import { listSessions as readCatalog } from './antigravity-catalog.mjs';
 
 const failure = code => Object.assign(new Error(code), { code });
 export const conversationIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const cacheKey = file => path.resolve(file).toLowerCase();
+const defaultProbeCachePath = env => path.join(env?.LOCALAPPDATA || os.tmpdir(), 'AgentDock', 'probe-cache-antigravity.json');
+
+async function readProbeCache(cachePath, resolvedExecutable, fileStat) {
+  try {
+    const raw = JSON.parse(await readFile(cachePath, 'utf8'));
+    const entry = raw?.entries?.[cacheKey(resolvedExecutable)];
+    if (!entry || entry.size !== fileStat.size || entry.mtimeMs !== Math.trunc(fileStat.mtimeMs)) return null;
+    if (typeof entry.version !== 'string' || !entry.version) return null;
+    return { version: entry.version, noServer: entry.noServer === true };
+  } catch {
+    return null;
+  }
+}
+
+async function writeProbeCache(cachePath, resolvedExecutable, fileStat, payload) {
+  const tempPath = `${cachePath}.${process.pid}.${Math.random().toString(16).slice(2)}.tmp`;
+  try {
+    await mkdir(path.dirname(cachePath), { recursive: true });
+    let entries = {};
+    try {
+      const existing = JSON.parse(await readFile(cachePath, 'utf8'));
+      if (existing && typeof existing.entries === 'object' && existing.entries !== null) entries = existing.entries;
+    } catch { /* ignore */ }
+    entries[cacheKey(resolvedExecutable)] = {
+      size: fileStat.size,
+      mtimeMs: Math.trunc(fileStat.mtimeMs),
+      version: payload.version,
+      noServer: payload.noServer === true,
+      updatedAt: Date.now(),
+    };
+    await writeFile(tempPath, JSON.stringify({ formatVersion: 1, entries }), 'utf8');
+    await rename(tempPath, cachePath);
+  } catch {
+    try { await unlink(tempPath); } catch { /* ignore */ }
+  }
+}
 
 /** 解析并验证官方交互入口及恢复参数。
  * Args: request 为运行时请求，runtime 为环境及命令执行依赖。
@@ -27,14 +65,17 @@ export async function probe(request, runtime = {}) {
     candidates.push(path.join(env.LOCALAPPDATA, 'agy', 'bin', 'agy.exe'));
   }
   let executable;
+  let execStat;
   for (const candidate of candidates) {
     if (!path.isAbsolute(candidate) || path.extname(candidate).toLowerCase() !== '.exe') {
       throw failure('UnsupportedClientEntry');
     }
     try {
       const resolved = await realpath(candidate);
-      if (path.extname(resolved).toLowerCase() === '.exe' && (await stat(resolved)).isFile()) {
+      const info = await stat(resolved);
+      if (path.extname(resolved).toLowerCase() === '.exe' && info.isFile()) {
         executable = resolved;
+        execStat = info;
         break;
       }
     } catch (error) {
@@ -42,18 +83,37 @@ export async function probe(request, runtime = {}) {
     }
   }
   if (!executable) throw failure('ClientNotFound');
+  const allowCache = runtime.useProbeCache !== false && request.operation !== 'probe';
+  const cachePath = runtime.probeCachePath ?? defaultProbeCachePath(env);
+  if (allowCache && execStat) {
+    const cached = await readProbeCache(cachePath, executable, execStat);
+    if (cached) {
+      const result = { configuredPath: configured || executable, resolvedExecutable: executable, version: cached.version,
+        capabilities: { listSessions: true, newSession: true, resumeExact: true,
+          identityEvents: true, titleEvents: false, gracefulExit: false } };
+      Object.defineProperty(result, 'noServer', { value: cached.noServer, enumerable: false });
+      return result;
+    }
+  }
   const run = runtime.runProcess ?? runProcess;
   const options = { env, signal: request.signal ?? runtime.signal, timeoutMs: 2000, maxBytes: 65536 };
   const versionReply = await run(executable, ['--version'], options);
   const help = await run(executable, ['--help'], options);
   const version = (versionReply.stdout ?? '').trim().match(/^(?:agy(?: version)?\s+)?v?(\d+\.\d+\.\d+(?:[-+][\w.-]+)?)$/i)?.[1];
+  const helpText = (help.stdout ?? '') + '\n' + (help.stderr ?? '');
   if (versionReply.code !== 0 || !version || help.code !== 0 ||
-      !/^\s*--conversation\s+/m.test((help.stdout ?? '') + '\n' + (help.stderr ?? ''))) {
+      !/^\s*--conversation\s+/m.test(helpText)) {
     throw failure('UnsupportedVersion');
   }
-  return { configuredPath: configured || executable, resolvedExecutable: executable, version,
+  const noServer = /^\s*--no-server\b/m.test(helpText);
+  if (execStat && runtime.useProbeCache !== false) {
+    await writeProbeCache(cachePath, executable, execStat, { version, noServer });
+  }
+  const result = { configuredPath: configured || executable, resolvedExecutable: executable, version,
     capabilities: { listSessions: true, newSession: true, resumeExact: true,
       identityEvents: true, titleEvents: false, gracefulExit: false } };
+  Object.defineProperty(result, 'noServer', { value: noServer, enumerable: false });
+  return result;
 }
 
 /** 探测已验证入口后只读列出 Antigravity 本机会话目录。
@@ -80,7 +140,9 @@ export async function prepare(request, runtime = {}) {
     cwd = await realpath(nativeProjectPath(request.scope.projectPath));
     if (!(await stat(cwd)).isDirectory()) throw failure('InvalidProjectPath');
   } catch { throw failure('InvalidProjectPath'); }
-  const { configuredPath, resolvedExecutable, version } = await probe(request, runtime);
+  const probed = await probe(request, runtime);
+  const { configuredPath, resolvedExecutable, version } = probed;
+  const prefixArgs = probed.noServer ? ['--no-server'] : [];
   const environment = {};
   if (request.hostIntegration) {
     const root = runtime.applicationRoot ?? applicationRootFromModule(import.meta.url);
@@ -102,7 +164,7 @@ export async function prepare(request, runtime = {}) {
     }
   }
   const launch = { configuredPath, resolvedExecutable, version, cwd, mode: resume ? 'resume' : 'new',
-    argv: resume ? ['--conversation', id] : [], allowedEnvironmentChanges: environment,
+    argv: resume ? [...prefixArgs, '--conversation', id] : prefixArgs, allowedEnvironmentChanges: environment,
     ...(resume ? { expectedNativeSessionId: id } : {}) };
   const { launchPlanId } = await createOwnedPlan(request, launch);
   return { launchPlanId, configuredPath, resolvedExecutable, version };

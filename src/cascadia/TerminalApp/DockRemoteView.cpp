@@ -35,7 +35,7 @@ namespace agent_dock::remote_projects
         Border statusBanner;
         TextBlock status;
         TextBox reply;
-        Viewbox screen;
+        Grid screen;
         TermControl terminal{ nullptr };
         com_ptr<DisplayConnection> connection;
         uint64_t epoch{};
@@ -392,11 +392,11 @@ namespace agent_dock::remote_projects
                     if (cols < 1 || rows < 1 || cols > 4096 || rows > 4096 || !row["data"].isString())
                         return window.Stop(view, L"快照无效");
                     if (view.terminal) view.terminal.Close();
+                    view.screen.Children().Clear();
                     view.connection = make_self<DisplayConnection>();
                     view.terminal = TermControl{ window.settings, nullptr, view.connection.as<ITerminalConnection>() };
-                    const auto size = TermControl::GetProposedDimensions(window.settings, 96, cols, rows);
-                    view.terminal.Width(size.Width);
-                    view.terminal.Height(size.Height);
+                    view.terminal.HorizontalAlignment(HorizontalAlignment::Stretch);
+                    view.terminal.VerticalAlignment(VerticalAlignment::Stretch);
                     view.terminal.IsHitTestVisible(false);
                     view.Output(Field(row, "data"));
                     view.terminal.Initialized([weak = std::weak_ptr<View>{ ptr }, id](const TermControl& sender, auto&&) {
@@ -410,7 +410,7 @@ namespace agent_dock::remote_projects
                         if (std::exchange(current->focusRequested, false) && current->panel.Visibility() == Visibility::Visible)
                             current->reply.Focus(FocusState::Programmatic);
                     });
-                    view.screen.Child(view.terminal);
+                    view.screen.Children().Append(view.terminal);
                     return;
                 }
                 if (view.subscription != id) continue;

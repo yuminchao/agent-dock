@@ -4,6 +4,7 @@ setlocal EnableExtensions EnableDelayedExpansion
 
 set "RESULT_FILE=%~1"
 set "MODE=%~2"
+set "APP_PROXY=%~3"
 
 if /i "%MODE%"=="upgrade" goto do_upgrade
 
@@ -49,9 +50,9 @@ if not defined FOUND_NPM (
 )
 echo.
 echo 正在执行: npm install -g @openai/codex
-call "!FOUND_NPM!" install -g @openai/codex
+call :run_with_proxy_retry "!FOUND_NPM!" install -g @openai/codex
 if errorlevel 1 (
-    echo [失败] npm 安装返回非零退出码，请检查网络或权限后重试。
+    echo [失败] npm 安装返回非零退出码，请检查网络或代理设置后重试。
     exit /b 1
 )
 echo.
@@ -77,14 +78,58 @@ if not defined FOUND_NPM (
     exit /b 1
 )
 echo 正在执行: npm install -g @openai/codex@latest
-call "!FOUND_NPM!" install -g @openai/codex@latest
+call :run_with_proxy_retry "!FOUND_NPM!" install -g @openai/codex@latest
 if errorlevel 1 (
-    echo [失败] npm 更新返回非零退出码，请检查网络或权限后重试。
+    echo [失败] npm 更新返回非零退出码，请检查网络或代理设置后重试。
     exit /b 1
 )
 echo.
 echo 更新完成，正在重新检测 Codex CLI 版本...
 goto check_codex
+
+:resolve_proxy
+set "%~1="
+if defined APP_PROXY (
+    set "%~1=!APP_PROXY!"
+    exit /b 0
+)
+if defined HTTPS_PROXY (
+    set "%~1=!HTTPS_PROXY!"
+    exit /b 0
+)
+if defined HTTP_PROXY (
+    set "%~1=!HTTP_PROXY!"
+    exit /b 0
+)
+set "_RP_EN="
+set "_RP_SRV="
+for /f "tokens=3" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyEnable 2^>nul ^| find /i "ProxyEnable"') do set "_RP_EN=%%A"
+if /i "!_RP_EN!"=="0x1" (
+    for /f "tokens=2,*" %%A in ('reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings" /v ProxyServer 2^>nul ^| find /i "ProxyServer"') do set "_RP_SRV=%%B"
+    if defined _RP_SRV (
+        echo !_RP_SRV! | findstr /i "^http:// ^https://" >nul
+        if errorlevel 1 set "_RP_SRV=http://!_RP_SRV!"
+        set "%~1=!_RP_SRV!"
+    )
+)
+exit /b 0
+
+:run_with_proxy_retry
+call %*
+if not errorlevel 1 exit /b 0
+call :resolve_proxy _RETRY_PROXY
+if not defined _RETRY_PROXY exit /b 1
+echo.
+echo [提示] 首次执行失败，检测到代理 !_RETRY_PROXY!，正在通过代理重试...
+setlocal
+set "HTTP_PROXY=!_RETRY_PROXY!"
+set "HTTPS_PROXY=!_RETRY_PROXY!"
+set "ALL_PROXY=!_RETRY_PROXY!"
+set "npm_config_proxy=!_RETRY_PROXY!"
+set "npm_config_https_proxy=!_RETRY_PROXY!"
+call %*
+set "_RETRY_RC=!errorlevel!"
+endlocal & exit /b %_RETRY_RC%
 
 :find_cmd
 set "%~2="

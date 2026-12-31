@@ -189,9 +189,25 @@ namespace agent_dock
                 connection = TerminalConnection::ConptyConnection{};
                 winrt::Windows::Foundation::Collections::ValueSet settings;
                 const bool isUpgrade = self->_mode == Mode::Upgrade;
-                const auto cmdLine = isUpgrade
-                    ? (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\" upgrade\"")
-                    : (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\"\"");
+                std::wstring proxyArg;
+                try
+                {
+                    const auto dockSettings = ParseSettingsFile(SettingsPath());
+                    const auto& host = dockSettings.update.proxyHost;
+                    const auto& port = dockSettings.update.proxyPort;
+                    auto safeProxyPart = [](std::wstring_view s) {
+                        return !s.empty() && s.find_first_of(L"\"&|<>^% \t\r\n") == std::wstring_view::npos;
+                    };
+                    if (safeProxyPart(host) && safeProxyPart(port))
+                    {
+                        proxyArg = L"http://" + host + L":" + port;
+                    }
+                }
+                catch (...) {}
+                const std::wstring modeArg = isUpgrade ? L"upgrade" : L"install";
+                const auto cmdLine = proxyArg.empty()
+                    ? (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\" " + modeArg + L"\"")
+                    : (L"cmd.exe /d /c \"\"" + scriptPath.wstring() + L"\" \"" + resultFile.wstring() + L"\" " + modeArg + L" \"" + proxyArg + L"\"\"");
                 settings.Insert(L"commandline", winrt::box_value(cmdLine));
                 settings.Insert(L"startingDirectory", winrt::box_value(self->_services->RuntimeRoot()));
                 settings.Insert(L"startingTitle", winrt::box_value(isUpgrade ? L"Agent 更新" : L"Agent 检测与安装"));
