@@ -169,6 +169,8 @@
                             </Button.Flyout>
                             <ContentControl x:Name="BotAgentIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" />
                         </Button>
+                        <Border x:Name="BotSelectedIndicator" HorizontalAlignment="Left" VerticalAlignment="Center" Width="3" Height="16" CornerRadius="2"
+                                Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" IsHitTestVisible="False" />
                     </Grid>
                     <Grid>
                         <Button x:Name="AutomationButton" Style="{StaticResource DockSidebarNavItemStyle}" Padding="8,0,30,0" AutomationProperties.Name="自动化" AutomationProperties.AutomationId="AutomationButton">
@@ -196,6 +198,8 @@
                             </Button.Flyout>
                             <ContentControl x:Name="AutomationAgentIconHost" HorizontalAlignment="Center" VerticalAlignment="Center" IsTabStop="False" IsHitTestVisible="False" />
                         </Button>
+                        <Border x:Name="AutomationSelectedIndicator" HorizontalAlignment="Left" VerticalAlignment="Center" Width="3" Height="16" CornerRadius="2"
+                                Background="{ThemeResource SystemControlHighlightAccentBrush}" Visibility="Collapsed" IsHitTestVisible="False" />
                     </Grid>
                 </StackPanel>
                 <Border Height="1" Margin="2,6,2,8" Background="{ThemeResource SystemControlForegroundBaseLowBrush}" />

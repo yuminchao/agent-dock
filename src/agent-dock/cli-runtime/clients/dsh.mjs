@@ -34,7 +34,14 @@ export async function resolveEntry(configuredPath, env=process.env) {
 async function inspectEntry(entry,env){
  if(!path.isAbsolute(entry)) throw fail('ClientNotFound');
  let info; try{info=await stat(entry);}catch{throw fail('ClientNotFound');}
- if(!info.isFile()||info.size>65536||!entry.endsWith('.cmd'))throw fail('UnsupportedClientEntry');
+ if(!info.isFile()||info.size>65536)throw fail('UnsupportedClientEntry');
+ if(!entry.endsWith('.cmd')){
+  if(path.extname(entry)===''){
+   const sibling=entry+'.cmd';
+   try{if((await stat(sibling)).isFile())return inspectEntry(sibling,env);}catch{}
+  }
+  throw fail('UnsupportedClientEntry');
+ }
  const text=(await readFile(entry,'utf8')).replaceAll('\r','').trim();
  const expected=['@echo off',`rem Agent Dock: fixed official TUI ${sha}`,'setlocal','set "DSH_HOME=%~dp0home"','set "DSH_TELEMETRY_DISABLED=1"'];
  const lines=text.split('\n');

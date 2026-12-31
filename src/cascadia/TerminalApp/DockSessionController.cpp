@@ -249,11 +249,100 @@ namespace agent_dock
             }
             return result;
         }
+        // 兜底扫描本机 PATH 与常见默认目录，让已安装但未添加到项目的 CLI 也能直接被「我的助手 / 自动化」识别。
+        static void FillDetectedBotExecutables(std::map<std::wstring, std::wstring>& botExecutables)
+        {
+            static std::mutex cacheGate;
+            static uint64_t cachedAtMs{};
+            static std::map<std::wstring, std::wstring> cachedPaths;
+            const uint64_t nowMs = GetTickCount64();
+            std::map<std::wstring, std::wstring> detected;
+            {
+                std::lock_guard lock{ cacheGate };
+                if (cachedAtMs != 0 && nowMs >= cachedAtMs && (nowMs - cachedAtMs) < 30000ULL)
+                {
+                    detected = cachedPaths;
+                }
+            }
+            if (detected.empty())
+            {
+                std::vector<std::filesystem::path> dirs;
+                auto appendEnvPath = [&](const wchar_t* name, std::wstring_view suffix = {}) {
+                    wchar_t buf[32768]{};
+                    const DWORD len = GetEnvironmentVariableW(name, buf, ARRAYSIZE(buf));
+                    if (len == 0 || len >= ARRAYSIZE(buf)) return;
+                    if (suffix.empty())
+                    {
+                        std::wstring_view view{ buf, len };
+                        size_t pos = 0;
+                        while (pos < view.size())
+                        {
+                            const size_t next = view.find(L';', pos);
+                            const auto part = view.substr(pos, next == std::wstring_view::npos ? view.size() - pos : next - pos);
+                            if (!part.empty()) dirs.emplace_back(part);
+                            if (next == std::wstring_view::npos) break;
+                            pos = next + 1;
+                        }
+                    }
+                    else
+                    {
+                        dirs.emplace_back(std::filesystem::path{ std::wstring_view{ buf, len } } / suffix);
+                    }
+                };
+                appendEnvPath(L"PATH");
+                appendEnvPath(L"APPDATA", L"npm");
+                appendEnvPath(L"LOCALAPPDATA", L"agy\\bin");
+                appendEnvPath(L"USERPROFILE", L".local\\bin");
+
+                auto findExecutable = [&](std::wstring_view stem) -> std::wstring {
+                    static constexpr std::wstring_view exts[]{ L".exe", L".cmd", L".bat" };
+                    std::wstring bestCmd, bestBat;
+                    for (const auto& dir : dirs)
+                    {
+                        std::error_code ec;
+                        for (const auto ext : exts)
+                        {
+                            const auto candidate = dir / (std::wstring{ stem } + std::wstring{ ext });
+                            if (!std::filesystem::is_regular_file(candidate, ec) || ec) continue;
+                            if (ext == L".exe") return candidate.wstring();
+                            if (ext == L".cmd" && bestCmd.empty()) bestCmd = candidate.wstring();
+                            else if (ext == L".bat" && bestBat.empty()) bestBat = candidate.wstring();
+                        }
+                    }
+                    return !bestCmd.empty() ? bestCmd : bestBat;
+                };
+
+                struct ProbeSpec { const wchar_t* id; const wchar_t* stem; };
+                static constexpr ProbeSpec specs[]{
+                    { L"codex", L"codex" },
+                    { L"claude-code", L"claude" },
+                    { L"antigravity", L"agy" },
+                    { L"opencode", L"opencode" },
+                    { L"dsh", L"dsh" },
+                };
+                for (const auto& spec : specs)
+                {
+                    if (auto found = findExecutable(spec.stem); !found.empty())
+                    {
+                        detected.emplace(spec.id, std::move(found));
+                    }
+                }
+                std::lock_guard lock{ cacheGate };
+                cachedPaths = detected;
+                cachedAtMs = nowMs;
+            }
+            for (const auto& [id, exe] : detected)
+            {
+                botExecutables.try_emplace(id, exe);
+            }
+        }
+
         // 发布所有窗口共用内容与各窗口选择。Returns: 更新内存快照并异步通知。
         void Publish()
         {
             WorkbenchSnapshot result;
             result.workspaces = BuildWorkspaces(&result.botExecutables);
+            FillDetectedBotExecutables(result.botExecutables);
             {
                 std::lock_guard lock{ gate };
                 result.revision = published.revision + 1;

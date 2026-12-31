@@ -29,6 +29,25 @@ test('Antigravity 探测原生入口并用精确原生 ID 启动 TUI', async () 
     assert.deepEqual(JSON.parse(await readFile(request.privateResourceDirectory, 'launch-plan.json')).argv, ['--conversation', nativeSessionId]);
     await assert.rejects(prepare({ ...request, session: { ...request.session, nativeSessionId: '--continue' } }, runtime),
       { code: 'InvalidNativeSessionId' });
+
+    // 验证 --no-server 前置参数与二进制指纹探测缓存
+    const cacheFile = path.join(root, 'agy-cache.json');
+    let runCalls = 0;
+    const cachedRuntime = {
+      probeCachePath: cacheFile,
+      runProcess: async (_, args) => {
+        runCalls += 1;
+        return { code: 0, stdout: args[0] === '--version' ? '1.6.2\n' : '  --conversation  Resume\n  --no-server  Embedded\n' };
+      },
+    };
+    const req2 = { ...request, requestId: 'b', privateResourceDirectory: path.join(root, 'res2') };
+    await prepare(req2, cachedRuntime);
+    assert.equal(runCalls, 2);
+    assert.deepEqual(JSON.parse(await readFile(req2.privateResourceDirectory, 'launch-plan.json')).argv, ['--no-server', '--conversation', nativeSessionId]);
+    const req3 = { ...request, requestId: 'c', operation: 'prepare-new', session: { appSessionId: 's2' }, privateResourceDirectory: path.join(root, 'res3') };
+    await prepare(req3, cachedRuntime);
+    assert.equal(runCalls, 2); // 命中指纹缓存，未再次拉起 agy.exe
+    assert.deepEqual(JSON.parse(await readFile(req3.privateResourceDirectory, 'launch-plan.json')).argv, ['--no-server']);
   } finally { await rm(root, { recursive: true }); }
 });
 

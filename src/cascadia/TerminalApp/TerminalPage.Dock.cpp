@@ -2879,7 +2879,7 @@ namespace winrt::TerminalApp::implementation
                             page->_DockUpdateAutomationBadge(enabledSchedules, activeQueueCount);
                             if (!page->_dockWorkbench) return;
 
-                            // 0. 投递后 5 秒未触发 bot-turn-started 且目标会话仍空闲时，自动补发 1 次单独 \r。
+                            // 0. 投递后 3s / 8s 两段渐进补发回车：若仍未触发 bot-turn-started 且目标会话空闲则补发 \r。
                             const uint64_t nowMs = agent_dock::review_detail::NowMs();
                             const auto checkEnterRetry = [&](std::optional<TerminalPage::DockDispatchWatch>& watch,
                                                              bool isAutomation,
@@ -2892,14 +2892,19 @@ namespace winrt::TerminalApp::implementation
                                     watch.reset();
                                     return;
                                 }
-                                if (!watch->retried && nowMs >= watch->dispatchedAtMs &&
-                                    (nowMs - watch->dispatchedAtMs) >= agent_dock::kDispatchEnterRetryDelayMs)
+                                if (watch->retryCount >= 2 || nowMs < watch->dispatchedAtMs) return;
+                                const uint64_t elapsedMs = nowMs - watch->dispatchedAtMs;
+                                const uint64_t thresholdMs = watch->retryCount == 0
+                                    ? agent_dock::kDispatchEnterRetry1DelayMs
+                                    : agent_dock::kDispatchEnterRetry2DelayMs;
+                                if (elapsedMs >= thresholdMs)
                                 {
-                                    watch->retried = true;
+                                    ++watch->retryCount;
                                     if (page->_DockRetryBotLaneEnter(isAutomation, watch->botGeneration))
                                     {
                                         agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "dispatch-enter-retry",
                                             L"lane=" + std::wstring{ laneName } +
+                                            L" attempt=" + std::to_wstring(watch->retryCount) +
                                             L" request_id=" + agent_dock::review_detail::Utf8ToWide(watch->requestId));
                                     }
                                 }
@@ -2943,7 +2948,7 @@ namespace winrt::TerminalApp::implementation
                                                         cur->updatedAtMs = ts;
                                                         agent_dock::SaveReviewQueueItem(queueDir, *cur);
                                                     }
-                                                    self->_dockBotDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, botGen, false };
+                                                    self->_dockBotDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, botGen, 0 };
                                                     self->_dockReviewWakePendingId.clear();
                                                     self->_dockLastReviewDeferKey.clear();
                                                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
@@ -3044,7 +3049,7 @@ namespace winrt::TerminalApp::implementation
                                                         cur->updatedAtMs = ts;
                                                         agent_dock::SaveReviewQueueItem(queueDir, *cur);
                                                     }
-                                                    self->_dockAutomationDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, autoGen, false };
+                                                    self->_dockAutomationDispatchWatch = TerminalPage::DockDispatchWatch{ reqId, ts, autoGen, 0 };
                                                     self->_dockAutomationWakePendingId.clear();
                                                     self->_dockLastAutomationDeferKey.clear();
                                                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-review", "review-dispatched",
@@ -4376,14 +4381,33 @@ namespace winrt::TerminalApp::implementation
         const auto profile = _settings.FindProfile(_currentWindowSettings().DefaultProfile());
         const auto config = Microsoft::Terminal::Settings::TerminalSettings::CreateWithProfile(_settings, _currentWindowSettings(), profile);
         auto views = agent_dock::remote_projects::CreateViews(Root(), *config.DefaultSettings(), _dockRemoteSync);
-        nav->OpenRemoteSession = [views](const auto& session, const auto& title) { OpenView(*views, session, title); };
-        nav->RemoveRemoteViews = agent_dock::remote_projects::RemoveViews;
-        _dockHideRemote = [views] { HideViews(*views); };
+        nav->OpenRemoteSession = [weak, views](const auto& session, const auto& title) {
+            if (auto page = weak.get()) page->_HideDockHome(false);
+            OpenView(*views, session, title);
+        };
+        nav->RemoveRemoteViews = [weak](const auto& key) {
+            agent_dock::remote_projects::RemoveViews(key);
+            if (auto page = weak.get())
+                get_self<implementation::DockSidebar>(page->DockNavigation())->ClearActiveRemoteSession();
+        };
+        _dockHideRemote = [weak, views] {
+            HideViews(*views);
+            if (auto page = weak.get())
+                get_self<implementation::DockSidebar>(page->DockNavigation())->ClearActiveRemoteSession();
+        };
         _tabView.SelectionChanged([weak](auto&&, auto&&) {
-            if (auto page = weak.get(); page && page->_dockHideRemote) page->_dockHideRemote();
+            if (auto page = weak.get())
+            {
+                if (page->_dockHideRemote) page->_dockHideRemote();
+                page->_DockSyncTopNavSelection();
+            }
         });
         _tabView.Tapped([weak](auto&&, auto&&) {
-            if (auto page = weak.get(); page && page->_dockHideRemote) page->_dockHideRemote();
+            if (auto page = weak.get())
+            {
+                if (page->_dockHideRemote) page->_dockHideRemote();
+                page->_DockSyncTopNavSelection();
+            }
         });
         nav->RemoteFrame = [views](uint64_t epoch, const auto& frame) { Receive(*views, epoch, frame); };
         auto mailbox = std::make_shared<agent_dock::remote_sync::DesktopMailbox>();
@@ -5653,24 +5677,19 @@ namespace winrt::TerminalApp::implementation
         using namespace Windows::UI::Xaml;
         _WireDockHomeEvents();
         _DockDismissSessionOpening();
+        if (_dockHideRemote) _dockHideRemote();
         DockHome().Visibility(Visibility::Visible);
-        if (const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation()))
-        {
-            sidebar->SetHomeSelected(true);
-        }
+        _DockSyncTopNavSelection();
         _RefreshDockHome(true);
     }
 
-    // 隐藏首页并清除侧栏「首页」高亮；需要时恢复当前选中标签页的焦点。
+    // 隐藏首页并同步侧栏顶级菜单高亮；需要时恢复当前选中标签页的焦点。
     void TerminalPage::_HideDockHome(bool focusActiveTab)
     {
         using namespace Windows::UI::Xaml;
         const bool wasVisible = DockHome().Visibility() == Visibility::Visible;
         DockHome().Visibility(Visibility::Collapsed);
-        if (const auto sidebar = get_self<implementation::DockSidebar>(DockNavigation()))
-        {
-            sidebar->SetHomeSelected(false);
-        }
+        _DockSyncTopNavSelection();
         if (focusActiveTab && wasVisible)
         {
             if (const auto tab = _GetFocusedTab())

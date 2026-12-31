@@ -233,7 +233,7 @@ namespace agent_dock
         DockTranscriptSinks(EventBindings binding,AgentKind kind,std::wstring cwd,const std::filesystem::path& checkpoint,
             std::function<HistoryHostResult(const std::string&,Json::Value)> exchange,std::function<void(const std::string&)> status,std::function<void(const CapturedEvent&)> observer,std::function<bool()> active={}):
             _binding(std::move(binding)),_kind(kind),_cwd(std::move(cwd)),_historyCursor(checkpoint),
-            _memoryCursor(std::filesystem::path{(_binding.workspaceId == BotWorkspace ?
+            _memoryCursor(std::filesystem::path{(IsBotLikeWorkspace(_binding.workspaceId) ?
                 DockNativeTranscript::BotCheckpoint(checkpoint, _binding.nativeSessionId) : checkpoint).wstring()+L".memory.json"}),
             _exchange(std::move(exchange)),_status(std::move(status)),_observer(std::move(observer)),_active(std::move(active)) {}
         // 析构不阻塞 UI；生产全局服务后台释放原票，测试自定义回调不越过其栈生命周期。
@@ -289,7 +289,7 @@ namespace agent_dock
             std::exception_ptr failure;
             try
             {
-                if (_binding.workspaceId == BotWorkspace)
+                if (IsBotLikeWorkspace(_binding.workspaceId))
                 {
                     _historyCursor.AttachBot(path, _binding.nativeSessionId, expectedIdentity);
                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Info, "bot-sync", "bot-attach-ok",
@@ -302,7 +302,7 @@ namespace agent_dock
             catch (const std::exception& e)
             {
                 failure = std::current_exception();
-                if (_binding.workspaceId == BotWorkspace)
+                if (IsBotLikeWorkspace(_binding.workspaceId))
                 {
                     agent_dock::diagnostics::Log(agent_dock::diagnostics::Level::Warn, "bot-sync", "bot-attach-failed",
                         std::wstring{ L"session=" } + winrt::to_hstring(_binding.sessionId).c_str() +
@@ -322,7 +322,7 @@ namespace agent_dock
             Json::Value memory;
             try{memory=MemoryStep(path,pid);}catch(...){if(_status)_status("MemoryUnavailable");}
             Json::Value result;
-            if (_binding.workspaceId == BotWorkspace)
+            if (IsBotLikeWorkspace(_binding.workspaceId))
             {
                 const auto nowMs = Now();
                 if (_botBackoff.ShouldSkip(nowMs))

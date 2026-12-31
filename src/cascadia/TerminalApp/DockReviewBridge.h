@@ -43,10 +43,18 @@ namespace agent_dock
         std::string trigger;
     };
 
-    inline constexpr std::chrono::milliseconds kDockSubmitEnterDelay{ 200 };
+    inline constexpr std::chrono::milliseconds kDockSubmitEnterDelay{ 350 };
     inline constexpr uint64_t kDispatchedIdleTimeoutMs{ 10ULL * 60ULL * 1000ULL };
     inline constexpr uint64_t kDispatchedHardTimeoutMs{ 30ULL * 60ULL * 1000ULL };
-    inline constexpr uint64_t kDispatchEnterRetryDelayMs{ 5000ULL };
+    inline constexpr uint64_t kDispatchEnterRetry1DelayMs{ 3000ULL };
+    inline constexpr uint64_t kDispatchEnterRetry2DelayMs{ 8000ULL };
+
+    // 按正文长度计算两阶段提交的回车等待延迟（350ms~800ms），避免长提示词触发 TUI paste-burst 吞回车。
+    inline std::chrono::milliseconds ComputeSubmitEnterDelay(size_t bodyLength) noexcept
+    {
+        const uint64_t extra = (std::min)(static_cast<uint64_t>(bodyLength / 2), uint64_t{ 450 });
+        return std::chrono::milliseconds{ 350 + extra };
+    }
 
     // 判断队列任务单是否属于「自动化」独立通道（定时任务）。
     inline bool IsAutomationQueueItem(const ReviewQueueItem& item) noexcept

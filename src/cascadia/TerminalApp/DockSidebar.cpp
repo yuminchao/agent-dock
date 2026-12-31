@@ -395,7 +395,48 @@ namespace winrt::TerminalApp::implementation
                 for (const auto& session : sessions)
                 {
                     const auto title = machine + L" / " + project + L" / " + session.name;
-                    auto button = RemoteRow(footer, session.name, 36);
+                    const bool isSelected = _activeRemoteSession.has_value() &&
+                        std::get<0>(*_activeRemoteSession) == session.key &&
+                        std::get<1>(*_activeRemoteSession) == session.id &&
+                        std::get<2>(*_activeRemoteSession) == session.runId;
+                    ui::Grid itemHost;
+                    footer.Children().Append(itemHost);
+                    auto button = RemoteRow(itemHost, session.name, 36);
+                    if (isSelected)
+                    {
+                        Windows::UI::Xaml::Media::Brush selectedBrush{ nullptr };
+                        try
+                        {
+                            if (Windows::UI::Xaml::Application::Current().Resources().HasKey(box_value(L"SystemControlHighlightListAccentLowBrush")))
+                            {
+                                selectedBrush = Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"SystemControlHighlightListAccentLowBrush")).as<Windows::UI::Xaml::Media::Brush>();
+                            }
+                        }
+                        catch (...) {}
+                        if (!selectedBrush)
+                        {
+                            selectedBrush = Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(44, 0, 120, 212) };
+                        }
+                        button.Background(selectedBrush);
+                        button.FontWeight(Windows::UI::Text::FontWeights::SemiBold());
+                        ui::Border indicator;
+                        indicator.HorizontalAlignment(Windows::UI::Xaml::HorizontalAlignment::Left);
+                        indicator.VerticalAlignment(Windows::UI::Xaml::VerticalAlignment::Center);
+                        indicator.Width(3);
+                        indicator.Height(16);
+                        indicator.CornerRadius({ 2, 2, 2, 2 });
+                        indicator.Margin({ 2, 0, 0, 0 });
+                        indicator.IsHitTestVisible(false);
+                        try
+                        {
+                            indicator.Background(Windows::UI::Xaml::Application::Current().Resources().Lookup(box_value(L"SystemControlHighlightAccentBrush")).as<Windows::UI::Xaml::Media::Brush>());
+                        }
+                        catch (...)
+                        {
+                            indicator.Background(Windows::UI::Xaml::Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(255, 0, 120, 212) });
+                        }
+                        itemHost.Children().Append(indicator);
+                    }
                     if (const auto kind = ResolveRemoteAgentKind(session.agent))
                     {
                         ui::StackPanel content;
@@ -424,7 +465,11 @@ namespace winrt::TerminalApp::implementation
                         if (!self || !self->OpenRemoteSession || !self->_settings.remoteProjects.contains(target.key)) return;
                         auto current = ReadRemote(*self);
                         for (const auto& live : current.data.sessions[target.key])
-                            if (live.id == target.id && live.runId == target.runId) return self->OpenRemoteSession(live, title);
+                            if (live.id == target.id && live.runId == target.runId)
+                            {
+                                self->SetActiveRemoteSession(live);
+                                return self->OpenRemoteSession(live, title);
+                            }
                     });
                 }
             }
@@ -621,26 +666,52 @@ namespace winrt::TerminalApp::implementation
         }
     }
 
-    void DockSidebar::SetHomeSelected(bool selected)
+    void DockSidebar::SetTopNavSelection(TopNavItem active)
     {
         using namespace Windows::UI::Xaml;
         Media::Brush selectedBrush{ nullptr };
         try
         {
-            if (Resources().HasKey(box_value(L"DockSettingsNavSelectedBrush")))
+            if (Application::Current().Resources().HasKey(box_value(L"SystemControlHighlightListAccentLowBrush")))
             {
-                selectedBrush = Resources().Lookup(box_value(L"DockSettingsNavSelectedBrush")).as<Media::Brush>();
+                selectedBrush = Application::Current().Resources().Lookup(box_value(L"SystemControlHighlightListAccentLowBrush")).as<Media::Brush>();
             }
         }
         catch (...) {}
         if (!selectedBrush)
         {
-            selectedBrush = Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(28, 128, 128, 128) };
+            selectedBrush = Media::SolidColorBrush{ Windows::UI::ColorHelper::FromArgb(44, 0, 120, 212) };
         }
         const auto transparent = Media::SolidColorBrush{ Windows::UI::Colors::Transparent() };
-        HomeButton().Background(selected ? selectedBrush : transparent);
-        HomeButton().FontWeight(selected ? Windows::UI::Text::FontWeights::SemiBold() : Windows::UI::Text::FontWeights::Normal());
-        HomeSelectedIndicator().Visibility(selected ? Visibility::Visible : Visibility::Collapsed);
+        const auto apply = [&](const Controls::Button& btn, const Controls::Border& ind, bool selected) {
+            btn.Background(selected ? selectedBrush : transparent);
+            btn.FontWeight(selected ? Windows::UI::Text::FontWeights::SemiBold() : Windows::UI::Text::FontWeights::Normal());
+            ind.Visibility(selected ? Visibility::Visible : Visibility::Collapsed);
+        };
+        apply(HomeButton(), HomeSelectedIndicator(), active == TopNavItem::Home);
+        apply(BotButton(), BotSelectedIndicator(), active == TopNavItem::Bot);
+        apply(AutomationButton(), AutomationSelectedIndicator(), active == TopNavItem::Automation);
+    }
+
+    void DockSidebar::SetHomeSelected(bool selected)
+    {
+        SetTopNavSelection(selected ? TopNavItem::Home : TopNavItem::None);
+    }
+
+    void DockSidebar::SetActiveRemoteSession(const agent_dock::remote_projects::Session& session)
+    {
+        const auto next = std::make_tuple(session.key, session.id, session.runId);
+        if (_activeRemoteSession == next) return;
+        _activeRemoteSession = next;
+        SetTopNavSelection(TopNavItem::None);
+        RefreshRemoteProjects();
+    }
+
+    void DockSidebar::ClearActiveRemoteSession()
+    {
+        if (!_activeRemoteSession.has_value()) return;
+        _activeRemoteSession.reset();
+        RefreshRemoteProjects();
     }
 
     void DockSidebar::ShowRemoteSyncPanel()
